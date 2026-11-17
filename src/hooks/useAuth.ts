@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import type { Session } from '@supabase/supabase-js';
 import type { ProfileRow } from '../services/supabase/database.types';
 import { supabaseClient, supabaseConfigurationError } from '../services/supabase/client';
 import {
+  checkUsernameAvailability as checkUsernameAvailabilityRpc,
   loadOwnProfile,
   requestEmailOtp,
   saveOwnProfile,
   signOutLocally,
   toUserFacingAuthError,
   verifyEmailOtp,
+  type UsernameAvailabilityResult,
 } from '../services/auth/authService';
+import { createAuthSessionController, type AuthSessionController } from '../services/auth/authSession';
 import { authReducer, createInitialAuthState } from '../services/auth/authState';
 
 export function useAuth() {
@@ -21,76 +23,34 @@ export function useAuth() {
   const [isBusy, setIsBusy] = useState(false);
   const actionInFlight = useRef(false);
   const sessionGeneration = useRef(0);
+  const controllerRef = useRef<AuthSessionController | null>(null);
 
   useEffect(() => {
     const client = supabaseClient;
     if (!client) return;
 
-    let active = true;
-    let resolvedUserId: string | null = null;
-    let pendingProfileLoad: { userId: string; promise: Promise<void> } | null = null;
-
-    const resolveSession = (session: Session | null, forceReload = false): Promise<void> => {
-      if (!session) {
-        sessionGeneration.current++;
-        resolvedUserId = null;
-        pendingProfileLoad = null;
-        dispatch({ type: 'signed-out' });
-        return Promise.resolve();
-      }
-
-      const userId = session.user.id;
-      if (pendingProfileLoad?.userId === userId) return pendingProfileLoad.promise;
-      if (!forceReload && resolvedUserId === userId) return Promise.resolve();
-
-      if (resolvedUserId !== userId) resolvedUserId = null;
-      const generation = ++sessionGeneration.current;
-      const email = session.user.email ?? null;
-      dispatch({ type: 'session-loading', userId, email });
-
-      const promise = (async () => {
-        try {
-          const profile = await loadOwnProfile(client, userId);
-          if (!active || generation !== sessionGeneration.current) return;
-          resolvedUserId = userId;
-          dispatch({ type: 'session-resolved', userId, email, profile });
-        } catch (error) {
-          if (!active || generation !== sessionGeneration.current) return;
-          dispatch({
-            type: 'profile-load-error',
-            userId,
-            email,
-            message: toUserFacingAuthError(error),
-          });
-        }
-      })();
-      pendingProfileLoad = { userId, promise };
-      void promise.then(() => {
-        if (pendingProfileLoad?.promise === promise) pendingProfileLoad = null;
-      });
-      return promise;
-    };
+    const controller = createAuthSessionController({
+      client,
+      dispatch,
+      getGeneration: () => sessionGeneration.current,
+      bumpGeneration: () => ++sessionGeneration.current,
+    });
+    controllerRef.current = controller;
 
     const { data: authListener } = client.auth.onAuthStateChange((event, session) => {
       // Defer Supabase data calls until after the Auth callback releases its internal lock.
       queueMicrotask(() => {
-        if (!active) return;
-        if (event === 'SIGNED_OUT' || !session) {
-          void resolveSession(null);
-          return;
-        }
-
-        // A new sign-in or changed user should refresh the profile. Token refreshes
-        // reuse the resolved profile and must not start duplicate reads.
-        const forceReload = event === 'USER_UPDATED';
-        void resolveSession(session, forceReload);
+        void controller.handleAuthEvent(event, session);
       });
     });
 
+    void controller.restoreInitialSession();
+
     return () => {
-      active = false;
-      sessionGeneration.current++;
-      pendingProfileLoad = null;
+      controller.dispose();
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
       authListener.subscription.unsubscribe();
     };
   }, []);
@@ -125,8 +85,17 @@ export function useAuth() {
 
   const signOut = useCallback(() => runAction(async (client) => {
     await signOutLocally(client);
+    sessionGeneration.current++;
+    controllerRef.current?.resetResolvedUser();
     dispatch({ type: 'signed-out' });
   }), [runAction]);
+
+  const checkUsernameAvailability = useCallback(async (username: string): Promise<UsernameAvailabilityResult> => {
+    if (!supabaseClient) {
+      throw new Error(supabaseConfigurationError ?? 'Authentication is unavailable.');
+    }
+    return checkUsernameAvailabilityRpc(supabaseClient, username);
+  }, []);
 
   const saveProfile = useCallback(async (input: { username: string; displayName: string }) => {
     if (!state.userId || (state.phase !== 'profile-setup' && state.phase !== 'authenticated')) return false;
@@ -161,5 +130,19 @@ export function useAuth() {
     });
   }), [runAction, state.email, state.userId]);
 
-  return { state, isBusy, sendOtp, verifyOtp, signOut, saveProfile, retryProfileLoad };
+  const clearError = useCallback(() => {
+    dispatch({ type: 'clear-error' });
+  }, []);
+
+  return {
+    state,
+    isBusy,
+    sendOtp,
+    verifyOtp,
+    signOut,
+    checkUsernameAvailability,
+    saveProfile,
+    retryProfileLoad,
+    clearError,
+  };
 }

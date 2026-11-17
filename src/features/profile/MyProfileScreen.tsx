@@ -13,10 +13,12 @@ import {
 import { SettingsScreen } from '../settings/SettingsScreen';
 import { ProfileAuthCard } from './ProfileAuthCard';
 import { ProfileEditor } from './ProfileEditor';
+import type { UsernameAvailabilityResult } from '../../services/auth/authService';
 import type { AuthState } from '../../services/auth/authState';
 import type { TrackingStateSnapshot } from '../../services/gps/TrackingEngine';
 import type { GpsPermissionStatus } from '../../types/gps';
 import type { AppSettings } from '../../types/settings';
+import { formatDateShort } from '../../utils/format';
 
 type ProfileSection = 'overview' | 'settings' | 'privacy' | 'sharing' | 'notifications';
 
@@ -32,9 +34,11 @@ interface MyProfileScreenProps {
   onClearAllData: () => Promise<void>;
   onSendOtp: (email: string) => Promise<boolean>;
   onVerifyOtp: (email: string, token: string) => Promise<boolean>;
+  onCheckUsernameAvailability?: (username: string) => Promise<UsernameAvailabilityResult>;
   onSaveProfile: (profile: { username: string; displayName: string }) => Promise<boolean>;
   onSignOut: () => Promise<boolean>;
   onRetryProfileLoad: () => Promise<boolean>;
+  onClearAuthError?: () => void;
 }
 
 const comingSoonCopy = 'This account feature will be available when profile services are connected.';
@@ -132,9 +136,11 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
   onClearAllData,
   onSendOtp,
   onVerifyOtp,
+  onCheckUsernameAvailability,
   onSaveProfile,
   onSignOut,
   onRetryProfileLoad,
+  onClearAuthError,
 }) => {
   const [section, setSection] = useState<ProfileSection>('overview');
   const [isEditingProfile, setIsEditingProfile] = useState(false);
@@ -192,19 +198,19 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
         )}
 
         {auth.phase === 'error' && !auth.userId && (
-          <ProfileAuthCard state={auth} isBusy={authBusy} onSendOtp={onSendOtp} onVerifyOtp={onVerifyOtp} />
+          <ProfileAuthCard state={auth} isBusy={authBusy} onSendOtp={onSendOtp} onVerifyOtp={onVerifyOtp} onClearError={onClearAuthError} />
         )}
 
         {auth.phase === 'signed-out' && (
-          <ProfileAuthCard state={auth} isBusy={authBusy} onSendOtp={onSendOtp} onVerifyOtp={onVerifyOtp} />
+          <ProfileAuthCard state={auth} isBusy={authBusy} onSendOtp={onSendOtp} onVerifyOtp={onVerifyOtp} onClearError={onClearAuthError} />
         )}
 
         {auth.phase === 'profile-setup' && (
-          <ProfileEditor email={auth.email} isBusy={authBusy} error={auth.error} onSave={saveProfile} />
+          <ProfileEditor email={auth.email} isBusy={authBusy} error={auth.error} onCheckUsernameAvailability={onCheckUsernameAvailability} onSave={saveProfile} />
         )}
 
         {auth.phase === 'authenticated' && isEditingProfile && auth.profile && (
-          <ProfileEditor profile={auth.profile} email={auth.email} isBusy={authBusy} error={auth.error} onSave={saveProfile} onCancel={() => setIsEditingProfile(false)} />
+          <ProfileEditor profile={auth.profile} email={auth.email} isBusy={authBusy} error={auth.error} onCheckUsernameAvailability={onCheckUsernameAvailability} onSave={saveProfile} onCancel={() => { setIsEditingProfile(false); onClearAuthError?.(); }} />
         )}
 
         {auth.phase !== 'loading' && auth.phase !== 'configuration-error' && auth.phase !== 'profile-setup' && auth.phase !== 'error' && auth.phase !== 'authenticated' && (
@@ -238,15 +244,23 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
                   <h2 className="text-lg font-semibold text-slate-900 dark:text-white">{auth.profile.display_name || auth.profile.username}</h2>
                   <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">@{auth.profile.username}</p>
                 </div>
-                <button type="button" onClick={() => setIsEditingProfile(true)} className="min-h-[40px] px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center justify-center gap-2 transition-colors">
+                <button type="button" onClick={() => { onClearAuthError?.(); setIsEditingProfile(true); }} className="min-h-[40px] px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center justify-center gap-2 transition-colors">
                   <Pencil className="w-3.5 h-3.5" />
                   Edit Profile
                 </button>
               </div>
-              <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 gap-4 border-t border-slate-100 dark:border-slate-800 pt-4">
+              <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 border-t border-slate-100 dark:border-slate-800 pt-4">
                 <div><p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Display name</p><p className="mt-1 text-sm text-slate-700 dark:text-slate-200">{auth.profile.display_name || 'Not set'}</p></div>
                 <div><p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Username</p><p className="mt-1 text-sm text-slate-700 dark:text-slate-200">@{auth.profile.username}</p></div>
                 <div><p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Email</p><p className="mt-1 text-sm text-slate-700 dark:text-slate-200 break-all">{auth.email || 'Verified account'}</p></div>
+                <div>
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Profile created</p>
+                  <p className="mt-1 text-sm text-slate-700 dark:text-slate-200">
+                    {Number.isFinite(Date.parse(auth.profile.created_at))
+                      ? formatDateShort(Date.parse(auth.profile.created_at))
+                      : '—'}
+                  </p>
+                </div>
               </div>
             </section>
             {auth.error && <div role="alert" className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-sm text-rose-900 dark:text-rose-100">{auth.error}</div>}

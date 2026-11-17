@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, UserRound } from 'lucide-react';
+import type { UsernameAvailabilityResult } from '../../services/auth/authService';
 import type { ProfileRow } from '../../services/supabase/database.types';
 import { validateUsername } from '../../utils/username';
 
@@ -8,34 +9,126 @@ interface ProfileEditorProps {
   email: string | null;
   isBusy: boolean;
   error: string | null;
+  onCheckUsernameAvailability?: (username: string) => Promise<UsernameAvailabilityResult>;
   onSave: (values: { username: string; displayName: string }) => Promise<boolean>;
   onCancel?: () => void;
 }
+
+type AvailabilityState =
+  | { status: 'idle'; normalized: string | null }
+  | { status: 'checking'; normalized: string }
+  | { status: 'available'; normalized: string }
+  | { status: 'taken'; normalized: string }
+  | { status: 'error'; normalized: string };
 
 export const ProfileEditor: React.FC<ProfileEditorProps> = ({
   profile,
   email,
   isBusy,
   error,
+  onCheckUsernameAvailability,
   onSave,
   onCancel,
 }) => {
   const [username, setUsername] = useState(profile?.username ?? '');
   const [displayName, setDisplayName] = useState(profile?.display_name ?? '');
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [availability, setAvailability] = useState<AvailabilityState>({ status: 'idle', normalized: null });
+  const checkRequestId = useRef(0);
+
+  const usernameValidation = username ? validateUsername(username) : null;
+  const normalizedCandidate = usernameValidation?.valid ? usernameValidation.normalized : null;
+  const isCurrentUsername = Boolean(profile && normalizedCandidate === profile.username);
+
+  useEffect(() => {
+    if (!onCheckUsernameAvailability || !normalizedCandidate || isCurrentUsername) {
+      checkRequestId.current++;
+      setAvailability({ status: 'idle', normalized: normalizedCandidate });
+      return;
+    }
+
+    const requestId = ++checkRequestId.current;
+    setAvailability({ status: 'checking', normalized: normalizedCandidate });
+
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const result = await onCheckUsernameAvailability(normalizedCandidate);
+          if (requestId !== checkRequestId.current) return;
+          setAvailability({
+            status: result.available ? 'available' : 'taken',
+            normalized: result.normalized,
+          });
+        } catch {
+          if (requestId !== checkRequestId.current) return;
+          setAvailability({ status: 'error', normalized: normalizedCandidate });
+        }
+      })();
+    }, 350);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [isCurrentUsername, normalizedCandidate, onCheckUsernameAvailability]);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isBusy || submitting) return;
+
     const validation = validateUsername(username);
     if (!validation.valid) {
       setValidationError(validation.error);
       return;
     }
+
+    const trimmedDisplayName = displayName.replace(/^ +| +$/g, '');
+    if (trimmedDisplayName.length > 60) {
+      setValidationError('Display name must be 60 characters or fewer.');
+      return;
+    }
+
     setValidationError(null);
-    await onSave({ username: validation.normalized, displayName });
+    setSubmitting(true);
+    try {
+      if (onCheckUsernameAvailability && !(profile && validation.normalized === profile.username)) {
+        if (availability.status === 'taken' && availability.normalized === validation.normalized) {
+          setValidationError('That username is already in use. Choose another one.');
+          return;
+        }
+        if (availability.status !== 'available' || availability.normalized !== validation.normalized) {
+          const requestId = ++checkRequestId.current;
+          try {
+            const result = await onCheckUsernameAvailability(validation.normalized);
+            if (requestId === checkRequestId.current) {
+              setAvailability({
+                status: result.available ? 'available' : 'taken',
+                normalized: result.normalized,
+              });
+            }
+            if (!result.available) {
+              setValidationError('That username is already in use. Choose another one.');
+              return;
+            }
+          } catch {
+            // If availability precheck fails transiently, fall through so saveOwnProfile enforces DB constraints and reports the real error.
+          }
+        }
+      }
+
+      await onSave({ username: validation.normalized, displayName: trimmedDisplayName });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const usernameValidation = username ? validateUsername(username) : null;
+  const working = isBusy || submitting;
+  const isTaken = Boolean(
+    normalizedCandidate &&
+    !isCurrentUsername &&
+    availability.status === 'taken' &&
+    availability.normalized === normalizedCandidate
+  );
 
   return (
     <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4" data-testid="profile-editor">
@@ -66,14 +159,26 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
             required
             value={username}
             onChange={(event) => { setUsername(event.target.value); setValidationError(null); }}
-            disabled={isBusy}
+            disabled={working}
             placeholder="trail_rider"
-            aria-invalid={Boolean(usernameValidation && !usernameValidation.valid)}
+            aria-invalid={Boolean((usernameValidation && !usernameValidation.valid) || isTaken)}
             className="w-full min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
           />
           <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">3–24 ASCII letters, numbers, or underscores. Stored in lowercase.</span>
           {usernameValidation?.valid && username !== usernameValidation.normalized && (
             <span className="mt-1 block text-[11px] text-blue-700 dark:text-blue-300">Your username will be saved as <strong>{usernameValidation.normalized}</strong>.</span>
+          )}
+          {normalizedCandidate && !isCurrentUsername && availability.normalized === normalizedCandidate && availability.status === 'checking' && (
+            <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">Checking username availability…</span>
+          )}
+          {normalizedCandidate && !isCurrentUsername && availability.normalized === normalizedCandidate && availability.status === 'available' && (
+            <span className="mt-1 block text-[11px] text-emerald-700 dark:text-emerald-400">@{normalizedCandidate} is available.</span>
+          )}
+          {isTaken && (
+            <span className="mt-1 block text-[11px] text-rose-700 dark:text-rose-400">@{normalizedCandidate} is already in use. Choose another one.</span>
+          )}
+          {normalizedCandidate && !isCurrentUsername && availability.normalized === normalizedCandidate && availability.status === 'error' && (
+            <span className="mt-1 block text-[11px] text-amber-700 dark:text-amber-400">Could not verify availability right now. Saving will still check uniqueness.</span>
           )}
         </label>
 
@@ -84,8 +189,8 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
             autoComplete="name"
             maxLength={60}
             value={displayName}
-            onChange={(event) => setDisplayName(event.target.value)}
-            disabled={isBusy}
+            onChange={(event) => { setDisplayName(event.target.value); setValidationError(null); }}
+            disabled={working}
             placeholder="How friends will see you"
             className="w-full min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
           />
@@ -100,11 +205,11 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
 
         <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
           {onCancel && (
-            <button type="button" disabled={isBusy} onClick={onCancel} className="min-h-[44px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors">Cancel</button>
+            <button type="button" disabled={working} onClick={onCancel} className="min-h-[44px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors">Cancel</button>
           )}
-          <button type="submit" disabled={isBusy} className="min-h-[44px] px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors">
+          <button type="submit" disabled={working || isTaken} className="min-h-[44px] px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors">
             <CheckCircle2 className="w-4 h-4" />
-            {isBusy ? 'Saving profile…' : profile ? 'Save Profile' : 'Create Profile'}
+            {working ? 'Saving profile…' : profile ? 'Save Profile' : 'Create Profile'}
           </button>
         </div>
       </form>

@@ -7,6 +7,7 @@ interface ProfileAuthCardProps {
   isBusy: boolean;
   onSendOtp: (email: string) => Promise<boolean>;
   onVerifyOtp: (email: string, token: string) => Promise<boolean>;
+  onClearError?: () => void;
 }
 
 export const ProfileAuthCard: React.FC<ProfileAuthCardProps> = ({
@@ -14,21 +15,34 @@ export const ProfileAuthCard: React.FC<ProfileAuthCardProps> = ({
   isBusy,
   onSendOtp,
   onVerifyOtp,
+  onClearError,
 }) => {
   const [email, setEmail] = useState('');
   const [token, setToken] = useState('');
   const [sentTo, setSentTo] = useState<string | null>(null);
+  const [resentNotice, setResentNotice] = useState(false);
 
   const handleSendCode = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setResentNotice(false);
     if (await onSendOtp(email)) {
       setSentTo(email.trim());
       setToken('');
     }
   };
 
+  const handleResendCode = async () => {
+    if (!sentTo || isBusy) return;
+    setResentNotice(false);
+    if (await onSendOtp(sentTo)) {
+      setToken('');
+      setResentNotice(true);
+    }
+  };
+
   const handleVerify = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setResentNotice(false);
     await onVerifyOtp(sentTo ?? email, token);
   };
 
@@ -47,6 +61,12 @@ export const ProfileAuthCard: React.FC<ProfileAuthCardProps> = ({
       {state.error && (
         <div role="alert" className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100">
           {state.error}
+        </div>
+      )}
+
+      {resentNotice && !state.error && (
+        <div role="status" className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-100">
+          A new verification code has been sent to <span className="font-medium">{sentTo}</span>.
         </div>
       )}
 
@@ -98,9 +118,14 @@ export const ProfileAuthCard: React.FC<ProfileAuthCardProps> = ({
           <button type="submit" disabled={isBusy || token.length !== 6} className="min-h-[44px] w-full px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold transition-colors">
             {isBusy ? 'Verifying…' : 'Verify email and continue'}
           </button>
-          <button type="button" disabled={isBusy} onClick={() => { setSentTo(null); setToken(''); }} className="min-h-[40px] w-full text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-50">
-            Use a different email or request another code
-          </button>
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-2 pt-1">
+            <button type="button" disabled={isBusy} onClick={() => void handleResendCode()} className="min-h-[36px] text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">
+              Resend code
+            </button>
+            <button type="button" disabled={isBusy} onClick={() => { setSentTo(null); setToken(''); setResentNotice(false); onClearError?.(); }} className="min-h-[36px] text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-50">
+              Use a different email
+            </button>
+          </div>
         </form>
       )}
     </section>

@@ -121,6 +121,30 @@ export async function loadOwnProfile(
   return data;
 }
 
+export interface UsernameAvailabilityResult {
+  available: boolean;
+  normalized: string;
+}
+
+export async function checkUsernameAvailability(
+  client: SupabaseClient<Database>,
+  username: string
+): Promise<UsernameAvailabilityResult> {
+  const validation = validateUsername(username);
+  if (!validation.valid) {
+    throw new UserFacingAuthError(validation.error ?? 'Enter a valid username.');
+  }
+
+  const { data, error } = await client.rpc('is_username_available', {
+    candidate_username: validation.normalized,
+  });
+  if (error) throw error;
+  return {
+    available: Boolean(data),
+    normalized: validation.normalized,
+  };
+}
+
 export async function saveOwnProfile(
   client: SupabaseClient<Database>,
   userId: string,

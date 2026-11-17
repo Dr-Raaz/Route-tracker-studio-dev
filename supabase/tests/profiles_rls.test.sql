@@ -3,7 +3,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(21);
+select plan(29);
 
 -- Seed Auth users and one unverified profile as the local database owner.
 insert into auth.users (
@@ -113,6 +113,48 @@ select is(
   'A cross-user update did not change the owner profile'
 );
 
+select is(
+  public.is_username_available('  Available_Trail  '),
+  true,
+  'A verified user sees an unused normalized username as available'
+);
+
+select is(
+  public.is_username_available(' ROUTEUSER '),
+  true,
+  'A verified user sees their own current username as available for profile edits'
+);
+
+select throws_ok(
+  $$select public.is_username_available('bad name')$$,
+  '23514', null,
+  'Username availability check enforces username format rules'
+);
+
+update public.profiles
+set username = '  Route_Updated  '
+where user_id = '10000000-0000-4000-8000-000000000001';
+
+select is(
+  (select username from public.profiles where user_id = '10000000-0000-4000-8000-000000000001'),
+  'route_updated',
+  'A verified user can change their username and normalization trigger applies'
+);
+
+set local request.jwt.claim.sub = '10000000-0000-4000-8000-000000000002';
+
+select is(
+  public.is_username_available(' ROUTE_UPDATED '),
+  false,
+  'Another verified user sees a taken username as unavailable regardless of case or spaces'
+);
+
+select throws_ok(
+  $$insert into public.profiles (user_id, username) values ('10000000-0000-4000-8000-000000000002', 'route_updated')$$,
+  '23505', null,
+  'Unique constraint prevents claiming a taken username directly'
+);
+
 set local request.jwt.claim.sub = '10000000-0000-4000-8000-000000000003';
 
 select is_empty(
@@ -142,6 +184,12 @@ select throws_ok(
   'An unverified user cannot create a profile'
 );
 
+select throws_ok(
+  $$select public.is_username_available('available_name')$$,
+  '42501', null,
+  'An unverified user cannot check username availability'
+);
+
 set local role anon;
 
 select throws_ok(
@@ -160,6 +208,12 @@ select throws_ok(
   $$update public.profiles set display_name = 'Anonymous edit' where user_id = '10000000-0000-4000-8000-000000000001'$$,
   '42501', null,
   'Anonymous users cannot update profiles'
+);
+
+select throws_ok(
+  $$select public.is_username_available('available_name')$$,
+  '42501', null,
+  'Anonymous users cannot check username availability'
 );
 
 reset role;

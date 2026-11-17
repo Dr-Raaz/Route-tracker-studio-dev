@@ -31,7 +31,13 @@ export interface Database {
     Views: Record<string, never>;
     Functions: {
       is_verified_profile_owner: {
-        Args: {};
+        Args: Record<string, never>;
+        Returns: boolean;
+      };
+      is_username_available: {
+        Args: {
+          candidate_username: string;
+        };
         Returns: boolean;
       };
     };

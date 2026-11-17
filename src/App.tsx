@@ -155,9 +155,11 @@ export default function App() {
           onClearAllData={clearAll}
           onSendOtp={auth.sendOtp}
           onVerifyOtp={auth.verifyOtp}
+          onCheckUsernameAvailability={auth.checkUsernameAvailability}
           onSaveProfile={auth.saveProfile}
           onSignOut={auth.signOut}
           onRetryProfileLoad={auth.retryProfileLoad}
+          onClearAuthError={auth.clearError}
         />
       )}
     </NavShell>
