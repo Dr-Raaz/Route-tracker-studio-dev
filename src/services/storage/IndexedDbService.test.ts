@@ -448,3 +448,142 @@ test('journey ID conflict uses a new ID and never overwrites prior metadata', as
   assert.equal((await service.getJourney(saved.id))?.sampleCount, 1);
   service.close();
 });
+
+test('recovery isolates a corrupted journey between valid interrupted journeys without deleting data or holding ownership', async () => {
+  const ownership = new RecordingOwnership(() => new TestLockManager());
+  const service = new IndexedDbService(nextDbName(), ownership);
+
+  // Ordered newest -> oldest in listJourneys(), so corrupted-middle runs between valid-first and valid-last.
+  const validFirst: JourneyMetadata = {
+    ...makeMetadata('valid-first', 'recording'),
+    createdAt: start + 20_000,
+    startedAt: start + 20_000,
+  };
+  const corruptedMiddle: JourneyMetadata = {
+    ...makeMetadata('corrupted-middle', 'recording'),
+    createdAt: start + 10_000,
+    startedAt: start + 10_000,
+  };
+  const validLast: JourneyMetadata = {
+    ...makeMetadata('valid-last', 'recording'),
+    createdAt: start,
+    startedAt: start,
+  };
+
+  await service.createRecording(validFirst);
+  await service.appendSampleAndMeta(
+    validFirst.id,
+    0,
+    start + 20_000,
+    makeSample(20_000),
+    checkpoint(validFirst, [makeSample(20_000)], start + 20_000)
+  );
+
+  await service.createRecording(corruptedMiddle);
+  const middleSample = makeSample(10_000, -122.448);
+  await service.appendSampleAndMeta(
+    corruptedMiddle.id,
+    0,
+    start + 10_000,
+    middleSample,
+    checkpoint(corruptedMiddle, [middleSample], start + 10_000)
+  );
+  // Corrupt metadata sampleRevision so stored records (1) no longer match expected revision (3).
+  const db = await (service as unknown as { openDb(): Promise<IDBDatabase> }).openDb();
+  const corruptTx = db.transaction('journeys', 'readwrite');
+  const corruptDone = transactionDone(corruptTx);
+  const middleStored = await requestResult(corruptTx.objectStore('journeys').get(corruptedMiddle.id)) as JourneyMetadata;
+  corruptTx.objectStore('journeys').put({ ...middleStored, sampleRevision: 3, sampleCount: 3 });
+  await corruptDone;
+
+  await service.createRecording(validLast);
+  await service.appendSampleAndMeta(
+    validLast.id,
+    0,
+    start,
+    makeSample(0),
+    checkpoint(validLast, [makeSample(0)], start)
+  );
+  await service.beginFinalization(validLast.id, 'final-token-last', 1, start + 4_000);
+
+  const outcome = await service.recoverInterruptedJourneys();
+  assert.equal(outcome.anotherContextOwnsRecording, false);
+  assert.deepEqual(
+    outcome.recoveredJourneys.map((j) => j.id),
+    ['valid-first', 'valid-last']
+  );
+  assert.ok(outcome.recoveredJourneys.every((j) => j.status === 'interrupted'));
+  assert.equal(outcome.recoveredJourneys[1]?.endedAt, start + 4_000);
+
+  assert.equal(outcome.failedRecoveries.length, 1);
+  assert.equal(outcome.failedRecoveries[0]?.journeyId, 'corrupted-middle');
+  assert.equal(outcome.failedRecoveries[0]?.status, 'recording');
+  assert.match(outcome.failedRecoveries[0]?.error ?? '', /inconsistent sample revision/);
+
+  // Original corrupted metadata and sample record must be preserved untouched, not deleted or marked completed.
+  const preservedCorrupted = await service.getJourneySnapshot('corrupted-middle');
+  assert.ok(preservedCorrupted);
+  assert.equal(preservedCorrupted.metadata.status, 'recording');
+  assert.equal(preservedCorrupted.metadata.sampleRevision, 3);
+  assert.equal(preservedCorrupted.records.length, 1);
+  assert.deepEqual(preservedCorrupted.rawSamples[0], middleSample);
+
+  // Ownership lock must be released after recovery finishes.
+  const leaseAfterRecovery = await ownership.tryAcquire();
+  assert.ok(leaseAfterRecovery);
+  await leaseAfterRecovery.release();
+
+  // Re-running recovery is idempotent: valid journeys are not re-recovered and corrupted record stays preserved.
+  const secondOutcome = await service.recoverInterruptedJourneys();
+  assert.equal(secondOutcome.anotherContextOwnsRecording, false);
+  assert.deepEqual(secondOutcome.recoveredJourneys, []);
+  assert.equal(secondOutcome.failedRecoveries.length, 1);
+  assert.equal(secondOutcome.failedRecoveries[0]?.journeyId, 'corrupted-middle');
+  assert.equal((await service.getJourneySnapshot('valid-first'))?.metadata.status, 'interrupted');
+  assert.equal((await service.getJourneySnapshot('valid-last'))?.metadata.status, 'interrupted');
+  assert.equal((await service.getJourneySnapshot('corrupted-middle'))?.metadata.status, 'recording');
+  service.close();
+});
+
+test('recovery isolates journeys with corrupted sample payloads or sequences while recovering valid neighbors', async () => {
+  const ownership = new RecordingOwnership(() => new TestLockManager());
+  const service = new IndexedDbService(nextDbName(), ownership);
+
+  const first: JourneyMetadata = { ...makeMetadata('neighbor-1', 'recording'), startedAt: start + 20_000 };
+  const brokenPayload: JourneyMetadata = { ...makeMetadata('broken-payload', 'recording'), startedAt: start + 10_000 };
+  const last: JourneyMetadata = { ...makeMetadata('neighbor-2', 'recording'), startedAt: start };
+
+  await service.createRecording(first);
+  await service.appendSampleAndMeta(first.id, 0, start + 20_000, makeSample(20_000), checkpoint(first, [makeSample(20_000)], start + 20_000));
+
+  await service.createRecording(brokenPayload);
+  await service.appendSampleAndMeta(brokenPayload.id, 0, start + 10_000, makeSample(10_000), checkpoint(brokenPayload, [makeSample(10_000)], start + 10_000));
+  const db = await (service as unknown as { openDb(): Promise<IDBDatabase> }).openDb();
+  const tx = db.transaction('samples', 'readwrite');
+  const done = transactionDone(tx);
+  const existingRecord = await requestResult(tx.objectStore('samples').index('by_journey').get(brokenPayload.id));
+  tx.objectStore('samples').put({
+    ...(existingRecord as Record<string, unknown>),
+    sample: { ...makeSample(10_000), latitude: Number.NaN },
+  });
+  await done;
+
+  await service.createRecording(last);
+  await service.appendSampleAndMeta(last.id, 0, start, makeSample(0), checkpoint(last, [makeSample(0)], start));
+
+  const outcome = await service.recoverInterruptedJourneys();
+  assert.deepEqual(
+    outcome.recoveredJourneys.map((j) => j.id),
+    ['neighbor-1', 'neighbor-2']
+  );
+  assert.equal(outcome.failedRecoveries.length, 1);
+  assert.equal(outcome.failedRecoveries[0]?.journeyId, 'broken-payload');
+  assert.match(outcome.failedRecoveries[0]?.error ?? '', /corrupted GPS sample data/);
+
+  const preserved = await service.getJourneySnapshot('broken-payload');
+  assert.equal(preserved?.metadata.status, 'recording');
+  assert.equal(preserved?.records.length, 1);
+  assert.ok(Number.isNaN(preserved?.rawSamples[0]?.latitude));
+  service.close();
+});
+

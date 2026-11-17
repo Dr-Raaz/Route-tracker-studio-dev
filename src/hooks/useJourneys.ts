@@ -31,6 +31,13 @@ export function useJourneys() {
         if (active) {
           setRecoveredJourneys(recovery.recoveredJourneys);
           setAnotherContextOwnsRecording(recovery.anotherContextOwnsRecording);
+          if (recovery.failedRecoveries.length > 0) {
+            setError(
+              recovery.failedRecoveries.length === 1
+                ? '1 interrupted journey could not be recovered automatically and was preserved untouched.'
+                : `${recovery.failedRecoveries.length} interrupted journeys could not be recovered automatically and were preserved untouched.`
+            );
+          }
         }
       } catch (err) {
         if (active) {

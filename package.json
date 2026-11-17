@@ -7,7 +7,7 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "tsx --test src/**/*.test.ts",
+    "test": "node -e \"const fs=require('node:fs'),path=require('node:path'),{spawnSync}=require('node:child_process');const files=fs.readdirSync('src',{recursive:true}).map(String).filter(f=>f.endsWith('.test.ts')).sort().map(f=>path.join('src',f));if(!files.length)throw new Error('No test files found');const r=spawnSync(process.execPath,['--import','tsx','--test',...files],{stdio:'inherit'});process.exit(r.status??1);\"",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },

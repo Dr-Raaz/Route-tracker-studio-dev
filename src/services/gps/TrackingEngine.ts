@@ -10,10 +10,16 @@ import type {
   JourneyMetadata,
   JourneySource,
 } from '../../types/journey';
-import { validateGpsSample, calculateJourneyStatistics, applyJourneyStatistics, CURRENT_STATISTICS_VERSION } from '../../utils/journeyStats';
+import {
+  validateGpsSample,
+  calculateJourneyStatistics,
+  applyJourneyStatistics,
+  CURRENT_STATISTICS_VERSION,
+  IncrementalJourneyStats,
+} from '../../utils/journeyStats';
 import { formatDateShort } from '../../utils/format';
-import { indexedDbService, StorageConflictError } from '../storage/IndexedDbService';
-import { recordingOwnership, type RecordingLockLease } from './RecordingOwnership';
+import { indexedDbService, IndexedDbService, StorageConflictError } from '../storage/IndexedDbService';
+import { recordingOwnership, RecordingOwnership, type RecordingLockLease } from './RecordingOwnership';
 import { browserGeolocationProvider, devTestGpsProvider } from './GpsProvider';
 
 export type TrackingPhase = 'idle' | 'requesting-permission' | 'recording' | 'stopping' | 'error';
@@ -43,6 +49,22 @@ export interface TrackingStateSnapshot {
 interface CapturedSample {
   sample: GpsSample;
   capturedAt: number;
+  checkpoint: JourneyMetadata;
+}
+
+export interface TrackingEngineDependencies {
+  storage?: Pick<
+    IndexedDbService,
+    | 'createRecording'
+    | 'cancelEmptyRecording'
+    | 'appendSampleAndMeta'
+    | 'beginFinalization'
+    | 'getJourneySnapshot'
+    | 'finalizeJourney'
+  >;
+  ownership?: Pick<RecordingOwnership, 'tryAcquire'>;
+  liveProvider?: GpsProvider;
+  testProvider?: GpsProvider;
 }
 
 type Subscriber = (state: TrackingStateSnapshot) => void;
@@ -64,7 +86,19 @@ function toGpsError(error: unknown): GpsError {
   return { code: 'UNKNOWN', message: error instanceof Error ? error.message : 'Unable to save GPS recording.', timestamp: Date.now() };
 }
 
-class TrackingEngine {
+export class TrackingEngine {
+  private readonly storage: NonNullable<TrackingEngineDependencies['storage']>;
+  private readonly ownership: NonNullable<TrackingEngineDependencies['ownership']>;
+  private readonly liveProvider: GpsProvider;
+  private readonly testProvider: GpsProvider;
+
+  constructor(deps: TrackingEngineDependencies = {}) {
+    this.storage = deps.storage ?? indexedDbService;
+    this.ownership = deps.ownership ?? recordingOwnership;
+    this.liveProvider = deps.liveProvider ?? browserGeolocationProvider;
+    this.testProvider = deps.testProvider ?? devTestGpsProvider;
+  }
+
   private state: TrackingStateSnapshot = {
     phase: 'idle', permissionStatus: 'unknown', activeJourneyId: null,
     activeJourneyName: null, source: 'gps', startedAt: null, elapsedMs: 0,
@@ -75,10 +109,11 @@ class TrackingEngine {
   };
   private subscribers = new Set<Subscriber>();
   private stopWatchFn: (() => void) | null = null;
-  private durationTimerId: number | null = null;
-  private signalWatchdogId: number | null = null;
+  private durationTimerId: ReturnType<typeof setInterval> | null = null;
+  private signalWatchdogId: ReturnType<typeof setInterval> | null = null;
   private lastSampleWallTime = 0;
   private activeMeta: JourneyMetadata | null = null;
+  private statsAccumulator: IncrementalJourneyStats | null = null;
   private capturedSamples: CapturedSample[] = [];
   private persistedRevision = 0;
   private callbackGateOpen = false;
@@ -116,7 +151,7 @@ class TrackingEngine {
     }
   }
   private selectProvider(useTestMode: boolean): GpsProvider {
-    return useTestMode ? devTestGpsProvider : browserGeolocationProvider;
+    return useTestMode ? this.testProvider : this.liveProvider;
   }
 
   async locateOnce(useTestMode: boolean): Promise<GpsSample | null> {
@@ -145,7 +180,7 @@ class TrackingEngine {
     this.emit({ phase: 'requesting-permission', error: null, persistenceError: null, finalizationPending: false, isSignalLost: false, isTestMode: options.useTestMode, source });
     let acquiredLease: RecordingLockLease | null = null;
     try {
-      acquiredLease = await recordingOwnership.tryAcquire();
+      acquiredLease = await this.ownership.tryAcquire();
       if (!acquiredLease) throw new Error('Another Route Tracker tab currently owns recording. Stop the recording there before starting a new one.');
       this.pendingOwnershipLease = acquiredLease;
       if (generation !== this.sessionGeneration) {
@@ -177,11 +212,11 @@ class TrackingEngine {
         statisticsVersion: CURRENT_STATISTICS_VERSION, finalizationToken: null,
       };
       this.pendingJourneyCreationId = journeyId;
-      await indexedDbService.createRecording(meta);
+      await this.storage.createRecording(meta);
       this.pendingJourneyCreationId = null;
       if (generation !== this.sessionGeneration) {
         try {
-          await indexedDbService.cancelEmptyRecording(journeyId);
+          await this.storage.cancelEmptyRecording(journeyId);
           if (this.pendingOwnershipLease === acquiredLease) this.pendingOwnershipLease = null;
           await acquiredLease.release();
         } catch (cleanupError) {
@@ -200,17 +235,20 @@ class TrackingEngine {
       this.pendingOwnershipLease = null;
       this.activeMeta = meta;
       this.persistedRevision = 0;
-      this.capturedSamples = [{ sample: initialSample, capturedAt: Date.now() }];
-      this.callbackGateOpen = true;
-      this.lastSampleWallTime = Date.now();
-      const stats = calculateJourneyStatistics([initialSample], startedAt, this.capturedSamples[0].capturedAt, CURRENT_STATISTICS_VERSION);
+      const capturedAt = Date.now();
+      const accumulator = new IncrementalJourneyStats(startedAt, CURRENT_STATISTICS_VERSION);
+      const { statistics: stats, acceptedPoint } = accumulator.pushSample(initialSample, capturedAt);
       const checkpoint = applyJourneyStatistics(meta, stats);
+      this.statsAccumulator = accumulator;
+      this.capturedSamples = [{ sample: initialSample, capturedAt, checkpoint }];
+      this.callbackGateOpen = true;
+      this.lastSampleWallTime = capturedAt;
       this.emit({
         phase: 'recording', permissionStatus, activeJourneyId: journeyId,
         activeJourneyName: name, source, startedAt, elapsedMs: stats.durationMs,
         distanceMeters: stats.distanceMeters, currentSpeedMps: initialSample.speed,
         averageSpeedMps: stats.averageSpeedMps, latestSample: initialSample,
-        rawSamples: [initialSample], filteredPoints: stats.filteredPoints,
+        rawSamples: [initialSample], filteredPoints: acceptedPoint ? [acceptedPoint] : [],
         persistedSampleCount: 0, persistenceError: null, error: null, isSignalLost: false,
       });
       this.activeMeta = checkpoint;
@@ -258,25 +296,25 @@ class TrackingEngine {
 
   private startTimers(): void {
     this.clearTimers();
-    this.durationTimerId = window.setInterval(() => {
+    this.durationTimerId = globalThis.setInterval(() => {
       if (this.state.phase !== 'recording' || this.state.startedAt === null) return;
       const durationMs = Math.max(0, Date.now() - this.state.startedAt);
       this.emit({ elapsedMs: durationMs, averageSpeedMps: durationMs > 0 ? this.state.distanceMeters / (durationMs / 1000) : null });
     }, 1000);
-    this.signalWatchdogId = window.setInterval(() => {
+    this.signalWatchdogId = globalThis.setInterval(() => {
       if (this.state.phase === 'recording' && Date.now() - this.lastSampleWallTime > 18000 && !this.state.isSignalLost) this.emit({ isSignalLost: true });
     }, 3000);
   }
   private clearTimers(): void {
-    if (this.durationTimerId !== null) window.clearInterval(this.durationTimerId);
-    if (this.signalWatchdogId !== null) window.clearInterval(this.signalWatchdogId);
+    if (this.durationTimerId !== null) globalThis.clearInterval(this.durationTimerId);
+    if (this.signalWatchdogId !== null) globalThis.clearInterval(this.signalWatchdogId);
     this.durationTimerId = null;
     this.signalWatchdogId = null;
   }
 
   private handleIncomingSample(sample: GpsSample, generation: number): void {
     // The gate is closed synchronously before watch cleanup on Stop.
-    if (!this.callbackGateOpen || generation !== this.sessionGeneration || !this.activeMeta) return;
+    if (!this.callbackGateOpen || generation !== this.sessionGeneration || !this.activeMeta || !this.statsAccumulator) return;
     const invalid = validateGpsSample(sample);
     if (invalid) {
       this.emit({ error: { code: 'INVALID_SAMPLE', message: invalid, timestamp: Date.now() } });
@@ -284,14 +322,16 @@ class TrackingEngine {
     }
     const capturedAt = Date.now();
     this.lastSampleWallTime = capturedAt;
-    const nextRecords = [...this.capturedSamples, { sample, capturedAt }];
-    const nextRaw = nextRecords.map((record) => record.sample);
-    const stats = calculateJourneyStatistics(nextRaw, this.activeMeta.startedAt, capturedAt, this.activeMeta.statisticsVersion ?? CURRENT_STATISTICS_VERSION);
+    const { statistics: stats, acceptedPoint } = this.statsAccumulator.pushSample(sample, capturedAt);
     const checkpoint = applyJourneyStatistics(this.activeMeta, stats);
-    this.capturedSamples = nextRecords;
+    this.capturedSamples.push({ sample, capturedAt, checkpoint });
+    const nextRaw = [...this.state.rawSamples, sample];
+    const nextFiltered = acceptedPoint
+      ? [...this.state.filteredPoints, acceptedPoint]
+      : this.state.filteredPoints;
     this.activeMeta = checkpoint;
     this.emit({
-      latestSample: sample, rawSamples: nextRaw, filteredPoints: stats.filteredPoints,
+      latestSample: sample, rawSamples: nextRaw, filteredPoints: nextFiltered,
       distanceMeters: stats.distanceMeters, elapsedMs: stats.durationMs,
       currentSpeedMps: sample.speed, averageSpeedMps: stats.averageSpeedMps,
       error: null, isSignalLost: false,
@@ -305,19 +345,15 @@ class TrackingEngine {
       while (this.activeMeta && this.persistedRevision < this.capturedSamples.length) {
         const ordinal = this.persistedRevision;
         const captured = this.capturedSamples[ordinal];
-        const prefix = this.capturedSamples.slice(0, ordinal + 1);
-        const stats = calculateJourneyStatistics(
-          prefix.map((record) => record.sample),
-          this.activeMeta.startedAt,
-          captured.capturedAt,
-          this.activeMeta.statisticsVersion ?? CURRENT_STATISTICS_VERSION
-        );
-        const checkpoint = applyJourneyStatistics(this.activeMeta, stats);
-        await indexedDbService.appendSampleAndMeta(
-          this.activeMeta.id, ordinal, captured.capturedAt, captured.sample, checkpoint
+        await this.storage.appendSampleAndMeta(
+          this.activeMeta.id, ordinal, captured.capturedAt, captured.sample, captured.checkpoint
         );
         this.persistedRevision++;
-        this.activeMeta = { ...checkpoint, sampleRevision: this.persistedRevision, sampleCount: this.persistedRevision };
+        this.activeMeta = {
+          ...this.activeMeta,
+          sampleRevision: this.persistedRevision,
+          sampleCount: this.persistedRevision,
+        };
         this.emit({ persistedSampleCount: this.persistedRevision, persistenceError: null });
       }
     })();
@@ -392,10 +428,10 @@ class TrackingEngine {
       this.finalizationBoundary ??= Date.now();
       const token = this.finalizationToken;
       const boundary = this.finalizationBoundary;
-      await indexedDbService.beginFinalization(this.activeMeta.id, token, this.persistedRevision, boundary);
+      await this.storage.beginFinalization(this.activeMeta.id, token, this.persistedRevision, boundary);
       this.activeMeta = { ...this.activeMeta, status: 'finalizing', finalizationToken: token };
 
-      const snapshot = await indexedDbService.getJourneySnapshot(this.activeMeta.id);
+      const snapshot = await this.storage.getJourneySnapshot(this.activeMeta.id);
       if (!snapshot || snapshot.records.length !== this.persistedRevision || snapshot.metadata.sampleRevision !== this.persistedRevision) {
         throw new StorageConflictError('Persisted sample set changed during finalization.');
       }
@@ -414,7 +450,7 @@ class TrackingEngine {
         sampleCount: this.persistedRevision,
         finalizationToken: token,
       };
-      await indexedDbService.finalizeJourney(finalMeta, token, this.persistedRevision);
+      await this.storage.finalizeJourney(finalMeta, token, this.persistedRevision);
       const journey: Journey = { ...finalMeta, rawSamples: snapshot.rawSamples };
       await this.releaseOwnership();
       this.resetAfterSave();
@@ -428,6 +464,7 @@ class TrackingEngine {
 
   private resetAfterSave(): void {
     this.activeMeta = null;
+    this.statsAccumulator = null;
     this.capturedSamples = [];
     this.persistedRevision = 0;
     this.finalizationToken = null;
@@ -458,7 +495,7 @@ class TrackingEngine {
     const id = this.emptyCancellationPendingId;
     if (!id) return null;
     try {
-      await indexedDbService.cancelEmptyRecording(id);
+      await this.storage.cancelEmptyRecording(id);
       this.emptyCancellationPendingId = null;
       await this.releaseOwnership();
       this.activeMeta = null;

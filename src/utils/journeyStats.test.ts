@@ -4,6 +4,7 @@ import type { GpsSample } from '../types/gps';
 import {
   calculateJourneyStatistics,
   CURRENT_STATISTICS_VERSION,
+  IncrementalJourneyStats,
   validateGpsSample,
 } from './journeyStats';
 
@@ -58,4 +59,29 @@ test('statistics version is explicit and deterministic for one raw sequence and 
 
   assert.deepEqual(live, finalized);
   assert.deepEqual(finalized, recovered);
+});
+
+test('IncrementalJourneyStats matches calculateJourneyStatistics identically across mixed and long streams', () => {
+  const raw: GpsSample[] = [];
+  for (let i = 0; i < 300; i++) {
+    if (i === 50) {
+      // Out-of-order sample (rejected by route filter, preserved in raw count/maxSpeed)
+      raw.push(sample(40 * 5000, -122.44, 18));
+    } else if (i === 120) {
+      // Poor-accuracy multipath jump (rejected by route filter)
+      raw.push({ ...sample(i * 5000, -122.0, 25), accuracy: 400 });
+    } else {
+      raw.push(sample(i * 5000, -122.45 + i * 0.0001, i % 7 === 0 ? null : 2.5 + (i % 5)));
+    }
+  }
+
+  const incremental = new IncrementalJourneyStats(start, CURRENT_STATISTICS_VERSION);
+  for (let i = 0; i < raw.length; i++) {
+    const boundary = start + i * 5000 + 250;
+    const { statistics } = incremental.pushSample(raw[i], boundary);
+    if (i < 25 || i === raw.length - 1 || i === 50 || i === 120) {
+      const expected = calculateJourneyStatistics(raw.slice(0, i + 1), start, boundary, CURRENT_STATISTICS_VERSION);
+      assert.deepEqual(statistics, expected);
+    }
+  }
 });

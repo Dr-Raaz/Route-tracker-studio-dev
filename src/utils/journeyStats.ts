@@ -1,6 +1,10 @@
 import type { GpsSample } from '../types/gps';
 import type { GeoCoordinate, JourneyMetadata, FilteredRoutePoint } from '../types/journey';
-import { buildFilteredRoutePoints, buildPreviewCoordinates } from './geo';
+import {
+  buildFilteredRoutePoints,
+  buildPreviewCoordinates,
+  tryAcceptFilteredRoutePoint,
+} from './geo';
 
 export const CURRENT_STATISTICS_VERSION = 1;
 
@@ -85,6 +89,74 @@ export function calculateJourneyStatistics(
     previewCoordinates: buildPreviewCoordinates(filteredPoints),
     filteredPoints,
   };
+}
+
+/**
+ * Incremental O(1)-per-sample statistics accumulator matching
+ * calculateJourneyStatistics(..., version >= 1) identically without
+ * rescanning prior raw samples on every GPS update.
+ */
+export class IncrementalJourneyStats {
+  private readonly startedAt: number;
+  private readonly version: number;
+  private sampleCount = 0;
+  private filteredPoints: FilteredRoutePoint[] = [];
+  private maxSpeedMps: number | null = null;
+  private startLocation: GeoCoordinate | null = null;
+  private endLocation: GeoCoordinate | null = null;
+
+  constructor(startedAt: number, version = CURRENT_STATISTICS_VERSION) {
+    if (version < 1) {
+      throw new Error('IncrementalJourneyStats requires statistics version >= 1.');
+    }
+    this.startedAt = startedAt;
+    this.version = version;
+  }
+
+  pushSample(
+    sample: GpsSample,
+    lifecycleBoundary: number
+  ): { statistics: JourneyStatistics; acceptedPoint: FilteredRoutePoint | null } {
+    const rawIndex = this.sampleCount++;
+    if (!this.startLocation) {
+      this.startLocation = { latitude: sample.latitude, longitude: sample.longitude };
+    }
+    this.endLocation = { latitude: sample.latitude, longitude: sample.longitude };
+    if (sample.speed !== null && Number.isFinite(sample.speed) && sample.speed >= 0) {
+      this.maxSpeedMps =
+        this.maxSpeedMps === null ? sample.speed : Math.max(this.maxSpeedMps, sample.speed);
+    }
+
+    const acceptedPoint = tryAcceptFilteredRoutePoint(
+      this.filteredPoints[this.filteredPoints.length - 1],
+      sample,
+      rawIndex,
+      this.version
+    );
+    if (acceptedPoint) {
+      this.filteredPoints.push(acceptedPoint);
+    }
+
+    const distanceMeters = this.filteredPoints.at(-1)?.cumulativeDistanceMeters ?? 0;
+    const durationMs = Math.max(0, lifecycleBoundary - this.startedAt);
+
+    return {
+      acceptedPoint,
+      statistics: {
+        endedAt: lifecycleBoundary,
+        durationMs,
+        distanceMeters,
+        averageSpeedMps: durationMs > 0 ? distanceMeters / (durationMs / 1000) : null,
+        maxSpeedMps: this.maxSpeedMps,
+        sampleCount: this.sampleCount,
+        filteredPointCount: this.filteredPoints.length,
+        startLocation: this.startLocation,
+        endLocation: this.endLocation,
+        previewCoordinates: buildPreviewCoordinates(this.filteredPoints),
+        filteredPoints: this.filteredPoints,
+      },
+    };
+  }
 }
 
 export function applyJourneyStatistics(

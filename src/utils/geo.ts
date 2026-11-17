@@ -77,6 +77,62 @@ export function isDuplicateSample(prev: GpsSample | undefined, next: GpsSample):
 }
 
 /**
+ * Evaluates a single raw GPS sample against the last accepted filtered route point.
+ * Returns the accepted FilteredRoutePoint, or null if the sample should be excluded
+ * from route geometry (e.g. non-finite coords, non-monotonic timestamp, or impossible jump).
+ */
+export function tryAcceptFilteredRoutePoint(
+  lastAccepted: FilteredRoutePoint | undefined,
+  sample: GpsSample,
+  rawIndex: number,
+  version = 1
+): FilteredRoutePoint | null {
+  if (!Number.isFinite(sample.latitude) || !Number.isFinite(sample.longitude)) {
+    return null;
+  }
+
+  if (!lastAccepted) {
+    return {
+      sample,
+      rawIndex,
+      cumulativeDistanceMeters: 0,
+    };
+  }
+
+  const prev = lastAccepted.sample;
+  // Version 1 routes are chronological. Rejected measurements stay in rawSamples,
+  // and the comparison is always against the last accepted route point.
+  if (version >= 1 && sample.timestamp <= prev.timestamp) {
+    return null;
+  }
+
+  const distMeters = haversineDistanceMeters(
+    prev.latitude,
+    prev.longitude,
+    sample.latitude,
+    sample.longitude
+  );
+  const dtSeconds = Math.max(0.1, (sample.timestamp - prev.timestamp) / 1000);
+  const impliedSpeedMps = distMeters / dtSeconds;
+
+  // Guard against obvious GPS multipath/cold-start jumps when accuracy is poor
+  const combinedUncertainty = Math.max(25, prev.accuracy + sample.accuracy);
+  const isImpossibleJump =
+    (sample.accuracy > 150 && distMeters > combinedUncertainty * 2) ||
+    (impliedSpeedMps > 140 && distMeters > combinedUncertainty + 50);
+
+  if (isImpossibleJump) {
+    return null;
+  }
+
+  return {
+    sample,
+    rawIndex,
+    cumulativeDistanceMeters: lastAccepted.cumulativeDistanceMeters + distMeters,
+  };
+}
+
+/**
  * Separates raw GPS measurements from filtered visualization route points.
  * Raw samples are never discarded; this function only builds a clean polyline
  * with cumulative distances while guarding against impossible accuracy jumps.
@@ -88,56 +144,16 @@ export function buildFilteredRoutePoints(
   if (rawSamples.length === 0) return [];
 
   const result: FilteredRoutePoint[] = [];
-  let cumulativeDistance = 0;
-
-  let lastAcceptedTimestamp = -Infinity;
   for (let i = 0; i < rawSamples.length; i++) {
-    const sample = rawSamples[i];
-    if (!Number.isFinite(sample.latitude) || !Number.isFinite(sample.longitude)) {
-      continue;
-    }
-
-    if (result.length === 0) {
-      result.push({
-        sample,
-        rawIndex: i,
-        cumulativeDistanceMeters: 0,
-      });
-      lastAcceptedTimestamp = sample.timestamp;
-      continue;
-    }
-
-    // Version 1 routes are chronological. Rejected measurements stay in rawSamples,
-    // and the comparison is always against the last accepted route point.
-    if (version >= 1 && sample.timestamp <= lastAcceptedTimestamp) continue;
-
-    const prev = result[result.length - 1].sample;
-    const distMeters = haversineDistanceMeters(
-      prev.latitude,
-      prev.longitude,
-      sample.latitude,
-      sample.longitude
+    const accepted = tryAcceptFilteredRoutePoint(
+      result[result.length - 1],
+      rawSamples[i],
+      i,
+      version
     );
-    const dtSeconds = Math.max(0.1, (sample.timestamp - prev.timestamp) / 1000);
-    const impliedSpeedMps = distMeters / dtSeconds;
-
-    // Guard against obvious GPS multipath/cold-start jumps when accuracy is poor
-    const combinedUncertainty = Math.max(25, prev.accuracy + sample.accuracy);
-    const isImpossibleJump =
-      (sample.accuracy > 150 && distMeters > combinedUncertainty * 2) ||
-      (impliedSpeedMps > 140 && distMeters > combinedUncertainty + 50);
-
-    if (isImpossibleJump) {
-      continue;
+    if (accepted) {
+      result.push(accepted);
     }
-
-    cumulativeDistance += distMeters;
-    result.push({
-      sample,
-      rawIndex: i,
-      cumulativeDistanceMeters: cumulativeDistance,
-    });
-    lastAcceptedTimestamp = sample.timestamp;
   }
 
   return result;

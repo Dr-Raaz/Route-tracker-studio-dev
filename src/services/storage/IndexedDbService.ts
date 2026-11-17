@@ -32,8 +32,16 @@ export interface JourneySnapshot {
   rawSamples: GpsSample[];
 }
 
+export interface JourneyRecoveryFailure {
+  journeyId: string;
+  journeyName: string;
+  status: JourneyMetadata['status'];
+  error: string;
+}
+
 export interface RecoveryOutcome {
   recoveredJourneys: JourneyMetadata[];
+  failedRecoveries: JourneyRecoveryFailure[];
   anotherContextOwnsRecording: boolean;
 }
 
@@ -699,59 +707,138 @@ export class IndexedDbService {
 
   private async recoverWithOwnership(): Promise<RecoveryOutcome> {
     const lease = await this.ownership.tryAcquire();
-    if (!lease) return { recoveredJourneys: [], anotherContextOwnsRecording: true };
+    if (!lease) {
+      return {
+        recoveredJourneys: [],
+        failedRecoveries: [],
+        anotherContextOwnsRecording: true,
+      };
+    }
 
     try {
-      return { recoveredJourneys: await this.recoverInterruptedJourneysUnderLock(), anotherContextOwnsRecording: false };
+      const { recoveredJourneys, failedRecoveries } = await this.recoverInterruptedJourneysUnderLock();
+      return {
+        recoveredJourneys,
+        failedRecoveries,
+        anotherContextOwnsRecording: false,
+      };
     } finally {
       await lease.release();
     }
   }
 
-  private async recoverInterruptedJourneysUnderLock(): Promise<JourneyMetadata[]> {
-    const recovered: JourneyMetadata[] = [];
+  private async recoverInterruptedJourneysUnderLock(): Promise<{
+    recoveredJourneys: JourneyMetadata[];
+    failedRecoveries: JourneyRecoveryFailure[];
+  }> {
+    const recoveredJourneys: JourneyMetadata[] = [];
+    const failedRecoveries: JourneyRecoveryFailure[] = [];
     const candidates = (await this.listJourneys()).filter(
       (journey) => journey.status === 'recording' || journey.status === 'finalizing'
     );
+
     for (const candidate of candidates) {
-      for (let attempt = 0; attempt < 4; attempt++) {
-        const snapshot = await this.getJourneySnapshot(candidate.id);
-        if (!snapshot) break;
-        const revision = snapshot.metadata.sampleRevision ?? snapshot.records.length;
-        if (snapshot.records.length !== revision) {
-          throw new StorageConflictError(`Journey ${candidate.id} has an inconsistent sample revision.`);
+      try {
+        const recovered = await this.recoverSingleInterruptedJourney(candidate);
+        if (recovered) {
+          recoveredJourneys.push(recovered);
         }
-        const lastRecord = snapshot.records.at(-1);
-        const version = snapshot.metadata.statisticsVersion ?? 0;
-        const boundary = snapshot.metadata.status === 'finalizing' &&
-          Number.isFinite(snapshot.metadata.finalizationBoundary)
-          ? snapshot.metadata.finalizationBoundary!
-          : version === 0
-            ? (snapshot.rawSamples.at(-1)?.timestamp ?? snapshot.metadata.startedAt)
-            : (lastRecord?.capturedAt ?? snapshot.metadata.startedAt);
-        const stats = calculateJourneyStatistics(
-          snapshot.rawSamples,
-          snapshot.metadata.startedAt,
-          boundary,
-          version
-        );
-        const interrupted = {
-          ...applyJourneyStatistics(snapshot.metadata, stats),
-          status: 'interrupted' as const,
-          finalizationToken: null,
-          sampleRevision: revision,
-        };
-        const saved = await this.commitRecovery(interrupted, revision);
-        if (saved) {
-          recovered.push(interrupted);
-          break;
-        }
+      } catch (error) {
+        failedRecoveries.push({
+          journeyId: candidate.id,
+          journeyName: candidate.name || candidate.id,
+          status: candidate.status,
+          error: error instanceof Error ? error.message : 'Unexpected journey recovery failure.',
+        });
       }
     }
-    return recovered;
+
+    return { recoveredJourneys, failedRecoveries };
   }
 
-  private async commitRecovery(meta: JourneyMetadata, revision: number): Promise<boolean> {
+  private async recoverSingleInterruptedJourney(candidate: JourneyMetadata): Promise<JourneyMetadata | null> {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const snapshot = await this.getJourneySnapshot(candidate.id);
+      if (!snapshot) return null;
+      if (snapshot.metadata.status !== 'recording' && snapshot.metadata.status !== 'finalizing') {
+        return null;
+      }
+
+      if (!Number.isFinite(snapshot.metadata.startedAt)) {
+        throw new StorageConflictError(`Journey ${candidate.id} has an invalid start timestamp.`);
+      }
+
+      const revision = snapshot.metadata.sampleRevision ?? snapshot.records.length;
+      if (!Number.isSafeInteger(revision) || revision < 0 || snapshot.records.length !== revision) {
+        throw new StorageConflictError(`Journey ${candidate.id} has an inconsistent sample revision.`);
+      }
+
+      const version = snapshot.metadata.statisticsVersion ?? 0;
+      const orderedRecords =
+        version === 0
+          ? [...snapshot.records].sort((a, b) => (a.ordinal ?? a.id ?? 0) - (b.ordinal ?? b.id ?? 0))
+          : snapshot.records;
+      for (let index = 0; index < orderedRecords.length; index++) {
+        const record = orderedRecords[index];
+        if (!record || record.journeyId !== candidate.id) {
+          throw new StorageConflictError(`Journey ${candidate.id} has mismatched sample ownership.`);
+        }
+        if (record.ordinal !== index || !this.hasValidSampleKey(candidate.id, index, record.sampleKey, version)) {
+          throw new StorageConflictError(`Journey ${candidate.id} has an incomplete or corrupted sample sequence.`);
+        }
+        const sampleIssue = validateGpsSample(record.sample);
+        if (sampleIssue) {
+          throw new StorageConflictError(`Journey ${candidate.id} contains corrupted GPS sample data: ${sampleIssue}`);
+        }
+      }
+
+      const lastRecord = snapshot.records.at(-1);
+      const boundary = snapshot.metadata.status === 'finalizing' &&
+        Number.isFinite(snapshot.metadata.finalizationBoundary)
+        ? snapshot.metadata.finalizationBoundary!
+        : version === 0
+          ? (snapshot.rawSamples.at(-1)?.timestamp ?? snapshot.metadata.startedAt)
+          : (lastRecord?.capturedAt ?? snapshot.metadata.startedAt);
+      const stats = calculateJourneyStatistics(
+        snapshot.rawSamples,
+        snapshot.metadata.startedAt,
+        boundary,
+        version
+      );
+      const interrupted: JourneyMetadata = {
+        ...applyJourneyStatistics(snapshot.metadata, stats),
+        status: 'interrupted',
+        finalizationToken: null,
+        sampleRevision: revision,
+      };
+
+      const outcome = await this.commitRecovery(interrupted, revision);
+      if (outcome === 'committed') {
+        return interrupted;
+      }
+      if (outcome === 'already-resolved') {
+        return null;
+      }
+    }
+
+    throw new StorageConflictError(`Journey ${candidate.id} changed concurrently and could not be recovered.`);
+  }
+
+  private hasValidSampleKey(
+    journeyId: string,
+    ordinal: number,
+    key: string | undefined,
+    version: number
+  ): boolean {
+    if (!key) return false;
+    if (key === sampleKey(journeyId, ordinal)) return true;
+    return version === 0 && key.startsWith('legacy:');
+  }
+
+  private async commitRecovery(
+    meta: JourneyMetadata,
+    revision: number
+  ): Promise<'committed' | 'already-resolved' | 'conflict'> {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction([STORE_JOURNEYS, STORE_SAMPLES], 'readwrite');
@@ -761,22 +848,28 @@ export class IndexedDbService {
       let current: JourneyMetadata | undefined;
       let records: StoredSampleRecord[] = [];
       let ready = 0;
-      let changed = false;
+      let outcome: 'committed' | 'already-resolved' | 'conflict' = 'committed';
       let failure: Error | null = null;
       const proceed = () => {
         if (++ready !== 2) return;
         if (!current) {
           failure = new StorageConflictError('Journey disappeared during recovery.');
         } else if (current.status !== 'recording' && current.status !== 'finalizing') {
-          changed = true;
-        } else if (
-          (current.sampleRevision ?? current.sampleCount) !== revision ||
-          records.length !== revision ||
-          records.some((record, index) => record.ordinal !== index || record.sampleKey !== sampleKey(meta.id, index))
-        ) {
-          changed = true;
+          outcome = 'already-resolved';
         } else {
-          journeyStore.put(meta);
+          const version = current.statisticsVersion ?? 0;
+          if (
+            (current.sampleRevision ?? current.sampleCount) !== revision ||
+            records.length !== revision ||
+            records.some(
+              (record, index) =>
+                record.ordinal !== index || !this.hasValidSampleKey(meta.id, index, record.sampleKey, version)
+            )
+          ) {
+            outcome = 'conflict';
+          } else {
+            journeyStore.put(meta);
+          }
         }
         if (failure) tx.abort();
       };
@@ -789,7 +882,7 @@ export class IndexedDbService {
         records.sort((a, b) => a.ordinal - b.ordinal);
         proceed();
       };
-      tx.oncomplete = () => resolve(!changed);
+      tx.oncomplete = () => resolve(outcome);
       tx.onabort = () => reject(failure ?? tx.error ?? new Error('Recovery transaction aborted.'));
     });
   }
