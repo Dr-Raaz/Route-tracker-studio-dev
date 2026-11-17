@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Supabase local temporary files
+supabase/.temp/
+
+# Local debug artifacts
+supabase-debug-full.txt
+supabase-start-debug.txt
+supabase-trace.txt
+realtime-tini
