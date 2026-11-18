@@ -1,5 +1,6 @@
 begin;
 
+set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
@@ -159,7 +160,7 @@ select throws_ok(
 );
 
 -- Capture actual request ID for authorization assertions
-reset role;
+set local role postgres;
 create temp table test_ids (req_id uuid);
 insert into test_ids (req_id)
 select id from public.friend_requests
@@ -280,7 +281,7 @@ select is(
 );
 
 -- 53-54: Friendship canonical-order and uniqueness table constraints
-reset role;
+set local role postgres;
 select throws_ok(
   $$insert into public.friendships (user_low, user_high) values ('20000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001')$$,
   '23514', null,
@@ -295,7 +296,7 @@ select throws_ok(
 );
 
 -- 55-56: Rate limit test (expired events cleaned up; 25 searches allowed; 26th blocked with P0429)
-reset role;
+set local role postgres;
 delete from public.username_lookup_events where caller_id = '20000000-0000-4000-8000-000000000003';
 insert into public.username_lookup_events (caller_id, created_at)
 select '20000000-0000-4000-8000-000000000003', now() - interval '61 seconds'
@@ -309,7 +310,7 @@ select is(
   'expired lookup events (>60s) are cleaned up and do not block new search'
 );
 
-reset role;
+set local role postgres;
 insert into public.username_lookup_events (caller_id, created_at)
 select '20000000-0000-4000-8000-000000000003', now()
 from generate_series(1, 24);
@@ -322,6 +323,6 @@ select throws_ok(
   '26th username lookup within 60 seconds is rate-limited'
 );
 
-reset role;
+set local role postgres;
 select * from finish();
 rollback;

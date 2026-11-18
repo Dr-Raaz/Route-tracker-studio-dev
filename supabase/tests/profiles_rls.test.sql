@@ -1,5 +1,6 @@
 begin;
 
+set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
@@ -167,7 +168,7 @@ select is_empty(
   'An unverified user cannot update a profile'
 );
 
-reset role;
+set local role postgres;
 
 select is(
   (select display_name from public.profiles where user_id = '10000000-0000-4000-8000-000000000003'),
@@ -216,7 +217,7 @@ select throws_ok(
   'Anonymous users cannot check username availability'
 );
 
-reset role;
+set local role postgres;
 
 select * from finish();
 rollback;
