@@ -4,6 +4,8 @@ import { validateUsername } from '../../utils/username';
 
 const PROFILE_FIELDS = 'user_id, username, display_name, created_at, updated_at';
 
+export const OTP_RESEND_COOLDOWN_SECONDS = 60;
+
 export class UserFacingAuthError extends Error {
   constructor(message: string) {
     super(message);
@@ -11,14 +13,40 @@ export class UserFacingAuthError extends Error {
   }
 }
 
+export function createOtpResendDeadline(
+  nowMs = Date.now(),
+  cooldownSeconds = OTP_RESEND_COOLDOWN_SECONDS
+): number {
+  return nowMs + Math.max(0, cooldownSeconds) * 1000;
+}
+
+export function getOtpResendRemainingSeconds(
+  deadlineMs: number | null,
+  nowMs = Date.now()
+): number {
+  if (deadlineMs === null || !Number.isFinite(deadlineMs) || deadlineMs <= nowMs) {
+    return 0;
+  }
+  return Math.ceil((deadlineMs - nowMs) / 1000);
+}
+
+function safeCodeToken(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === 'unspecified_code' || trimmed === 'unspecified_error') return undefined;
+  return /^[a-z0-9_-]{1,64}$/i.test(trimmed) ? trimmed : undefined;
+}
+
 function safeErrorMetadata(error: unknown): { name?: string; code?: string; status?: number } {
   if (!error || typeof error !== 'object') return {};
 
   const record = error as Record<string, unknown>;
   const name = typeof record.name === 'string' ? record.name : undefined;
-  const code = typeof record.code === 'string' && /^[a-z0-9_-]{1,64}$/i.test(record.code)
-    ? record.code
-    : undefined;
+  let code = safeCodeToken(record.code);
+  if (!code && record.details && typeof record.details === 'object') {
+    const details = record.details as Record<string, unknown>;
+    code = safeCodeToken(details.code) ?? safeCodeToken(details.error);
+  }
   const status = typeof record.status === 'number' ? record.status : undefined;
   return { name, code, status };
 }
@@ -30,6 +58,12 @@ function logUnexpectedAuthError(error: unknown): void {
   }
 }
 
+export function isRateLimitAuthError(error: unknown): boolean {
+  const { code, status } = safeErrorMetadata(error);
+  const normalizedCode = code?.toLowerCase() ?? '';
+  return status === 429 || ['over_email_send_rate_limit', 'over_request_rate_limit'].includes(normalizedCode);
+}
+
 export function toUserFacingAuthError(error: unknown): string {
   if (error instanceof UserFacingAuthError) return error.message;
 
@@ -37,9 +71,9 @@ export function toUserFacingAuthError(error: unknown): string {
   const normalizedCode = code?.toLowerCase() ?? '';
 
   if (status === 429 || ['over_email_send_rate_limit', 'over_request_rate_limit'].includes(normalizedCode)) {
-    return 'Too many verification attempts. Wait a little while before requesting another code.';
+    return 'Too many verification code requests. Please wait a minute before requesting another code.';
   }
-  if (['otp_expired', 'otp_disabled', 'invalid_credentials', 'token_expired'].includes(normalizedCode)) {
+  if (['otp_expired', 'invalid_credentials', 'token_expired'].includes(normalizedCode)) {
     return 'That verification code is invalid or expired. Request a new code and try again.';
   }
   if (['session_expired', 'refresh_token_not_found', 'refresh_token_already_used', 'bad_jwt'].includes(normalizedCode)) {
@@ -48,7 +82,7 @@ export function toUserFacingAuthError(error: unknown): string {
   if (normalizedCode === 'email_not_confirmed') {
     return 'Verify your email address before continuing. Request a new code if needed.';
   }
-  if (['email_provider_disabled', 'signup_disabled'].includes(normalizedCode)) {
+  if (['otp_disabled', 'email_provider_disabled', 'signup_disabled'].includes(normalizedCode)) {
     return 'Email sign-in is currently unavailable. Contact the application administrator.';
   }
   if (normalizedCode === 'email_address_invalid') {
@@ -68,7 +102,7 @@ export function toUserFacingAuthError(error: unknown): string {
   }
 
   const message = error instanceof Error ? error.message : '';
-  if (error instanceof TypeError || /fetch|network|connection/i.test(message)) {
+  if (error instanceof TypeError || /fetch|load failed|network|connection/i.test(message)) {
     return 'Could not reach the authentication service. Check your connection and try again.';
   }
 
@@ -94,11 +128,15 @@ export async function verifyEmailOtp(
   email: string,
   token: string
 ): Promise<Session> {
-  if (!/^\d{6}$/.test(token.trim())) throw new UserFacingAuthError('Enter the 6-digit code from your email.');
+  const normalizedEmail = email.trim();
+  const normalizedToken = token.trim();
+  if (!/^\d{6}$/.test(normalizedToken)) {
+    throw new UserFacingAuthError('Enter the 6-digit code from your email.');
+  }
 
   const { data, error } = await client.auth.verifyOtp({
-    email: email.trim(),
-    token: token.trim(),
+    email: normalizedEmail,
+    token: normalizedToken,
     type: 'email',
   });
   if (error) throw error;

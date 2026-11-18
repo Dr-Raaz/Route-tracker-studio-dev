@@ -4,7 +4,11 @@ import type { Session, SupabaseClient } from '@supabase/supabase-js';
 import type { Database, ProfileRow } from '../supabase/database.types';
 import {
   checkUsernameAvailability,
+  createOtpResendDeadline,
+  getOtpResendRemainingSeconds,
+  isRateLimitAuthError,
   loadOwnProfile,
+  OTP_RESEND_COOLDOWN_SECONDS,
   requestEmailOtp,
   saveOwnProfile,
   signOutLocally,
@@ -21,12 +25,18 @@ const sampleProfile: ProfileRow = {
   updated_at: '2026-11-16T10:00:00.000Z',
 };
 
-test('maps known OTP rate-limit errors to a useful message', () => {
+test('maps known OTP rate-limit errors to a useful message and detects rate limits', () => {
   const error = Object.assign(new Error('sensitive provider response'), {
-    code: 'over_email_send_rate_limit', status: 429,
+    code: 'over_email_send_rate_limit',
+    status: 429,
   });
-  assert.match(toUserFacingAuthError(error), /Too many verification attempts/);
+  assert.equal(isRateLimitAuthError(error), true);
+  assert.match(toUserFacingAuthError(error), /Too many verification code requests/);
   assert.doesNotMatch(toUserFacingAuthError(error), /sensitive provider response/);
+
+  const statusOnly429 = Object.assign(new Error('too fast'), { status: 429 });
+  assert.equal(isRateLimitAuthError(statusOnly429), true);
+  assert.match(toUserFacingAuthError(statusOnly429), /Please wait a minute/);
 });
 
 test('maps expired OTP, unconfirmed email, network, and expired session errors', () => {
@@ -34,6 +44,7 @@ test('maps expired OTP, unconfirmed email, network, and expired session errors',
   assert.match(toUserFacingAuthError(Object.assign(new Error('private'), { code: 'email_not_confirmed' })), /Verify your email address/);
   assert.match(toUserFacingAuthError(Object.assign(new Error('private'), { code: 'session_expired' })), /session has expired/);
   assert.match(toUserFacingAuthError(new TypeError('Failed to fetch')), /Could not reach the authentication service/);
+  assert.match(toUserFacingAuthError(new Error('Load failed')), /Could not reach the authentication service/);
 });
 
 test('maps known database errors without exposing backend details', () => {
@@ -53,7 +64,18 @@ test('preserves local validation messages but hides unexpected server messages',
   );
 });
 
-test('requestEmailOtp trims email, requests OTP with user creation, and rejects invalid emails or provider failures', async () => {
+test('OTP resend cooldown helpers compute accurate remaining seconds', () => {
+  const start = 1_700_000_000_000;
+  const deadline = createOtpResendDeadline(start);
+  assert.equal(deadline, start + OTP_RESEND_COOLDOWN_SECONDS * 1000);
+  assert.equal(getOtpResendRemainingSeconds(deadline, start), OTP_RESEND_COOLDOWN_SECONDS);
+  assert.equal(getOtpResendRemainingSeconds(deadline, start + 1500), OTP_RESEND_COOLDOWN_SECONDS - 1);
+  assert.equal(getOtpResendRemainingSeconds(deadline, deadline), 0);
+  assert.equal(getOtpResendRemainingSeconds(deadline, deadline + 5000), 0);
+  assert.equal(getOtpResendRemainingSeconds(null, start), 0);
+});
+
+test('requestEmailOtp trims email, requests OTP with shouldCreateUser: true, and rejects invalid emails or provider failures', async () => {
   let receivedPayload: { email: string; options?: { shouldCreateUser?: boolean } } | null = null;
   const client = {
     auth: {
@@ -83,7 +105,7 @@ test('requestEmailOtp trims email, requests OTP with user creation, and rejects 
   await assert.rejects(() => requestEmailOtp(failingClient, 'rider@example.com'));
 });
 
-test('verifyEmailOtp validates 6-digit code, verifies OTP, and rejects unconfirmed or failed verifications', async () => {
+test('verifyEmailOtp validates 6-digit code, verifies OTP with type email, and rejects unconfirmed or expired codes', async () => {
   const fakeSession = {
     access_token: 'access',
     refresh_token: 'refresh',
@@ -104,6 +126,7 @@ test('verifyEmailOtp validates 6-digit code, verifies OTP, and rejects unconfirm
   } as unknown as SupabaseClient<Database>;
 
   await assert.rejects(() => verifyEmailOtp(client, 'rider@example.com', '123'), /6-digit code/);
+  await assert.rejects(() => verifyEmailOtp(client, 'rider@example.com', 'abcdef'), /6-digit code/);
 
   const session = await verifyEmailOtp(client, '  rider@example.com ', ' 123456 ');
   assert.equal(session, fakeSession);

@@ -7,7 +7,7 @@ The profile screen expects a six-digit email OTP. In the hosted Supabase Dashboa
 1. Enable the Email provider and email signups.
 2. Enable **Confirm email** so an email account is not treated as verified before confirmation.
 3. Set the email OTP length to **6**.
-4. In the confirmation email template, include `{{ .Token }}` so users receive a code. Do not configure this flow to send only `{{ .ConfirmationURL }}`; that sends a magic link while the application asks for a code.
+4. In both the **Confirm signup** and **Magic Link** email templates, include `{{ .Token }}` so users receive a 6-digit verification code.
 5. Configure the hosted Site URL, allowed redirect URLs, SMTP sender and rate limits for the deployed application.
 
 The local `config.toml` enables email confirmations and six-digit OTPs for the local Supabase stack. It does not change hosted Dashboard settings.

@@ -27,6 +27,7 @@ export function createAuthSessionController({
   let resolvedUserId: string | null = null;
   let pendingProfileLoad: { userId: string; promise: Promise<void> } | null = null;
   let hasReceivedAuthEvent = false;
+  let preservedStartupError: string | null = null;
 
   const resolveSession = (session: Session | null, forceReload = false): Promise<void> => {
     if (!active) return Promise.resolve();
@@ -43,11 +44,10 @@ export function createAuthSessionController({
       bumpGeneration();
       resolvedUserId = null;
       pendingProfileLoad = null;
+      const message = 'Verify your email address before continuing. Request a new code if needed.';
+      preservedStartupError = message;
       dispatch({ type: 'signed-out' });
-      dispatch({
-        type: 'operation-error',
-        message: 'Verify your email address before continuing. Request a new code if needed.',
-      });
+      dispatch({ type: 'operation-error', message });
       return Promise.resolve();
     }
 
@@ -62,6 +62,7 @@ export function createAuthSessionController({
     if (resolvedUserId !== userId) {
       resolvedUserId = null;
     }
+    preservedStartupError = null;
     const generation = bumpGeneration();
     const email = session.user.email ?? null;
     dispatch({ type: 'session-loading', userId, email });
@@ -95,9 +96,17 @@ export function createAuthSessionController({
   return {
     handleAuthEvent: (event, session) => {
       hasReceivedAuthEvent = true;
-      if (event === 'SIGNED_OUT' || !session) {
+      if (event === 'SIGNED_OUT') {
+        preservedStartupError = null;
         return resolveSession(null);
       }
+      if (!session) {
+        if (event === 'INITIAL_SESSION' && preservedStartupError !== null) {
+          return Promise.resolve();
+        }
+        return resolveSession(null);
+      }
+      preservedStartupError = null;
       // Refresh profile when user identity/metadata changes or after sign-in if needed;
       // token refreshes reuse the already-resolved profile without duplicate queries.
       const forceReload = event === 'USER_UPDATED';
@@ -110,8 +119,10 @@ export function createAuthSessionController({
         if (error) {
           if (resolvedUserId === null && pendingProfileLoad === null) {
             bumpGeneration();
+            const message = toUserFacingAuthError(error);
+            preservedStartupError = message;
             dispatch({ type: 'signed-out' });
-            dispatch({ type: 'operation-error', message: toUserFacingAuthError(error) });
+            dispatch({ type: 'operation-error', message });
           }
           return;
         }
@@ -126,19 +137,23 @@ export function createAuthSessionController({
         if (!active) return;
         if (resolvedUserId === null && pendingProfileLoad === null) {
           bumpGeneration();
+          const message = toUserFacingAuthError(error);
+          preservedStartupError = message;
           dispatch({ type: 'signed-out' });
-          dispatch({ type: 'operation-error', message: toUserFacingAuthError(error) });
+          dispatch({ type: 'operation-error', message });
         }
       }
     },
     resetResolvedUser: () => {
       resolvedUserId = null;
       pendingProfileLoad = null;
+      preservedStartupError = null;
     },
     dispose: () => {
       active = false;
       bumpGeneration();
       pendingProfileLoad = null;
+      preservedStartupError = null;
     },
   };
 }

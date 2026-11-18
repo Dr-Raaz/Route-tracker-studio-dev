@@ -1,5 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { KeyRound, Mail, ShieldCheck } from 'lucide-react';
+import {
+  createOtpResendDeadline,
+  getOtpResendRemainingSeconds,
+} from '../../services/auth/authService';
 import type { AuthState } from '../../services/auth/authState';
 
 interface ProfileAuthCardProps {
@@ -21,20 +25,48 @@ export const ProfileAuthCard: React.FC<ProfileAuthCardProps> = ({
   const [token, setToken] = useState('');
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [resentNotice, setResentNotice] = useState(false);
+  const [resendDeadlineMs, setResendDeadlineMs] = useState<number | null>(null);
+  const [remainingSeconds, setRemainingSeconds] = useState(0);
+
+  useEffect(() => {
+    if (resendDeadlineMs === null) {
+      setRemainingSeconds(0);
+      return;
+    }
+
+    const syncRemaining = () => {
+      const next = getOtpResendRemainingSeconds(resendDeadlineMs);
+      setRemainingSeconds(next);
+      if (next <= 0) {
+        setResendDeadlineMs(null);
+      }
+    };
+
+    syncRemaining();
+    const timer = window.setInterval(syncRemaining, 250);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [resendDeadlineMs]);
 
   const handleSendCode = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isBusy) return;
     setResentNotice(false);
-    if (await onSendOtp(email)) {
-      setSentTo(email.trim());
+    const trimmedEmail = email.trim();
+    if (await onSendOtp(trimmedEmail)) {
+      setSentTo(trimmedEmail);
       setToken('');
+      setResendDeadlineMs(createOtpResendDeadline());
     }
   };
 
   const handleResendCode = async () => {
-    if (!sentTo || isBusy) return;
+    if (!sentTo || isBusy || remainingSeconds > 0) return;
     setResentNotice(false);
-    if (await onSendOtp(sentTo)) {
+    const succeeded = await onSendOtp(sentTo);
+    setResendDeadlineMs(createOtpResendDeadline());
+    if (succeeded) {
       setToken('');
       setResentNotice(true);
     }
@@ -42,6 +74,7 @@ export const ProfileAuthCard: React.FC<ProfileAuthCardProps> = ({
 
   const handleVerify = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isBusy) return;
     setResentNotice(false);
     await onVerifyOtp(sentTo ?? email, token);
   };
@@ -54,7 +87,9 @@ export const ProfileAuthCard: React.FC<ProfileAuthCardProps> = ({
         </span>
         <div>
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Sign in or create an account</h2>
-          <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">Use your email to receive a one-time verification code. No password is required.</p>
+          <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+            Use your email to receive a 6-digit verification code. No password is required.
+          </p>
         </div>
       </div>
 
@@ -66,7 +101,7 @@ export const ProfileAuthCard: React.FC<ProfileAuthCardProps> = ({
 
       {resentNotice && !state.error && (
         <div role="status" className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-100">
-          A new verification code has been sent to <span className="font-medium">{sentTo}</span>.
+          A new 6-digit verification code has been sent to <span className="font-medium">{sentTo}</span>.
         </div>
       )}
 
@@ -91,11 +126,15 @@ export const ProfileAuthCard: React.FC<ProfileAuthCardProps> = ({
           <button type="submit" disabled={isBusy} className="min-h-[44px] w-full px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold transition-colors">
             {isBusy ? 'Sending code…' : 'Send verification code'}
           </button>
-          <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">If this email can sign in, a code will be sent. Your account is not active until the code is verified.</p>
+          <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+            We will send a 6-digit code to sign in or create your account. Your account is not active until the code is verified.
+          </p>
         </form>
       ) : (
         <form onSubmit={(event) => void handleVerify(event)} className="space-y-3">
-          <p className="text-xs text-slate-600 dark:text-slate-400">Enter the code sent to <span className="font-medium text-slate-800 dark:text-slate-200">{sentTo}</span>.</p>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            Enter the 6-digit code sent to <span className="font-medium text-slate-800 dark:text-slate-200">{sentTo}</span>.
+          </p>
           <label className="block">
             <span className="block mb-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">6-digit verification code</span>
             <span className="relative block">
@@ -119,10 +158,26 @@ export const ProfileAuthCard: React.FC<ProfileAuthCardProps> = ({
             {isBusy ? 'Verifying…' : 'Verify email and continue'}
           </button>
           <div className="flex flex-col sm:flex-row items-center justify-between gap-2 pt-1">
-            <button type="button" disabled={isBusy} onClick={() => void handleResendCode()} className="min-h-[36px] text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">
-              Resend code
+            <button
+              type="button"
+              disabled={isBusy || remainingSeconds > 0}
+              onClick={() => void handleResendCode()}
+              className="min-h-[36px] text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50 disabled:no-underline"
+            >
+              {remainingSeconds > 0 ? `Resend code (${remainingSeconds}s)` : 'Resend code'}
             </button>
-            <button type="button" disabled={isBusy} onClick={() => { setSentTo(null); setToken(''); setResentNotice(false); onClearError?.(); }} className="min-h-[36px] text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-50">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => {
+                setSentTo(null);
+                setToken('');
+                setResentNotice(false);
+                setResendDeadlineMs(null);
+                onClearError?.();
+              }}
+              className="min-h-[36px] text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-50"
+            >
               Use a different email
             </button>
           </div>

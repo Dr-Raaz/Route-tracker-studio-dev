@@ -27,6 +27,57 @@ export interface Database {
         };
         Relationships: [];
       };
+      friend_requests: {
+        Row: {
+          id: string;
+          sender_id: string;
+          recipient_id: string;
+          status: 'pending' | 'accepted' | 'declined' | 'canceled';
+          created_at: string;
+          updated_at: string;
+          responded_at: string | null;
+        };
+        Insert: {
+          id?: string;
+          sender_id: string;
+          recipient_id: string;
+          status?: 'pending' | 'accepted' | 'declined' | 'canceled';
+          created_at?: string;
+          updated_at?: string;
+          responded_at?: string | null;
+        };
+        Update: {
+          id?: string;
+          sender_id?: string;
+          recipient_id?: string;
+          status?: 'pending' | 'accepted' | 'declined' | 'canceled';
+          created_at?: string;
+          updated_at?: string;
+          responded_at?: string | null;
+        };
+        Relationships: [];
+      };
+      friendships: {
+        Row: {
+          id: string;
+          user_low: string;
+          user_high: string;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_low: string;
+          user_high: string;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_low?: string;
+          user_high?: string;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -37,6 +88,71 @@ export interface Database {
       is_username_available: {
         Args: {
           candidate_username: string;
+        };
+        Returns: boolean;
+      };
+      lookup_profile_by_username: {
+        Args: {
+          candidate_username: string;
+        };
+        Returns: Array<{
+          user_id: string;
+          username: string;
+          display_name: string | null;
+          relationship_status: 'self' | 'friends' | 'outgoing_pending' | 'incoming_pending' | 'none';
+          pending_request_id: string | null;
+        }>;
+      };
+      send_friend_request: {
+        Args: {
+          target_user_id: string;
+        };
+        Returns: Array<{
+          request_id: string;
+          outcome: 'created' | 'already_pending' | 'crossed_incoming';
+          status: 'pending' | 'accepted' | 'declined' | 'canceled';
+          sender_id: string;
+          recipient_id: string;
+          created_at: string;
+        }>;
+      };
+      respond_friend_request: {
+        Args: {
+          request_id: string;
+          decision: 'accept' | 'decline' | 'cancel';
+        };
+        Returns: Array<{
+          id: string;
+          status: 'accepted' | 'declined' | 'canceled';
+          friendship_id: string | null;
+          responded_at: string;
+        }>;
+      };
+      list_friend_requests: {
+        Args: Record<string, never>;
+        Returns: Array<{
+          request_id: string;
+          direction: 'incoming' | 'outgoing';
+          peer_user_id: string;
+          peer_username: string;
+          peer_display_name: string | null;
+          status: 'pending';
+          created_at: string;
+        }>;
+      };
+      list_friends: {
+        Args: Record<string, never>;
+        Returns: Array<{
+          friendship_id: string;
+          friend_user_id: string;
+          username: string;
+          display_name: string | null;
+          created_at: string;
+        }>;
+      };
+      remove_friend: {
+        Args: {
+          target_user_id: string;
         };
         Returns: boolean;
       };

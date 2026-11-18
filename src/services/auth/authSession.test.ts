@@ -139,7 +139,7 @@ test('unverified session is blocked from profile-setup and surfaces verification
   assert.match(harness.getState().error ?? '', /Verify your email address/);
 });
 
-test('session restoration failure surfaces user-facing error instead of hanging in loading', async () => {
+test('session restoration failure surfaces user-facing error and survives INITIAL_SESSION(null)', async () => {
   const client = {
     auth: {
       getSession: async () => ({
@@ -151,6 +151,7 @@ test('session restoration failure surfaces user-facing error instead of hanging 
 
   const harness = setupHarness(client);
   await harness.controller.restoreInitialSession();
+  await harness.controller.handleAuthEvent('INITIAL_SESSION', null);
 
   assert.equal(harness.getState().phase, 'signed-out');
   assert.match(harness.getState().error ?? '', /session has expired/);
