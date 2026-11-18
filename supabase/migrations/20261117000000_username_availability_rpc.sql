@@ -20,7 +20,7 @@ begin
       message = 'Email verification is required to check username availability.';
   end if;
 
-  trimmed_username := pg_catalog.btrim(pg_catalog.coalesce(candidate_username, ''), ' ');
+  trimmed_username := pg_catalog.btrim(COALESCE(candidate_username, ''), ' ');
   if (trimmed_username collate "C") !~ '^[A-Za-z0-9_]{3,24}$' then
     raise exception using
       errcode = '23514',

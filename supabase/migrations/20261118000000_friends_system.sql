@@ -132,7 +132,7 @@ begin
       message = 'A verified account with a completed profile is required to search usernames.';
   end if;
 
-  v_trimmed := pg_catalog.btrim(pg_catalog.coalesce(candidate_username, ''), ' ');
+  v_trimmed := pg_catalog.btrim(COALESCE(candidate_username, ''), ' ');
   if (v_trimmed collate "C") !~ '^[A-Za-z0-9_]{3,24}$' then
     raise exception using
       errcode = '23514',
@@ -376,7 +376,7 @@ begin
       message = 'A verified account with a completed profile is required to respond to friend requests.';
   end if;
 
-  v_decision := pg_catalog.lower(pg_catalog.btrim(pg_catalog.coalesce(decision, ''), ' '));
+  v_decision := pg_catalog.lower(pg_catalog.btrim(COALESCE(decision, ''), ' '));
   if request_id is null or v_decision not in ('accept', 'decline', 'cancel') then
     raise exception using
       errcode = '22023',
