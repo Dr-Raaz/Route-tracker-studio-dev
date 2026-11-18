@@ -14,11 +14,13 @@ import { MyProfileScreen } from './features/profile/MyProfileScreen';
 import { LiveTrackingScreen } from './features/tracking/LiveTrackingScreen';
 import { useJourneys } from './hooks/useJourneys';
 import { useAuth } from './hooks/useAuth';
+import { useFriends } from './hooks/useFriends';
 import { useSettings } from './hooks/useSettings';
 import { useTracking } from './hooks/useTracking';
 
 export default function App() {
   const auth = useAuth();
+  const friends = useFriends(auth.state);
   const { settings, updateSettings, persistenceError: settingsPersistenceError } = useSettings();
   const {
     journeys,
@@ -140,7 +142,27 @@ export default function App() {
 
       {activeRoute === 'conversation' && <ConversationScreen onBack={() => setActiveRoute('chat')} />}
 
-      {activeRoute === 'friends' && <ConnectFriendsScreen />}
+      {activeRoute === 'friends' && (
+        <ConnectFriendsScreen
+          auth={auth.state}
+          incomingRequests={friends.incomingRequests}
+          outgoingRequests={friends.outgoingRequests}
+          friends={friends.friends}
+          isLoadingLists={friends.isLoadingLists}
+          searchResult={friends.searchResult}
+          lastSearchedUsername={friends.lastSearchedUsername}
+          isSearching={friends.isSearching}
+          searchError={friends.searchError}
+          busyActionKey={friends.busyActionKey}
+          feedback={friends.feedback}
+          onSearchUsername={friends.searchUsername}
+          onSendRequest={friends.sendRequest}
+          onRespondRequest={friends.respondRequest}
+          onRemoveFriend={friends.removeFriend}
+          onClearFeedback={friends.clearFeedback}
+          onOpenProfile={() => setActiveRoute('profile')}
+        />
+      )}
 
       {activeRoute === 'profile' && (
         <MyProfileScreen
