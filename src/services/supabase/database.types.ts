@@ -227,7 +227,7 @@ export interface Database {
           accuracy_m?: number | null;
           heading?: number | null;
           speed?: number | null;
-          captured_at?: string;
+          captured_at: string;
           updated_at?: string;
         };
         Update: {
