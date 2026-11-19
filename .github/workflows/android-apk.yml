@@ -1,3 +1,4 @@
+# Rebuild requested after Supabase Actions secrets were configured.
 name: Build Android debug APK
 
 on:
