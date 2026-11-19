@@ -489,13 +489,13 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         setIsSharePopupOpen(false);
                       }
                     }}
-                    className={`fixed inset-0 z-[100] overflow-hidden transition-opacity duration-300 pointer-events-none ${
-                      isSharePopupOpen ? 'opacity-100' : 'opacity-0'
+                    className={`fixed inset-0 z-[100] overflow-hidden transition-opacity duration-300 ${
+                      isSharePopupOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
                     }`}
                     data-testid="location-share-popup"
                   >
                     <div
-                      className="absolute left-1/2 top-1/2 flex flex-col items-center pointer-events-auto"
+                      className="absolute left-1/2 top-1/2 flex flex-col items-center"
                       style={{
                         transform: `translate(-50%, -50%) translate3d(${isSharePopupOpen ? 0 : earthOrigin.x - window.innerWidth / 2}px, ${isSharePopupOpen ? 0 : earthOrigin.y - window.innerHeight / 2}px, 0) scale(${isSharePopupOpen ? 1 : 0.08})`,
                         transformOrigin: 'center center',
@@ -577,11 +577,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                     return;
                   }
                   const rect = earthTriggerRef.current?.getBoundingClientRect();
-                  if (rect) {
-                    setEarthOrigin({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
-                  }
-                  // Commit the origin position before starting the first animation frame.
-                  window.requestAnimationFrame(() => setIsSharePopupOpen(true));
+                  if (rect) setEarthOrigin({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+                  setIsSharePopupOpen(true);
                 }}
                 aria-label="Location sharing"
                 aria-expanded={isSharePopupOpen}
