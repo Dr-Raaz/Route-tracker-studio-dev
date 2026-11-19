@@ -95,7 +95,9 @@ export function useSharedLocation(
   }, [currentUserId, publishableSessionIds]);
 
   useEffect(() => {
+    setLocations([]);
     if (!refreshEnabled || !session?.isActive || session.status !== 'active' || !supabaseClient) {
+      setIsLoading(false);
       return;
     }
 
