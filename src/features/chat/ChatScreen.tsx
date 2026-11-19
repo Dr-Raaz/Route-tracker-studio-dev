@@ -137,12 +137,12 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
 
   return (
     <div className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950" data-testid="chat-screen">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-5 h-full flex flex-col">
+      <div className="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4 h-full flex flex-col">
         <div className="shrink-0">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
             Chat
           </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+          <p className="mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
             Private conversations with your connected friends.
           </p>
         </div>
@@ -150,7 +150,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
         {access.kind === 'loading' && (
           <div
             role="status"
-            className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm text-slate-700 dark:text-slate-200 flex items-center gap-3 shrink-0"
+            className="px-3 py-2.5 rounded-2xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-xl border border-white/70 dark:border-white/10 shadow-sm text-sm text-slate-700 dark:text-slate-200 flex items-center gap-3 shrink-0"
             data-testid="chat-auth-loading"
           >
             <Loader2 className="w-5 h-5 shrink-0 text-blue-600 dark:text-blue-400 animate-spin" />
@@ -164,7 +164,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
         {(access.kind === 'signed-out' || access.kind === 'profile-incomplete') && (
           <div
             role="status"
-            className="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 text-sm text-blue-950 dark:text-blue-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0"
+            className="px-3 py-2.5 rounded-2xl bg-blue-50/75 dark:bg-blue-950/55 backdrop-blur-xl border border-blue-200/70 dark:border-blue-800/60 text-sm text-blue-950 dark:text-blue-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0"
             data-testid="chat-auth-gate"
           >
             <div className="flex items-start gap-3">
@@ -191,7 +191,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
         {access.kind === 'configuration-error' && (
           <div
             role="alert"
-            className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-sm text-rose-900 dark:text-rose-100 shrink-0"
+            className="px-3 py-2.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-sm text-rose-900 dark:text-rose-100 shrink-0"
             data-testid="chat-config-error"
           >
             <p className="font-semibold">{access.title}</p>
@@ -202,7 +202,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
         {error && (
           <div
             role="alert"
-            className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-3 shrink-0"
+            className="px-3 py-2 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-3 shrink-0"
             data-testid="chat-error-banner"
           >
             <span>{error}</span>
@@ -219,12 +219,12 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,360px)_minmax(0,1fr)] gap-4 flex-1 min-h-[420px]">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,360px)_minmax(0,1fr)] gap-3 flex-1 min-h-[420px]">
           <section
             aria-label="Conversations"
-            className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col"
+            className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg overflow-hidden flex flex-col"
           >
-            <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+            <div className="px-3.5 py-2.5 border-b border-white/60 dark:border-white/10 flex items-center justify-between gap-3 shrink-0">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Conversations</h2>
               <span className="text-xs text-slate-500 dark:text-slate-400">
                 {canUse
@@ -273,7 +273,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                         <button
                           type="button"
                           onClick={onOpenFriends}
-                          className="mt-4 min-h-[40px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
+                          className="mt-3 min-h-[40px] px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
                         >
                           Go to Connect Friends
                         </button>
@@ -283,7 +283,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                 ) : (
                   <>
                     {orderedConversations.length > 0 && (
-                      <ul className="p-2.5 space-y-1.5" data-testid="conversations-list">
+                      <ul className="p-2 space-y-1" data-testid="conversations-list">
                         {orderedConversations.map((conv) => {
                           const isSelected = conv.conversationId === selectedConversationId;
                           const hasActiveLocationShare =
@@ -302,7 +302,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                               <button
                                 type="button"
                                 onClick={() => void handleRowSelect(conv.conversationId)}
-                                className={`w-full text-left p-3 rounded-xl border transition-colors flex items-start justify-between gap-3 ${
+                                className={`w-full text-left p-2.5 rounded-2xl border transition-colors flex items-start justify-between gap-3 ${
                                   isSelected
                                     ? 'bg-blue-50/90 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800'
                                     : hasActiveLocationShare
@@ -336,7 +336,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                                     @{conv.peerUsername}
                                   </p>
-                                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 truncate">
+                                  <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
                                     {preview}
                                   </p>
                                 </div>
@@ -364,7 +364,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                     )}
 
                     {startableFriends.length > 0 && (
-                      <div className="p-3.5 space-y-2.5" data-testid="startable-friends-section">
+                      <div className="p-3 space-y-2" data-testid="startable-friends-section">
                         <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                           Start a conversation
                         </h3>
@@ -375,7 +375,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                 type="button"
                                 disabled={isOpeningConversation}
                                 onClick={() => void handleStartFriendChat(friend.friendUserId)}
-                                className="w-full text-left p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-800 disabled:opacity-50 transition-colors flex items-center justify-between gap-3"
+                                className="w-full text-left p-2.5 rounded-2xl bg-white/55 dark:bg-slate-900/60 backdrop-blur-lg border border-white/60 dark:border-white/10 hover:border-blue-300 dark:hover:border-blue-800 disabled:opacity-50 transition-colors flex items-center justify-between gap-3"
                               >
                                 <div className="min-w-0">
                                   <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
