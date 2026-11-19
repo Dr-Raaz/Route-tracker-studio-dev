@@ -95,10 +95,15 @@ export function SharedLocationMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    map.setPaintProperty('osm-base', 'raster-brightness-min', theme === 'dark' ? 0.02 : 0);
-    map.setPaintProperty('osm-base', 'raster-brightness-max', theme === 'dark' ? 0.34 : 1);
-    map.setPaintProperty('osm-base', 'raster-contrast', theme === 'dark' ? 0.35 : 0);
-    map.setPaintProperty('osm-base', 'raster-saturation', theme === 'dark' ? -0.65 : 0);
+    const applyTheme = () => {
+      if (!map.getLayer('osm-base')) return;
+      map.setPaintProperty('osm-base', 'raster-brightness-min', theme === 'dark' ? 0.02 : 0);
+      map.setPaintProperty('osm-base', 'raster-brightness-max', theme === 'dark' ? 0.34 : 1);
+      map.setPaintProperty('osm-base', 'raster-contrast', theme === 'dark' ? 0.35 : 0);
+      map.setPaintProperty('osm-base', 'raster-saturation', theme === 'dark' ? -0.65 : 0);
+    };
+    if (map.isStyleLoaded()) applyTheme();
+    else map.once('load', applyTheme);
   }, [theme]);
 
   useEffect(() => {
