@@ -69,7 +69,7 @@ export const NavShell: React.FC<NavShellProps> = ({
     }`;
 
   return (
-    <div className="h-dvh w-full flex flex-col bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden">
+    <div className="h-dvh w-full flex flex-col bg-slate-200 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden">
       {/* Desktop Top Bar */}
       <header className="hidden md:flex items-center justify-between gap-3 lg:gap-8 h-14 px-4 lg:px-6 bg-white/75 dark:bg-slate-900/95 backdrop-blur-xl border-b border-white/80 dark:border-slate-800 shadow-[0_4px_18px_rgba(15,23,42,0.04)] shrink-0 z-30">
         <a
