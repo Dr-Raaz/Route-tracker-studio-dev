@@ -80,9 +80,9 @@ export const ProfileAuthCard: React.FC<ProfileAuthCardProps> = ({
   };
 
   return (
-    <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4" data-testid="profile-auth-card">
+    <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 sm:p-4 space-y-3" data-testid="profile-auth-card">
       <div className="flex items-start gap-3">
-        <span className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+        <span className="w-9 h-9 rounded-xl bg-blue-50/80 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
           <ShieldCheck className="w-5 h-5" />
         </span>
         <div>
@@ -119,11 +119,11 @@ export const ProfileAuthCard: React.FC<ProfileAuthCardProps> = ({
                 onChange={(event) => setEmail(event.target.value)}
                 disabled={isBusy}
                 placeholder="you@example.com"
-                className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                className="w-full min-h-[42px] pl-9 pr-3 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur-xl border border-white/70 dark:border-white/10 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
             </span>
           </label>
-          <button type="submit" disabled={isBusy} className="min-h-[44px] w-full px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold transition-colors">
+          <button type="submit" disabled={isBusy} className="min-h-[42px] w-full px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold transition-colors">
             {isBusy ? 'Sending code…' : 'Send verification code'}
           </button>
           <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
@@ -150,11 +150,11 @@ export const ProfileAuthCard: React.FC<ProfileAuthCardProps> = ({
                 onChange={(event) => setToken(event.target.value.replace(/\D/g, '').slice(0, 6))}
                 disabled={isBusy}
                 placeholder="000000"
-                className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm tracking-[0.25em] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                className="w-full min-h-[42px] pl-9 pr-3 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur-xl border border-white/70 dark:border-white/10 text-sm tracking-[0.25em] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
             </span>
           </label>
-          <button type="submit" disabled={isBusy || token.length !== 6} className="min-h-[44px] w-full px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold transition-colors">
+          <button type="submit" disabled={isBusy || token.length !== 6} className="min-h-[42px] w-full px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold transition-colors">
             {isBusy ? 'Verifying…' : 'Verify email and continue'}
           </button>
           <div className="flex flex-col sm:flex-row items-center justify-between gap-2 pt-1">
