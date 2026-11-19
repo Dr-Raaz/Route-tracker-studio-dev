@@ -26,6 +26,7 @@ export function useSharedLocation(
   const [error, setError] = useState<string | null>(null);
   const lastPublishedAtRef = useRef(0);
   const publishInFlightRef = useRef(false);
+  const hasLoadedLocationsRef = useRef(false);
 
   const publishableSessions = activeSessions.filter((item) => item.isActive && item.status === 'active');
   const publishableSessionIds = publishableSessions.map((item) => item.sessionId).sort().join('|');
@@ -96,21 +97,24 @@ export function useSharedLocation(
 
   useEffect(() => {
     setLocations([]);
+    hasLoadedLocationsRef.current = false;
     if (!refreshEnabled || !session?.isActive || session.status !== 'active' || !supabaseClient) {
       setIsLoading(false);
       return;
     }
 
     let active = true;
+    setIsLoading(true);
     let inFlight = false;
     const refresh = async () => {
       if (inFlight) return;
       inFlight = true;
-      setIsLoading((previous) => previous || locations.length === 0);
+      if (!hasLoadedLocationsRef.current) setIsLoading(true);
       try {
         const rows = await getLiveLocations(supabaseClient!, session.sessionId);
         if (active) {
           setLocations(rows);
+          hasLoadedLocationsRef.current = true;
           setError((current) => current && !current.includes('Location permission') ? null : current);
         }
       } catch (err) {
@@ -127,7 +131,7 @@ export function useSharedLocation(
       active = false;
       window.clearInterval(intervalId);
     };
-  }, [locations.length, refreshEnabled, session?.isActive, session?.sessionId, session?.status]);
+  }, [refreshEnabled, session?.isActive, session?.sessionId, session?.status]);
 
   return { locations, isPublishing, isLoading, error };
 }
