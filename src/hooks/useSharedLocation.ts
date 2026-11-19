@@ -43,7 +43,7 @@ export function useSharedLocation(
     }
 
     if (!navigator.geolocation) {
-      setError('This browser does not support live location sharing.');
+      setPublishError('This browser does not support live location sharing.');
       return;
     }
 
@@ -80,11 +80,11 @@ export function useSharedLocation(
       (geoError) => {
         if (!active) return;
         if (geoError.code === geoError.PERMISSION_DENIED) {
-          setError('Location permission is blocked. Allow location access in your browser settings to share your position.');
+          setPublishError('Location permission is blocked. Allow location access in your browser settings to share your position.');
         } else if (geoError.code === geoError.POSITION_UNAVAILABLE) {
-          setError('Your current location is temporarily unavailable.');
+          setPublishError('Your current location is temporarily unavailable.');
         } else {
-          setError('Could not get your location. Check your GPS signal and try again.');
+          setPublishError('Could not get your location. Check your GPS signal and try again.');
         }
       },
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
