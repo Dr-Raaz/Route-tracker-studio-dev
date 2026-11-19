@@ -18,7 +18,7 @@ import {
 } from '../../services/chat/chatService';
 import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
 import type { ThemeMode } from '../../types/settings';
-import { useSharedLocation } from '../../hooks/useSharedLocation';
+import type { SharedLocationState } from '../../hooks/useSharedLocation';
 import { SharedLocationMap } from './SharedLocationMap';
 import { formatDateShort } from '../../utils/format';
 import { getConversationLocationShareViewState } from './chatViewModel';
@@ -27,6 +27,7 @@ export interface ConversationScreenProps {
   conversation?: ConversationListItem | null;
   currentUserId?: string | null;
   theme?: ThemeMode;
+  sharedLocation?: SharedLocationState;
   messages?: readonly ChatMessage[];
   isLoadingMessages?: boolean;
   isLoadingOlder?: boolean;
@@ -67,6 +68,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   conversation = null,
   currentUserId = null,
   theme = 'light',
+  sharedLocation: sharedLocationState,
   messages = [],
   isLoadingMessages = false,
   isLoadingOlder = false,
@@ -180,7 +182,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
   const canShowLocationShareButton = Boolean(conversation) && Boolean(conversation?.isFriend);
   const activeLocationSession = locationShareSession?.isActive && locationShareSession.status === 'active' ? locationShareSession : null;
-  const sharedLocation = useSharedLocation(activeLocationSession, currentUserId, true);
+  const sharedLocation = sharedLocationState ?? { locations: [], isPublishing: false, isLoading: false, error: null };
   const shareView = getConversationLocationShareViewState(
     locationShareSession,
     currentUserId,
