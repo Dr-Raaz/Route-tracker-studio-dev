@@ -472,67 +472,95 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && (
             <div ref={sharePopupContainerRef} className="relative shrink-0">
-              {isSharePopupOpen && (
-                <div
-                  role="dialog"
-                  aria-label="Location sharing actions"
-                  className="absolute bottom-full left-0 mb-2 w-60 rounded-2xl bg-white/90 dark:bg-slate-950/90 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-xl p-3 space-y-2.5 z-20"
-                  data-testid="location-share-popup"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                      Location sharing
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setIsSharePopupOpen(false)}
-                      aria-label="Close location sharing popup"
-                      className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              <div
+                role="dialog"
+                aria-label="Location sharing actions"
+                aria-hidden={!isSharePopupOpen}
+                className={`absolute bottom-full left-1/2 z-30 mb-2 w-[min(78vw,280px)] -translate-x-1/2 origin-bottom transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  isSharePopupOpen
+                    ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto'
+                    : 'opacity-0 translate-y-5 scale-[0.18] pointer-events-none'
+                }`}
+                data-testid="location-share-popup"
+              >
+                <div className="relative flex flex-col items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsSharePopupOpen(false)}
+                    aria-label="Close location sharing"
+                    tabIndex={isSharePopupOpen ? 0 : -1}
+                    className="absolute right-1 top-1 z-10 w-8 h-8 rounded-full bg-white/65 dark:bg-slate-900/65 backdrop-blur-xl border border-white/70 dark:border-white/10 shadow-lg text-slate-500 dark:text-slate-300 flex items-center justify-center hover:bg-white/90 dark:hover:bg-slate-800/90 transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+
+                  <div className="relative w-40 h-40 flex items-center justify-center">
+                    <div className="absolute inset-3 rounded-full bg-sky-400/20 dark:bg-sky-500/20 blur-2xl" />
+                    <span
+                      aria-hidden="true"
+                      className={`relative block text-[112px] leading-none select-none drop-shadow-[0_12px_24px_rgba(15,23,42,0.28)] transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                        isSharePopupOpen ? 'scale-100 rotate-0' : 'scale-[0.18] rotate-[-24deg]'
+                      }`}
                     >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                      🌎
+                    </span>
                   </div>
 
-                  {shareView.kind === 'active' ? (
-                    <p className="text-xs text-emerald-700 dark:text-emerald-300">
-                      Live location sharing is currently active with {peerTitle}.
-                    </p>
-                  ) : shareView.kind === 'pending_outgoing' ? (
-                    <p className="text-xs text-amber-700 dark:text-amber-300">
-                      Your location-sharing request is already pending response.
-                    </p>
-                  ) : shareView.kind === 'pending_incoming' ? (
-                    <p className="text-xs text-blue-700 dark:text-blue-300">
-                      Respond to the incoming request card above to accept or decline.
-                    </p>
-                  ) : (
-                    <>
-                      <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                        Ask {peerTitle} to start an opt-in live location session.
+                  <div
+                    className={`w-full rounded-2xl bg-white/75 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/80 dark:border-white/10 shadow-[0_8px_30px_rgba(15,23,42,0.16)] px-3 py-2.5 space-y-2 transition-all duration-500 delay-100 ease-out ${
+                      isSharePopupOpen
+                        ? 'opacity-100 translate-y-0 scale-100'
+                        : 'opacity-0 translate-y-3 scale-95'
+                    }`}
+                  >
+                    <div className="flex items-center justify-center gap-2">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                        Location sharing
+                      </span>
+                    </div>
+
+                    {shareView.kind === 'active' ? (
+                      <p className="text-xs text-center text-emerald-700 dark:text-emerald-300">
+                        Live location sharing is currently active with {peerTitle}.
                       </p>
-                      <button
-                        type="button"
-                        disabled={isSubmittingLocationShare || !onRequestLocationShare}
-                        onClick={() => void handleRequestLocationShare()}
-                        className="w-full min-h-[38px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-                        data-testid="location-share-request-btn"
-                      >
-                        {isSubmittingLocationShare ? (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>Requesting…</span>
-                          </>
-                        ) : (
-                          <>
-                            <MapPin className="w-3.5 h-3.5" />
-                            <span>Request Location</span>
-                          </>
-                        )}
-                      </button>
-                    </>
-                  )}
+                    ) : shareView.kind === 'pending_outgoing' ? (
+                      <p className="text-xs text-center text-amber-700 dark:text-amber-300">
+                        Your location-sharing request is already pending response.
+                      </p>
+                    ) : shareView.kind === 'pending_incoming' ? (
+                      <p className="text-xs text-center text-blue-700 dark:text-blue-300">
+                        Respond to the incoming request above to accept or decline.
+                      </p>
+                    ) : (
+                      <>
+                        <p className="text-[11px] leading-relaxed text-center text-slate-600 dark:text-slate-300">
+                          Ask {peerTitle} to start an opt-in live location session.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={isSubmittingLocationShare || !onRequestLocationShare}
+                          onClick={() => void handleRequestLocationShare()}
+                          tabIndex={isSharePopupOpen ? 0 : -1}
+                          className="w-full min-h-[40px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-blue-600/20"
+                          data-testid="location-share-request-btn"
+                        >
+                          {isSubmittingLocationShare ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Requesting…</span>
+                            </>
+                          ) : (
+                            <>
+                              <MapPin className="w-3.5 h-3.5" />
+                              <span>Request Location</span>
+                            </>
+                          )}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
-              )}
+              </div>
 
               <button
                 type="button"
@@ -540,18 +568,16 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 aria-label="Location sharing"
                 aria-expanded={isSharePopupOpen}
                 title="Location sharing"
-                className={`w-10 h-10 rounded-2xl border flex items-center justify-center transition-colors ${
+                className={`w-10 h-10 rounded-2xl border flex items-center justify-center transition-all duration-300 active:scale-90 ${
                   shareView.kind === 'active'
-                    ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
                     : shareView.kind === 'pending_outgoing' || shareView.kind === 'pending_incoming'
-                      ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-400'
-                      : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800'
+                      : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
                 data-testid="location-share-trigger-btn"
               >
-                <MapPin
-                  className={`w-4 h-4 ${shareView.kind === 'active' ? 'animate-pulse' : ''}`}
-                />
+                <span className={`text-[21px] leading-none transition-transform duration-300 ${shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
               </button>
             </div>
           )}
