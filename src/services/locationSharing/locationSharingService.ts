@@ -278,3 +278,59 @@ export async function declineLocationShare(
     endedBy: row.ended_by ?? null,
   };
 }
+
+
+export interface LiveLocation {
+  userId: string;
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number | null;
+  heading: number | null;
+  speedMetersPerSecond: number | null;
+  capturedAt: string;
+  updatedAt: string;
+}
+
+export async function publishLiveLocation(
+  client: SupabaseClient<Database>,
+  sessionId: string,
+  position: {
+    latitude: number;
+    longitude: number;
+    accuracy?: number | null;
+    heading?: number | null;
+    speed?: number | null;
+    capturedAt: string;
+  }
+): Promise<void> {
+  const { error, status } = await client.rpc('publish_live_location', {
+    session_id: sessionId,
+    latitude: position.latitude,
+    longitude: position.longitude,
+    accuracy_m: position.accuracy ?? null,
+    heading: position.heading ?? null,
+    speed: position.speed ?? null,
+    captured_at: position.capturedAt,
+  });
+  if (error) throw withStatus(error, status);
+}
+
+export async function getLiveLocations(
+  client: SupabaseClient<Database>,
+  sessionId: string
+): Promise<LiveLocation[]> {
+  const { data, error, status } = await client.rpc('get_live_locations', {
+    session_id: sessionId,
+  });
+  if (error) throw withStatus(error, status);
+  return (data ?? []).map((row) => ({
+    userId: row.user_id,
+    latitude: row.latitude,
+    longitude: row.longitude,
+    accuracyMeters: row.accuracy_m,
+    heading: row.heading,
+    speedMetersPerSecond: row.speed,
+    capturedAt: row.captured_at,
+    updatedAt: row.updated_at,
+  }));
+}
