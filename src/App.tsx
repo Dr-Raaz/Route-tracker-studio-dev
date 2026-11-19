@@ -19,6 +19,7 @@ import { useFriends } from './hooks/useFriends';
 import { useNotifications } from './hooks/useNotifications';
 import { useSettings } from './hooks/useSettings';
 import { useTracking } from './hooks/useTracking';
+import { useSharedLocation } from './hooks/useSharedLocation';
 
 export default function App() {
   const auth = useAuth();
@@ -51,6 +52,12 @@ export default function App() {
   const chatScrollPositionRef = useRef({ pageScrollTop: 0, conversationsScrollTop: 0 });
   const [selectedJourneyId, setSelectedJourneyId] = useState<string | null>(null);
   const chat = useChat(auth.state, friends.friends, activeRoute);
+  const sharedLocation = useSharedLocation(
+    chat.selectedLocationShareSession,
+    auth.state.userId ?? null,
+    true,
+    chat.locationShareSessions
+  );
   const notifications = useNotifications({
     auth: auth.state,
     settings,
@@ -217,6 +224,7 @@ export default function App() {
         <ChatScreen
           auth={auth.state}
           theme={settings.theme}
+          sharedLocation={sharedLocation}
           conversations={chat.conversations}
           friends={friends.friends}
           selectedConversationId={chat.selectedConversationId}
@@ -257,6 +265,7 @@ export default function App() {
           conversation={chat.selectedConversation}
           currentUserId={auth.state.userId}
           theme={settings.theme}
+          sharedLocation={sharedLocation}
           messages={chat.messages}
           isLoadingMessages={chat.isLoadingMessages}
           isLoadingOlder={chat.isLoadingOlder}
