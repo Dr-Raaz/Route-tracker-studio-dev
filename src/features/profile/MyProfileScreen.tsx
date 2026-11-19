@@ -49,8 +49,8 @@ const PreferenceRow: React.FC<{
   description: string;
   onClick: () => void;
 }> = ({ icon: Icon, title, description, onClick }) => (
-  <button type="button" onClick={onClick} className="w-full min-h-[72px] p-4 flex items-center gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
-    <span className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+  <button type="button" onClick={onClick} className="w-full min-h-[64px] px-3 py-2.5 flex items-center gap-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
+    <span className="w-8 h-8 rounded-xl bg-blue-50/80 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
       <Icon className="w-4 h-4" />
     </span>
     <span className="min-w-0 flex-1">
@@ -90,17 +90,17 @@ function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpda
 
   return (
     <div className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950" data-testid={`profile-${section}-screen`}>
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <div className="max-w-3xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4">
         <div>
-          <button type="button" onClick={onBack} className="mb-3 min-h-[40px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors">
+          <button type="button" onClick={onBack} className="mb-2 min-h-[36px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors">
             <ArrowLeft className="w-4 h-4" />
             <span>Back to My Profile</span>
           </button>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">{content.title}</h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{content.description}</p>
+          <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">{content.title}</h1>
+          <p className="mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">{content.description}</p>
         </div>
 
-        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+        <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 space-y-3">
           <div className="flex items-center gap-2">
             <Icon className="w-4 h-4 text-blue-600 dark:text-blue-400" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{section === 'privacy' ? 'Device location permission' : section === 'sharing' ? 'Sharing status' : 'Notification preferences'}</h2>
@@ -209,26 +209,26 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
 
   return (
     <div className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950" data-testid="my-profile-screen">
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <div className="max-w-3xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">My Profile</h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">Your account and app preferences.</p>
+          <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">My Profile</h1>
+          <p className="mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">Your account and app preferences.</p>
         </div>
 
         {auth.phase === 'configuration-error' && (
-          <div role="alert" className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-sm text-rose-900 dark:text-rose-100" data-testid="auth-configuration-error">
+          <div role="alert" className="px-3 py-2.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-sm text-rose-900 dark:text-rose-100" data-testid="auth-configuration-error">
             {auth.error}
           </div>
         )}
 
         {auth.phase === 'loading' && (
-          <div role="status" className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 text-sm text-slate-600 dark:text-slate-400">
+          <div role="status" className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-xl border border-white/70 dark:border-white/10 p-3.5 text-sm shadow-md text-slate-600 dark:text-slate-400">
             Restoring your sign-in and profile…
           </div>
         )}
 
         {auth.phase === 'error' && auth.userId && (
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3">
+          <div className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 p-3.5 space-y-2.5 shadow-lg">
             <div role="alert" className="text-sm text-rose-800 dark:text-rose-200">{auth.error}</div>
             <button type="button" disabled={authBusy} onClick={() => void onRetryProfileLoad()} className="min-h-[40px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors">Retry profile load</button>
           </div>
@@ -251,9 +251,9 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
         )}
 
         {auth.phase !== 'loading' && auth.phase !== 'configuration-error' && auth.phase !== 'profile-setup' && auth.phase !== 'error' && auth.phase !== 'authenticated' && (
-          <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6">
+          <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 sm:p-4">
           <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-            <div className="w-16 h-16 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900 flex items-center justify-center shrink-0" aria-label="Profile picture not set">
+            <div className="w-14 h-14 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900 flex items-center justify-center shrink-0" aria-label="Profile picture not set">
               <CircleUserRound className="w-9 h-9" />
             </div>
             <div className="min-w-0 flex-1">
@@ -272,9 +272,9 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
 
         {auth.phase === 'authenticated' && auth.profile && !isEditingProfile && (
           <>
-            <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6">
+            <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 sm:p-4">
               <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-                <div className="w-16 h-16 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900 flex items-center justify-center shrink-0" aria-label="Profile picture not set">
+                <div className="w-14 h-14 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900 flex items-center justify-center shrink-0" aria-label="Profile picture not set">
                   <CircleUserRound className="w-9 h-9" />
                 </div>
                 <div className="min-w-0 flex-1">
@@ -300,7 +300,7 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
                 </div>
               </div>
             </section>
-            {auth.error && <div role="alert" className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-sm text-rose-900 dark:text-rose-100">{auth.error}</div>}
+            {auth.error && <div role="alert" className="px-3 py-2.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-sm text-rose-900 dark:text-rose-100">{auth.error}</div>}
           </>
         )}
 
