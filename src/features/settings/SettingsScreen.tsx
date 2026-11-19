@@ -167,6 +167,32 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               ))}
             </div>
           </div>
+
+          <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Notification Sounds
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Play subtle chimes for incoming chat messages and friend requests. Bottom navigation dots remain visible when muted.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!settings.muteNotificationSounds}
+              aria-label="Notification sounds"
+              data-testid="toggle-notification-sounds-settings"
+              onClick={() => onUpdateSettings({ muteNotificationSounds: !settings.muteNotificationSounds })}
+              className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 self-start sm:self-center ${
+                !settings.muteNotificationSounds
+                  ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
+              }`}
+            >
+              {!settings.muteNotificationSounds ? 'Sounds: ON' : 'Sounds: Muted'}
+            </button>
+          </div>
         </section>
 
         {/* Development-Only GPS Test Mode */}

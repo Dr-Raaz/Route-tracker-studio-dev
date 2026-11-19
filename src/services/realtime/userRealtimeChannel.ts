@@ -9,8 +9,19 @@ export interface ChatInvalidationEvent {
   messageId: string | null;
 }
 
+export type FriendInvalidationKind =
+  | 'friend_request_created'
+  | 'friend_request_updated'
+  | 'friendship_removed';
+
+export interface FriendInvalidationEvent {
+  kind: FriendInvalidationKind;
+  requestId: string | null;
+}
+
 export interface UserRealtimeCallbacks {
   onChatInvalidation: (event: ChatInvalidationEvent) => void;
+  onFriendInvalidation?: (event: FriendInvalidationEvent) => void;
   onSubscribed?: () => void;
 }
 
@@ -49,6 +60,31 @@ export function parseChatInvalidationPayload(raw: unknown): ChatInvalidationEven
   };
 }
 
+export function parseFriendInvalidationPayload(raw: unknown): FriendInvalidationEvent | null {
+  const outer = asRecord(raw);
+  if (!outer) return null;
+
+  const payload = asRecord(outer.payload) ?? outer;
+  const kind = payload.kind;
+  if (
+    kind !== 'friend_request_created' &&
+    kind !== 'friend_request_updated' &&
+    kind !== 'friendship_removed'
+  ) {
+    return null;
+  }
+
+  const requestId =
+    typeof payload.request_id === 'string' && payload.request_id.trim().length > 0
+      ? payload.request_id.trim()
+      : null;
+
+  return {
+    kind,
+    requestId,
+  };
+}
+
 export function subscribeToUserRealtimeChannel(
   client: SupabaseClient<Database>,
   userId: string,
@@ -67,6 +103,16 @@ export function subscribeToUserRealtimeChannel(
       callbacks.onChatInvalidation(parsed);
     }
   });
+
+  if (callbacks.onFriendInvalidation) {
+    channel.on('broadcast', { event: 'friend_invalidation' }, (rawPayload) => {
+      if (!active) return;
+      const parsed = parseFriendInvalidationPayload(rawPayload);
+      if (parsed) {
+        callbacks.onFriendInvalidation?.(parsed);
+      }
+    });
+  }
 
   const subscribeChannel = () => {
     if (!active) return;

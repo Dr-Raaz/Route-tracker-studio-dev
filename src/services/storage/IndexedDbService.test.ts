@@ -587,3 +587,22 @@ test('recovery isolates journeys with corrupted sample payloads or sequences whi
   service.close();
 });
 
+test('notification mute preference defaults to false and persists across IndexedDB reopen', async () => {
+  const dbName = nextDbName();
+  const service1 = testService(dbName);
+
+  const initial = await service1.loadSettings();
+  assert.equal(initial.muteNotificationSounds, false);
+
+  await service1.saveSettings({
+    ...initial,
+    muteNotificationSounds: true,
+  });
+  service1.close();
+
+  const service2 = testService(dbName);
+  const reloaded = await service2.loadSettings();
+  assert.equal(reloaded.muteNotificationSounds, true);
+  service2.close();
+});
+

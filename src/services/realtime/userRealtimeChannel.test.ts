@@ -5,6 +5,7 @@ import type { Database } from '../supabase/database.types';
 import {
   getUserRealtimeTopic,
   parseChatInvalidationPayload,
+  parseFriendInvalidationPayload,
   subscribeToUserRealtimeChannel,
 } from './userRealtimeChannel';
 
@@ -55,6 +56,47 @@ test('parseChatInvalidationPayload extracts invalidation metadata only and rejec
   assert.equal(parseChatInvalidationPayload(null), null);
   assert.equal(parseChatInvalidationPayload({ kind: 'unknown', conversation_id: 'conv-1' }), null);
   assert.equal(parseChatInvalidationPayload({ kind: 'message_created', conversation_id: '   ' }), null);
+});
+
+test('parseFriendInvalidationPayload extracts valid friend invalidation metadata and rejects malformed payloads', () => {
+  assert.deepEqual(
+    parseFriendInvalidationPayload({
+      event: 'friend_invalidation',
+      payload: {
+        kind: 'friend_request_created',
+        request_id: 'req-1',
+        username: 'ignored',
+      },
+    }),
+    {
+      kind: 'friend_request_created',
+      requestId: 'req-1',
+    }
+  );
+
+  assert.deepEqual(
+    parseFriendInvalidationPayload({
+      kind: 'friend_request_updated',
+      request_id: 'req-2',
+    }),
+    {
+      kind: 'friend_request_updated',
+      requestId: 'req-2',
+    }
+  );
+
+  assert.deepEqual(
+    parseFriendInvalidationPayload({
+      kind: 'friendship_removed',
+    }),
+    {
+      kind: 'friendship_removed',
+      requestId: null,
+    }
+  );
+
+  assert.equal(parseFriendInvalidationPayload(null), null);
+  assert.equal(parseFriendInvalidationPayload({ kind: 'unknown' }), null);
 });
 
 test('subscribeToUserRealtimeChannel awaits setAuth before subscribing and triggers onSubscribed on reconnect', async () => {
@@ -227,4 +269,55 @@ test('subscribeToUserRealtimeChannel cancels subscribe if cleaned up while await
   assert.equal(syncSubscribeCalls, 1);
   assert.equal(syncSubscribed, 1);
   cleanupSync();
+});
+
+test('single user:<uid> channel dispatches both chat_invalidation and friend_invalidation events without duplicate channels', async () => {
+  let channelCalls = 0;
+  const eventHandlers = new Map<string, (payload: unknown) => void>();
+
+  const fakeChannel = {
+    on(_type: string, filter: { event?: string }, cb: (payload: unknown) => void) {
+      if (filter?.event) {
+        eventHandlers.set(filter.event, cb);
+      }
+      return fakeChannel;
+    },
+    subscribe(cb: (status: string) => void) {
+      cb('SUBSCRIBED');
+      return fakeChannel;
+    },
+  };
+
+  const fakeClient = {
+    channel() {
+      channelCalls += 1;
+      return fakeChannel;
+    },
+    removeChannel: () => Promise.resolve('ok'),
+    auth: {
+      getSession: async () => ({ data: { session: { access_token: 'jwt-shared' } } }),
+    },
+    realtime: {
+      setAuth: () => undefined,
+    },
+  } as unknown as SupabaseClient<Database>;
+
+  const chatKinds: string[] = [];
+  const friendKinds: string[] = [];
+
+  const cleanup = subscribeToUserRealtimeChannel(fakeClient, 'user-shared', {
+    onChatInvalidation: (e) => chatKinds.push(e.kind),
+    onFriendInvalidation: (e) => friendKinds.push(e.kind),
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(channelCalls, 1);
+
+  eventHandlers.get('chat_invalidation')?.({ kind: 'message_created', conversation_id: 'c1', message_id: 'm1' });
+  eventHandlers.get('friend_invalidation')?.({ kind: 'friend_request_created', request_id: 'r1' });
+
+  assert.deepEqual(chatKinds, ['message_created']);
+  assert.deepEqual(friendKinds, ['friend_request_created']);
+
+  cleanup();
 });

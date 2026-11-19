@@ -25,6 +25,8 @@ interface NavShellProps {
   activeRoute: AppRoute;
   isRecording: boolean;
   journeyCount: number;
+  hasUnreadChat?: boolean;
+  hasPendingFriendRequests?: boolean;
   theme: ThemeMode;
   onNavigate: (route: MainRoute) => void;
   onToggleTheme: () => void;
@@ -47,6 +49,8 @@ export const NavShell: React.FC<NavShellProps> = ({
   activeRoute,
   isRecording,
   journeyCount,
+  hasUnreadChat = false,
+  hasPendingFriendRequests = false,
   theme,
   onNavigate,
   onToggleTheme,
@@ -93,10 +97,16 @@ export const NavShell: React.FC<NavShellProps> = ({
           </button>
           <button type="button" onClick={() => onNavigate('chat')} className={navButtonClass('chat')}>
             <span>Chat</span>
+            {hasUnreadChat && (
+              <span className="w-2 h-2 rounded-full bg-emerald-500" title="Unread messages" aria-label="Unread messages" />
+            )}
             {selectedRoute === 'chat' && <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-400 rounded-full" />}
           </button>
           <button type="button" onClick={() => onNavigate('friends')} className={navButtonClass('friends')}>
             <span>Connect Friends</span>
+            {hasPendingFriendRequests && (
+              <span className="w-2 h-2 rounded-full bg-blue-600 dark:bg-blue-400" title="Pending friend requests" aria-label="Pending friend requests" />
+            )}
             {selectedRoute === 'friends' && <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-400 rounded-full" />}
           </button>
           <button type="button" onClick={() => onNavigate('profile')} className={navButtonClass('profile')}>
@@ -144,6 +154,22 @@ export const NavShell: React.FC<NavShellProps> = ({
               <Icon className="w-[18px] h-[18px]" />
               {route === 'live' && isRecording && (
                 <span className="absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full bg-emerald-500" aria-label="Recording active" />
+              )}
+              {route === 'chat' && hasUnreadChat && (
+                <span
+                  className="absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full bg-emerald-500"
+                  title="Unread messages"
+                  aria-label="Unread messages"
+                  data-testid="nav-chat-unread-dot"
+                />
+              )}
+              {route === 'friends' && hasPendingFriendRequests && (
+                <span
+                  className="absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full bg-blue-600 dark:bg-blue-400"
+                  title="Pending friend requests"
+                  aria-label="Pending friend requests"
+                  data-testid="nav-friends-pending-dot"
+                />
               )}
             </span>
             <span className="max-w-full truncate px-0.5 text-[9px] min-[360px]:text-[10px] font-medium tracking-tight">

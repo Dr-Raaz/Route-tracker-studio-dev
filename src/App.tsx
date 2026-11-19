@@ -16,6 +16,7 @@ import { useJourneys } from './hooks/useJourneys';
 import { useAuth } from './hooks/useAuth';
 import { useChat } from './hooks/useChat';
 import { useFriends } from './hooks/useFriends';
+import { useNotifications } from './hooks/useNotifications';
 import { useSettings } from './hooks/useSettings';
 import { useTracking } from './hooks/useTracking';
 
@@ -45,6 +46,13 @@ export default function App() {
   const [activeRoute, setActiveRoute] = useState<AppRoute>('live');
   const [selectedJourneyId, setSelectedJourneyId] = useState<string | null>(null);
   const chat = useChat(auth.state, friends.friends, activeRoute);
+  const notifications = useNotifications({
+    auth: auth.state,
+    settings,
+    activeRoute,
+    chat,
+    friends,
+  });
 
   const isRecording =
     tracking.activeJourneyId !== null || tracking.phase === 'requesting-permission';
@@ -99,6 +107,8 @@ export default function App() {
       activeRoute={activeRoute}
       isRecording={isRecording}
       journeyCount={journeys.length}
+      hasUnreadChat={notifications.hasUnreadChat}
+      hasPendingFriendRequests={notifications.hasPendingFriendRequests}
       theme={settings.theme}
       onNavigate={handleNavigate}
       onToggleTheme={handleToggleTheme}

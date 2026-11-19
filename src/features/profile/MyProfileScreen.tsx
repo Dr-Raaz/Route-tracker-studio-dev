@@ -61,10 +61,12 @@ const PreferenceRow: React.FC<{
   </button>
 );
 
-function ProfileSubsection({ section, onBack, permissionStatus }: {
+function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpdateSettings }: {
   section: Exclude<ProfileSection, 'overview' | 'settings'>;
   onBack: () => void;
   permissionStatus: GpsPermissionStatus;
+  settings: AppSettings;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
 }) {
   const content = {
     privacy: {
@@ -84,6 +86,7 @@ function ProfileSubsection({ section, onBack, permissionStatus }: {
     },
   }[section];
   const Icon = content.icon;
+  const soundsEnabled = !settings.muteNotificationSounds;
 
   return (
     <div className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950" data-testid={`profile-${section}-screen`}>
@@ -102,7 +105,7 @@ function ProfileSubsection({ section, onBack, permissionStatus }: {
             <Icon className="w-4 h-4 text-blue-600 dark:text-blue-400" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{section === 'privacy' ? 'Device location permission' : section === 'sharing' ? 'Sharing status' : 'Notification preferences'}</h2>
           </div>
-          {section === 'privacy' ? (
+          {section === 'privacy' && (
             <>
               <div className="flex items-center justify-between gap-4 py-2">
                 <span className="text-xs text-slate-600 dark:text-slate-400">Browser location permission</span>
@@ -110,13 +113,39 @@ function ProfileSubsection({ section, onBack, permissionStatus }: {
               </div>
               <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">Route Tracker requests location only when you use locate or start recording. Browser permission controls are managed by your browser.</p>
             </>
-          ) : (
-            <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">{section === 'sharing' ? 'Location sharing is not connected in this version. No friend can see your location through Route Tracker.' : comingSoonCopy}</p>
           )}
-          {section !== 'privacy' && (
-            <button type="button" disabled className="min-h-[40px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-medium opacity-60 cursor-not-allowed">
-              {section === 'sharing' ? 'Sharing controls unavailable' : 'Notification controls unavailable'}
-            </button>
+          {section === 'sharing' && (
+            <>
+              <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">Location sharing is not connected in this version. No friend can see your location through Route Tracker.</p>
+              <button type="button" disabled className="min-h-[40px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-medium opacity-60 cursor-not-allowed">
+                Sharing controls unavailable
+              </button>
+            </>
+          )}
+          {section === 'notifications' && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-1">
+              <div className="space-y-1">
+                <p className="text-xs font-semibold text-slate-900 dark:text-white">Notification Sounds</p>
+                <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  Play distinct subtle chimes for incoming chat messages and new friend requests. Visual indicators in navigation remain active when sounds are muted.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={soundsEnabled}
+                aria-label="Notification sounds"
+                data-testid="toggle-notification-sounds-profile"
+                onClick={() => onUpdateSettings({ muteNotificationSounds: soundsEnabled })}
+                className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  soundsEnabled
+                    ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
+                }`}
+              >
+                {soundsEnabled ? 'Sounds: ON' : 'Sounds: Muted'}
+              </button>
+            </div>
           )}
         </section>
       </div>
@@ -161,7 +190,15 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
   }
 
   if (section !== 'overview') {
-    return <ProfileSubsection section={section} onBack={() => setSection('overview')} permissionStatus={tracking.permissionStatus} />;
+    return (
+      <ProfileSubsection
+        section={section}
+        onBack={() => setSection('overview')}
+        permissionStatus={tracking.permissionStatus}
+        settings={settings}
+        onUpdateSettings={onUpdateSettings}
+      />
+    );
   }
 
   const saveProfile = async (profile: { username: string; displayName: string }) => {
@@ -271,7 +308,7 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
           <PreferenceRow icon={SettingsIcon} title="Settings" description="Map theme, units, local journeys, and GPX data" onClick={() => setSection('settings')} />
           <PreferenceRow icon={ShieldCheck} title="Privacy & Permissions" description="Device location permission and privacy information" onClick={() => setSection('privacy')} />
           <PreferenceRow icon={MapPin} title="Location Sharing Settings" description="Sharing controls will be available with Connect Friends" onClick={() => setSection('sharing')} />
-          <PreferenceRow icon={Bell} title="Notifications" description="Friend and message notifications will be available with accounts" onClick={() => setSection('notifications')} />
+          <PreferenceRow icon={Bell} title="Notifications" description="Notification sounds and alert preferences" onClick={() => setSection('notifications')} />
         </section>
 
         <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

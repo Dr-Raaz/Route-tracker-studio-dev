@@ -14,7 +14,7 @@ import {
   type ConversationListItem,
 } from '../services/chat/chatService';
 import type { FriendListItem } from '../services/friends/friendsService';
-import { subscribeToUserRealtimeChannel } from '../services/realtime/userRealtimeChannel';
+import type { ChatInvalidationEvent } from '../services/realtime/userRealtimeChannel';
 import { supabaseClient } from '../services/supabase/client';
 import {
   applyLatestMessagesPage,
@@ -53,6 +53,8 @@ export function useChat(
   const [threadsById, setThreadsById] = useState<Record<string, ConversationThreadState>>({});
 
   const [isLoadingConversations, setIsLoadingConversations] = useState(false);
+  const [loadedConversationsForUserId, setLoadedConversationsForUserId] = useState<string | null>(null);
+  const hasLoadedConversations = activeUserId !== null && loadedConversationsForUserId === activeUserId;
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [isSending, setIsSending] = useState(false);
@@ -80,6 +82,7 @@ export function useChat(
     const rows = await listConversations(client);
     if (generation !== generationRef.current) return;
     setConversations(sortConversationsForList(rows));
+    setLoadedConversationsForUserId(activeUserId);
   }, [activeUserId, eligible]);
 
   const loadLatestMessagesForConversation = useCallback(
@@ -128,6 +131,7 @@ export function useChat(
     prevFriendsSignatureRef.current = null;
 
     setConversations([]);
+    setLoadedConversationsForUserId(null);
     setSelectedConversationId(null);
     setThreadsById({});
     setIsLoadingMessages(false);
@@ -179,73 +183,38 @@ export function useChat(
     }
   }, [eligible, friendsSignature, refreshConversations]);
 
-  // Reconcile and subscribe to private user:<uid> realtime invalidation channel
-  useEffect(() => {
-    const client = supabaseClient;
-    if (!eligible || !client || !activeUserId) return;
-
+  const reconcileActiveState = useCallback(() => {
+    if (!eligible || !supabaseClient || !activeUserId) return;
     const generation = generationRef.current;
+    if (generation !== generationRef.current) return;
+    void refreshConversations().catch(() => undefined);
+    const currentConversationId = selectedConversationIdRef.current;
+    if (currentConversationId) {
+      const shouldMarkRead = isConversationPaneVisible(activeRouteRef.current);
+      void loadLatestMessagesForConversation(currentConversationId, {
+        showSpinner: false,
+        markRead: shouldMarkRead,
+      }).catch(() => undefined);
+    }
+  }, [activeUserId, eligible, loadLatestMessagesForConversation, refreshConversations]);
 
-    const reconcileActiveState = () => {
-      if (generation !== generationRef.current) return;
+  const handleChatInvalidation = useCallback(
+    (event: ChatInvalidationEvent) => {
+      if (!eligible || !supabaseClient || !activeUserId) return;
       void refreshConversations().catch(() => undefined);
-      const currentConversationId = selectedConversationIdRef.current;
-      if (currentConversationId) {
+      if (
+        event.kind === 'message_created' &&
+        event.conversationId === selectedConversationIdRef.current
+      ) {
         const shouldMarkRead = isConversationPaneVisible(activeRouteRef.current);
-        void loadLatestMessagesForConversation(currentConversationId, {
+        void loadLatestMessagesForConversation(event.conversationId, {
           showSpinner: false,
           markRead: shouldMarkRead,
         }).catch(() => undefined);
       }
-    };
-
-    const unsubscribe = subscribeToUserRealtimeChannel(client, activeUserId, {
-      onSubscribed: () => {
-        reconcileActiveState();
-      },
-      onChatInvalidation: (event) => {
-        if (generation !== generationRef.current) return;
-        void refreshConversations().catch(() => undefined);
-        if (
-          event.kind === 'message_created' &&
-          event.conversationId === selectedConversationIdRef.current
-        ) {
-          const shouldMarkRead = isConversationPaneVisible(activeRouteRef.current);
-          void loadLatestMessagesForConversation(event.conversationId, {
-            showSpinner: false,
-            markRead: shouldMarkRead,
-          }).catch(() => undefined);
-        }
-      },
-    });
-
-    const handleVisibilityChange = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        reconcileActiveState();
-      }
-    };
-
-    const handleOnline = () => {
-      reconcileActiveState();
-    };
-
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-    }
-    if (typeof window !== 'undefined') {
-      window.addEventListener('online', handleOnline);
-    }
-
-    return () => {
-      unsubscribe();
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
-      }
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('online', handleOnline);
-      }
-    };
-  }, [activeUserId, eligible, loadLatestMessagesForConversation, refreshConversations]);
+    },
+    [activeUserId, eligible, loadLatestMessagesForConversation, refreshConversations]
+  );
 
   const selectConversation = useCallback(
     async (conversationId: string): Promise<void> => {
@@ -400,6 +369,7 @@ export function useChat(
   return {
     canUseChat: eligible,
     conversations,
+    hasLoadedConversations,
     selectedConversationId,
     selectedConversation,
     messages,
@@ -414,6 +384,8 @@ export function useChat(
     openConversationWithFriend,
     loadOlderMessages,
     sendMessage,
+    handleChatInvalidation,
+    reconcileActiveState,
     refreshConversations: () =>
       refreshConversations().catch((err) => {
         setError(toUserFacingChatError(err));

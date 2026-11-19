@@ -30,6 +30,8 @@ export function useFriends(auth: AuthState) {
   const [requests, setRequests] = useState<FriendRequestItem[]>([]);
   const [friends, setFriends] = useState<FriendListItem[]>([]);
   const [isLoadingLists, setIsLoadingLists] = useState(false);
+  const [loadedListsForUserId, setLoadedListsForUserId] = useState<string | null>(null);
+  const hasLoadedLists = activeUserId !== null && loadedListsForUserId === activeUserId;
 
   const [searchResult, setSearchResult] = useState<UsernameLookupResult | null>(null);
   const [lastSearchedUsername, setLastSearchedUsername] = useState<string | null>(null);
@@ -56,6 +58,7 @@ export function useFriends(auth: AuthState) {
     if (generation !== generationRef.current) return;
     setRequests(nextRequests);
     setFriends(nextFriends);
+    setLoadedListsForUserId(activeUserId);
   }, [activeUserId, eligible]);
 
   useEffect(() => {
@@ -65,6 +68,7 @@ export function useFriends(auth: AuthState) {
 
     setRequests([]);
     setFriends([]);
+    setLoadedListsForUserId(null);
     setSearchResult(null);
     setLastSearchedUsername(null);
     setSearchError(null);
@@ -300,12 +304,18 @@ export function useFriends(auth: AuthState) {
     [requests]
   );
 
+  const reconcileLists = useCallback(() => {
+    void refreshLists().catch(() => undefined);
+  }, [refreshLists]);
+
   return {
     canUseFriends: eligible,
+    requests,
     incomingRequests,
     outgoingRequests,
     friends,
     isLoadingLists,
+    hasLoadedLists,
     searchResult,
     lastSearchedUsername,
     isSearching,
@@ -316,6 +326,7 @@ export function useFriends(auth: AuthState) {
     sendRequest,
     respondRequest,
     removeFriend: removeExistingFriend,
+    reconcileLists,
     refreshLists: () => refreshLists().catch((error) => {
       setFeedback({ type: 'error', message: toUserFacingFriendsError(error) });
     }),
