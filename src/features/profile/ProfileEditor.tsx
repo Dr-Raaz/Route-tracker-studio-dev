@@ -131,9 +131,9 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
   );
 
   return (
-    <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4" data-testid="profile-editor">
+    <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 sm:p-4 space-y-3" data-testid="profile-editor">
       <div className="flex items-start gap-3">
-        <span className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+        <span className="w-9 h-9 rounded-xl bg-blue-50/80 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
           <UserRound className="w-5 h-5" />
         </span>
         <div>
@@ -162,7 +162,7 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
             disabled={working}
             placeholder="trail_rider"
             aria-invalid={Boolean((usernameValidation && !usernameValidation.valid) || isTaken)}
-            className="w-full min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+            className="w-full min-h-[42px] px-3 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur-xl border border-white/70 dark:border-white/10 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
           />
           <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">3–24 ASCII letters, numbers, or underscores. Stored in lowercase.</span>
           {usernameValidation?.valid && username !== usernameValidation.normalized && (
@@ -192,7 +192,7 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
             onChange={(event) => { setDisplayName(event.target.value); setValidationError(null); }}
             disabled={working}
             placeholder="How friends will see you"
-            className="w-full min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+            className="w-full min-h-[42px] px-3 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur-xl border border-white/70 dark:border-white/10 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
           />
         </label>
 
@@ -205,9 +205,9 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
 
         <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
           {onCancel && (
-            <button type="button" disabled={working} onClick={onCancel} className="min-h-[44px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors">Cancel</button>
+            <button type="button" disabled={working} onClick={onCancel} className="min-h-[42px] px-4 rounded-2xl bg-white/60 dark:bg-slate-800/70 border border-white/60 dark:border-white/10 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors">Cancel</button>
           )}
-          <button type="submit" disabled={working || isTaken} className="min-h-[44px] px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors">
+          <button type="submit" disabled={working || isTaken} className="min-h-[42px] px-5 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors">
             <CheckCircle2 className="w-4 h-4" />
             {working ? 'Saving profile…' : profile ? 'Save Profile' : 'Create Profile'}
           </button>
