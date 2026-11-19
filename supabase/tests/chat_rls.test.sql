@@ -4,7 +4,7 @@ set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(50);
+select plan(55);
 
 -- Seed verified users with profiles, one verified user without a profile, and one unverified user.
 insert into auth.users (
@@ -306,7 +306,123 @@ select ok(
   'conversations.last_message_at and last_message_id stay consistent with the inserted message'
 );
 
--- 46-50: Unfriending preserves read access while blocking new sends
+-- 46-50: Atomic (last_read_at, last_read_message_id) read-cursor progression in mark_conversation_read()
+set local role postgres;
+update public.conversation_participants
+set last_read_at = '2026-11-19T00:05:00Z',
+    last_read_message_id = '40000000-0000-4000-8000-000000000001'
+where conversation_id = (select conv_id from chat_test_ids)
+  and user_id = '30000000-0000-4000-8000-000000000001';
+
+update public.conversations
+set last_message_at = '2026-11-19T00:05:00Z',
+    last_message_id = '40000000-0000-4000-8000-000000000002'
+where id = (select conv_id from chat_test_ids);
+
+set local role authenticated;
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+select public.mark_conversation_read((select conv_id from chat_test_ids));
+
+set local role postgres;
+select ok(
+  exists (
+    select 1
+    from public.conversation_participants as cp
+    where cp.conversation_id = (select conv_id from chat_test_ids)
+      and cp.user_id = '30000000-0000-4000-8000-000000000001'
+      and cp.last_read_at = '2026-11-19T00:05:00Z'::timestamptz
+      and cp.last_read_message_id = '40000000-0000-4000-8000-000000000002'::uuid
+  ),
+  'with equal timestamps, mark_conversation_read advances cursor to higher message ID'
+);
+
+update public.conversation_participants
+set last_read_at = '2026-11-19T00:05:00Z',
+    last_read_message_id = '40000000-0000-4000-8000-000000000004'
+where conversation_id = (select conv_id from chat_test_ids)
+  and user_id = '30000000-0000-4000-8000-000000000001';
+
+update public.conversations
+set last_message_at = '2026-11-19T00:05:00Z',
+    last_message_id = '40000000-0000-4000-8000-000000000002'
+where id = (select conv_id from chat_test_ids);
+
+set local role authenticated;
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+select public.mark_conversation_read((select conv_id from chat_test_ids));
+
+set local role postgres;
+select ok(
+  exists (
+    select 1
+    from public.conversation_participants as cp
+    where cp.conversation_id = (select conv_id from chat_test_ids)
+      and cp.user_id = '30000000-0000-4000-8000-000000000001'
+      and cp.last_read_at = '2026-11-19T00:05:00Z'::timestamptz
+      and cp.last_read_message_id = '40000000-0000-4000-8000-000000000004'::uuid
+  ),
+  'with equal timestamps, lower incoming message ID does not move read cursor backwards'
+);
+
+update public.conversations
+set last_message_at = '2026-11-19T00:06:00Z',
+    last_message_id = '40000000-0000-4000-8000-000000000003'
+where id = (select conv_id from chat_test_ids);
+
+set local role authenticated;
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+select public.mark_conversation_read((select conv_id from chat_test_ids));
+
+set local role postgres;
+select ok(
+  exists (
+    select 1
+    from public.conversation_participants as cp
+    where cp.conversation_id = (select conv_id from chat_test_ids)
+      and cp.user_id = '30000000-0000-4000-8000-000000000001'
+      and cp.last_read_at = '2026-11-19T00:06:00Z'::timestamptz
+      and cp.last_read_message_id = '40000000-0000-4000-8000-000000000003'::uuid
+  ),
+  'newer timestamp with lower message ID wins and updates both cursor fields together'
+);
+
+update public.conversations
+set last_message_at = '2026-11-19T00:05:00Z',
+    last_message_id = '40000000-0000-4000-8000-000000000004'
+where id = (select conv_id from chat_test_ids);
+
+set local role authenticated;
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+select is(
+  public.mark_conversation_read((select conv_id from chat_test_ids)),
+  '2026-11-19T00:06:00Z'::timestamptz,
+  'older incoming cursor with higher message ID preserves newer cursor timestamp and message ID'
+);
+
+set local role postgres;
+select ok(
+  exists (
+    select 1
+    from public.conversation_participants as cp
+    where cp.conversation_id = (select conv_id from chat_test_ids)
+      and cp.user_id = '30000000-0000-4000-8000-000000000001'
+      and cp.last_read_at = '2026-11-19T00:06:00Z'::timestamptz
+      and cp.last_read_message_id = '40000000-0000-4000-8000-000000000003'::uuid
+  ),
+  'stale cursor leaves stored last_read_at and last_read_message_id aligned to winning newer cursor'
+);
+
+update public.conversations as c
+set last_message_at = s2.msg_at,
+    last_message_id = s2.msg_id
+from chat_clock_samples as s2
+where c.id = (select conv_id from chat_test_ids)
+  and s2.seq = 2;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+
+-- 51-55: Unfriending preserves read access while blocking new sends
 select is(
   public.remove_friend('30000000-0000-4000-8000-000000000002'),
   true,
