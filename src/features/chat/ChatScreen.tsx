@@ -283,7 +283,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                 ) : (
                   <>
                     {orderedConversations.length > 0 && (
-                      <ul className="p-2 space-y-1" data-testid="conversations-list">
+                      <ul className="p-2.5 space-y-2" data-testid="conversations-list">
                         {orderedConversations.map((conv) => {
                           const isSelected = conv.conversationId === selectedConversationId;
                           const hasActiveLocationShare =
@@ -307,7 +307,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                     ? 'bg-blue-50/90 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800'
                                     : hasActiveLocationShare
                                       ? 'bg-emerald-50/60 dark:bg-emerald-950/25 border-emerald-200/80 dark:border-emerald-800/60 hover:border-emerald-300 dark:hover:border-emerald-700'
-                                      : 'bg-slate-50/70 dark:bg-slate-950/60 border-transparent hover:border-slate-200 dark:hover:border-slate-800'
+                                      : 'bg-white/80 dark:bg-slate-900/65 backdrop-blur-xl border-slate-200/80 dark:border-white/10 shadow-sm hover:bg-white dark:hover:bg-slate-900 hover:border-slate-300 dark:hover:border-white/20'
                                 }`}
                                 data-testid={`conversation-row-${conv.conversationId}`}
                               >
