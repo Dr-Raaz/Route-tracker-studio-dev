@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { NavShell, type AppRoute } from './components/NavShell';
 import { ChatScreen } from './features/chat/ChatScreen';
 import { ConversationScreen } from './features/chat/ConversationScreen';
@@ -44,6 +44,11 @@ export default function App() {
   );
 
   const [activeRoute, setActiveRoute] = useState<AppRoute>('live');
+  const activeRouteRef = useRef<AppRoute>(activeRoute);
+  activeRouteRef.current = activeRoute;
+  const conversationHistoryEntryRef = useRef(false);
+  const previousHistoryStateRef = useRef<unknown>(null);
+  const chatScrollPositionRef = useRef({ pageScrollTop: 0, conversationsScrollTop: 0 });
   const [selectedJourneyId, setSelectedJourneyId] = useState<string | null>(null);
   const chat = useChat(auth.state, friends.friends, activeRoute);
   const notifications = useNotifications({
@@ -57,8 +62,54 @@ export default function App() {
   const isRecording =
     tracking.activeJourneyId !== null || tracking.phase === 'requesting-permission';
 
+  React.useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      const routeState = event.state as { __waylineRoute?: string } | null;
+      if (routeState?.__waylineRoute === 'conversation') {
+        conversationHistoryEntryRef.current = true;
+        setActiveRoute('conversation');
+        return;
+      }
+      if (conversationHistoryEntryRef.current) {
+        conversationHistoryEntryRef.current = false;
+        setActiveRoute('chat');
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const handleNavigate = useCallback((route: 'live' | 'history' | 'chat' | 'friends' | 'profile') => {
+    if (conversationHistoryEntryRef.current) {
+      window.history.replaceState(previousHistoryStateRef.current ?? null, '');
+      conversationHistoryEntryRef.current = false;
+    }
     setActiveRoute(route);
+  }, []);
+
+  const handleOpenConversationRoute = useCallback(() => {
+    if (activeRouteRef.current !== 'conversation') {
+      previousHistoryStateRef.current = window.history.state;
+      const existingState =
+        window.history.state && typeof window.history.state === 'object'
+          ? window.history.state as Record<string, unknown>
+          : {};
+      window.history.pushState(
+        { ...existingState, __waylineRoute: 'conversation' },
+        ''
+      );
+      conversationHistoryEntryRef.current = true;
+    }
+    setActiveRoute('conversation');
+  }, []);
+
+  const handleBackFromConversation = useCallback(() => {
+    if (conversationHistoryEntryRef.current) {
+      window.history.back();
+      return;
+    }
+    setActiveRoute('chat');
   }, []);
 
   const handleOpenJourney = useCallback((id: string) => {
@@ -94,12 +145,12 @@ export default function App() {
     async (friendUserId: string) => {
       const conversationId = await chat.openConversationWithFriend(friendUserId);
       if (conversationId) {
-        setActiveRoute('conversation');
+        handleOpenConversationRoute();
       } else {
         setActiveRoute('chat');
       }
     },
-    [chat]
+    [chat, handleOpenConversationRoute]
   );
 
   return (
@@ -190,7 +241,11 @@ export default function App() {
           onDeclineLocationShare={chat.declineLocationShare}
           onClearError={chat.clearError}
           onClearLocationShareError={chat.clearLocationShareError}
-          onOpenConversation={() => setActiveRoute('conversation')}
+          scrollPosition={chatScrollPositionRef.current}
+          onScrollPositionChange={(position) => {
+            chatScrollPositionRef.current = position;
+          }}
+          onOpenConversation={handleOpenConversationRoute}
           onOpenProfile={() => setActiveRoute('profile')}
           onOpenFriends={() => setActiveRoute('friends')}
         />
@@ -216,7 +271,7 @@ export default function App() {
           onDeclineLocationShare={chat.declineLocationShare}
           onClearError={chat.clearError}
           onClearLocationShareError={chat.clearLocationShareError}
-          onBack={() => setActiveRoute('chat')}
+          onBack={handleBackFromConversation}
         />
       )}
 
