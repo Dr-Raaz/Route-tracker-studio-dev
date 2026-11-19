@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { NavShell, type AppRoute } from './components/NavShell';
 import { ChatScreen } from './features/chat/ChatScreen';
 import { ConversationScreen } from './features/chat/ConversationScreen';
@@ -62,7 +62,7 @@ export default function App() {
   const isRecording =
     tracking.activeJourneyId !== null || tracking.phase === 'requesting-permission';
 
-  React.useEffect(() => {
+  useEffect(() => {
     const handlePopState = (event: PopStateEvent) => {
       const routeState = event.state as { __waylineRoute?: string } | null;
       if (routeState?.__waylineRoute === 'conversation') {
