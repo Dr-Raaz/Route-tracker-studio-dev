@@ -51,3 +51,18 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Light-theme typing fields: add contrast against the frosted-glass surfaces. */
+:root:not(.dark) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="submit"]):not([type="button"]),
+:root:not(.dark) textarea,
+:root:not(.dark) select {
+  background-color: rgba(203, 213, 225, 0.78) !important;
+  border-color: rgba(148, 163, 184, 0.72) !important;
+}
+
+:root:not(.dark) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="submit"]):not([type="button"]):focus,
+:root:not(.dark) textarea:focus,
+:root:not(.dark) select:focus {
+  background-color: rgba(203, 213, 225, 0.94) !important;
+  border-color: rgba(100, 116, 139, 0.8) !important;
+}
