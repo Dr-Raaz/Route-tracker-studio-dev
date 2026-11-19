@@ -89,7 +89,6 @@ export function useSharedLocation(
     return () => {
       active = false;
       navigator.geolocation.clearWatch(watchId);
-      setIsPublishing(false);
     };
   }, [currentUserId, session?.isActive, session?.sessionId, session?.status]);
 
