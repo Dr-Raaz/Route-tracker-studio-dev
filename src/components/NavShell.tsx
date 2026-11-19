@@ -69,9 +69,9 @@ export const NavShell: React.FC<NavShellProps> = ({
     }`;
 
   return (
-    <div className="h-dvh w-full flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden">
+    <div className="h-dvh w-full flex flex-col bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden">
       {/* Desktop Top Bar */}
-      <header className="hidden md:flex items-center justify-between gap-3 lg:gap-8 h-14 px-4 lg:px-6 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shrink-0 z-30">
+      <header className="hidden md:flex items-center justify-between gap-3 lg:gap-8 h-14 px-4 lg:px-6 bg-white/75 dark:bg-slate-900/95 backdrop-blur-xl border-b border-white/80 dark:border-slate-800 shadow-[0_4px_18px_rgba(15,23,42,0.04)] shrink-0 z-30">
         <a
           href="#live"
           onClick={(e) => {
@@ -135,7 +135,7 @@ export const NavShell: React.FC<NavShellProps> = ({
       {/* Five equal-width, full-height touch targets retain the existing 64px mobile bar. */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/78 dark:bg-slate-900/95 backdrop-blur-xl border-t border-white/80 dark:border-slate-800 shadow-[0_-6px_22px_rgba(15,23,42,0.06)] grid grid-cols-5 items-center"
       >
         {mobileNavItems.map(({ route, label, icon: Icon }) => (
           <button
