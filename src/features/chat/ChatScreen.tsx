@@ -5,6 +5,7 @@ import type { ChatMessage, ConversationListItem } from '../../services/chat/chat
 import type { FriendListItem } from '../../services/friends/friendsService';
 import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
 import type { ThemeMode } from '../../types/settings';
+import type { SharedLocationState } from '../../hooks/useSharedLocation';
 import { formatDateShort } from '../../utils/format';
 import { ConversationScreen } from './ConversationScreen';
 import {
@@ -18,6 +19,7 @@ import {
 export interface ChatScreenProps {
   auth: AuthState;
   theme?: ThemeMode;
+  sharedLocation?: SharedLocationState;
   conversations: readonly ConversationListItem[];
   friends: readonly FriendListItem[];
   selectedConversationId: string | null;
@@ -81,6 +83,7 @@ function isDesktopLayout(): boolean {
 export const ChatScreen: React.FC<ChatScreenProps> = ({
   auth,
   theme = 'light',
+  sharedLocation,
   conversations,
   friends,
   selectedConversationId,
@@ -438,6 +441,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
               conversation={canUse ? selectedConversation : null}
               currentUserId={currentUserId}
               theme={theme}
+              sharedLocation={sharedLocation}
               messages={canUse ? messages : []}
               isLoadingMessages={isLoadingMessages}
               isLoadingOlder={isLoadingOlder}
