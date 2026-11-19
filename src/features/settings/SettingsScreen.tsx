@@ -58,18 +58,18 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950"
       data-testid="settings-screen"
     >
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <div className="max-w-3xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4">
         <div>
           {onBack && (
-            <button type="button" onClick={onBack} className="mb-3 min-h-[40px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors">
+            <button type="button" onClick={onBack} className="mb-2 min-h-[36px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors">
               <ArrowLeft className="w-4 h-4" />
               <span>Back to My Profile</span>
             </button>
           )}
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
             Settings &amp; Local Storage
           </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+          <p className="mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
             Privacy-first configuration. All journey data remains exclusively on this device.
           </p>
         </div>
@@ -77,7 +77,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         {statusMsg && (
           <div
             role="status"
-            className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-sm text-emerald-900 dark:text-emerald-100 flex items-center gap-2"
+            className="px-3 py-2.5 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/60 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-sm text-emerald-900 dark:text-emerald-100 flex items-center gap-2"
           >
             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
             <span>{statusMsg}</span>
@@ -87,21 +87,21 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         {errorMsg && (
           <div
             role="alert"
-            className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-sm text-rose-900 dark:text-rose-100"
+            className="px-3 py-2.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-sm text-rose-900 dark:text-rose-100"
           >
             {errorMsg}
           </div>
         )}
 
         {persistenceError && (
-          <div role="alert" className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-sm text-rose-900 dark:text-rose-100">
+          <div role="alert" className="px-3 py-2.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-sm text-rose-900 dark:text-rose-100">
             Settings could not be saved to local storage: {persistenceError}
           </div>
         )}
 
         {/* Display & Units */}
-        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-          <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg divide-y divide-white/60 dark:divide-white/10">
+          <div className="px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Map &amp; Interface Theme
@@ -111,7 +111,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </p>
             </div>
             <div
-              className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start sm:self-center"
+              className="flex items-center gap-1 p-1 rounded-2xl bg-white/55 dark:bg-slate-900/65 backdrop-blur-xl border border-white/60 dark:border-white/10 self-start sm:self-center"
               role="group"
               aria-label="Map theme"
             >
@@ -121,9 +121,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   type="button"
                   onClick={() => onUpdateSettings({ theme: mode })}
                   aria-pressed={settings.theme === mode}
-                  className={`min-h-[38px] px-4 rounded-lg text-xs font-medium capitalize transition-colors ${
+                  className={`min-h-[36px] px-3.5 rounded-xl text-xs font-medium capitalize transition-colors ${
                     settings.theme === mode
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      ? 'bg-white/90 dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
@@ -133,7 +133,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
           </div>
 
-          <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Measurement Units
@@ -143,7 +143,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </p>
             </div>
             <div
-              className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start sm:self-center"
+              className="flex items-center gap-1 p-1 rounded-2xl bg-white/55 dark:bg-slate-900/65 backdrop-blur-xl border border-white/60 dark:border-white/10 self-start sm:self-center"
               role="group"
               aria-label="Measurement units"
             >
@@ -156,9 +156,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   type="button"
                   onClick={() => onUpdateSettings({ unit: item.id })}
                   aria-pressed={settings.unit === item.id}
-                  className={`min-h-[38px] px-3.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`min-h-[36px] px-3 rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
                     settings.unit === item.id
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      ? 'bg-white/90 dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
@@ -168,7 +168,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
           </div>
 
-          <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Notification Sounds
@@ -184,7 +184,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               aria-label="Notification sounds"
               data-testid="toggle-notification-sounds-settings"
               onClick={() => onUpdateSettings({ muteNotificationSounds: !settings.muteNotificationSounds })}
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 self-start sm:self-center ${
+              className={`min-h-[40px] px-3.5 py-1.5 rounded-2xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 self-start sm:self-center ${
                 !settings.muteNotificationSounds
                   ? 'bg-blue-600 hover:bg-blue-700 text-white'
                   : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
@@ -196,8 +196,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         </section>
 
         {/* Development-Only GPS Test Mode */}
-        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
                 <FlaskConical className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -233,7 +233,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         </section>
 
         {/* Local Storage & GPX Management */}
-        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+        <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 space-y-4">
           <div className="flex items-center gap-2">
             <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -254,7 +254,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-medium flex items-center gap-2 transition-colors"
+              className="min-h-[40px] px-3.5 py-1.5 rounded-2xl bg-white/60 dark:bg-slate-800/70 backdrop-blur-xl border border-white/60 dark:border-white/10 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-medium flex items-center gap-2 transition-colors"
             >
               <Upload className="w-4 h-4" />
               <span>Import GPX Track</span>
@@ -264,7 +264,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               type="button"
               disabled={journeyCount === 0 || isRecording}
               onClick={() => setConfirmClearOpen(true)}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-950/80 disabled:opacity-40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 text-xs font-medium flex items-center gap-2 transition-colors"
+              className="min-h-[40px] px-3.5 py-1.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/50 backdrop-blur-xl hover:bg-rose-100 dark:hover:bg-rose-950/80 disabled:opacity-40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 text-xs font-medium flex items-center gap-2 transition-colors"
             >
               <Trash2 className="w-4 h-4" />
               <span>Clear All Local Data</span>
@@ -273,7 +273,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         </section>
 
         {/* Privacy & Native Android Readiness */}
-        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+        <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 space-y-4">
           <div className="flex items-center gap-2">
             <Smartphone className="w-4 h-4 text-slate-700 dark:text-slate-300" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -281,8 +281,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-            <div className="space-y-1.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="space-y-1">
               <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 <span>Implemented in Web App</span>
@@ -296,7 +296,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </ul>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               <div className="font-semibold text-slate-900 dark:text-slate-100">
                 Requires Native Android (Capacitor)
               </div>
