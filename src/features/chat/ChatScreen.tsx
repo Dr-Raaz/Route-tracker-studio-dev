@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { Loader2, MapPin, MessageCircle, ShieldCheck, UsersRound, X } from 'lucide-react';
 import type { AuthState } from '../../services/auth/authState';
 import type { ChatMessage, ConversationListItem } from '../../services/chat/chatService';
@@ -42,6 +42,8 @@ export interface ChatScreenProps {
   onClearError?: () => void;
   onClearLocationShareError?: () => void;
   onOpenConversation: () => void;
+  scrollPosition?: { pageScrollTop: number; conversationsScrollTop: number };
+  onScrollPositionChange?: (position: { pageScrollTop: number; conversationsScrollTop: number }) => void;
   onOpenProfile?: () => void;
   onOpenFriends?: () => void;
 }
@@ -102,9 +104,28 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   onClearError,
   onClearLocationShareError,
   onOpenConversation,
+  scrollPosition = { pageScrollTop: 0, conversationsScrollTop: 0 },
+  onScrollPositionChange,
   onOpenProfile,
   onOpenFriends,
 }) => {
+  const pageScrollRef = useRef<HTMLDivElement>(null);
+  const conversationsScrollRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (pageScrollRef.current) pageScrollRef.current.scrollTop = scrollPosition.pageScrollTop;
+    if (conversationsScrollRef.current) {
+      conversationsScrollRef.current.scrollTop = scrollPosition.conversationsScrollTop;
+    }
+  }, []);
+
+  const saveScrollPosition = () => {
+    onScrollPositionChange?.({
+      pageScrollTop: pageScrollRef.current?.scrollTop ?? 0,
+      conversationsScrollTop: conversationsScrollRef.current?.scrollTop ?? 0,
+    });
+  };
+
   const access = getChatAccessState(auth);
   const canUse = access.kind === 'ready';
   const currentUserId = auth.userId ?? null;
@@ -136,7 +157,12 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   };
 
   return (
-    <div className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950" data-testid="chat-screen">
+    <div
+      ref={pageScrollRef}
+      onScroll={saveScrollPosition}
+      className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950"
+      data-testid="chat-screen"
+    >
       <div className="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4 h-full flex flex-col">
         <div className="shrink-0">
           <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -256,7 +282,11 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                 <span>Loading conversations…</span>
               </div>
             ) : (
-              <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+              <div
+                ref={conversationsScrollRef}
+                onScroll={saveScrollPosition}
+                className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800"
+              >
                 {conversations.length === 0 && startableFriends.length === 0 ? (
                   <div className="h-full flex items-center justify-center p-6 text-center" data-testid="chat-empty-state">
                     <div className="max-w-xs">
