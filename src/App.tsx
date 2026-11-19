@@ -216,6 +216,7 @@ export default function App() {
       {activeRoute === 'chat' && (
         <ChatScreen
           auth={auth.state}
+          theme={settings.theme}
           conversations={chat.conversations}
           friends={friends.friends}
           selectedConversationId={chat.selectedConversationId}
@@ -255,6 +256,7 @@ export default function App() {
         <ConversationScreen
           conversation={chat.selectedConversation}
           currentUserId={auth.state.userId}
+          theme={settings.theme}
           messages={chat.messages}
           isLoadingMessages={chat.isLoadingMessages}
           isLoadingOlder={chat.isLoadingOlder}
