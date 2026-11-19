@@ -85,6 +85,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const [earthOrigin, setEarthOrigin] = useState({ x: 0, y: 0 });
   const inputId = useId();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const messageInputRef = useRef<HTMLInputElement | null>(null);
   const sharePopupContainerRef = useRef<HTMLDivElement | null>(null);
   const sharePopupOverlayRef = useRef<HTMLDivElement | null>(null);
   const earthTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -145,7 +146,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   }, [conversationId, tailMessageId, messages.length]);
 
   const canCompose =
-    Boolean(conversation) && Boolean(conversation?.isFriend) && Boolean(onSendMessage) && !isSending;
+    Boolean(conversation) && Boolean(conversation?.isFriend) && Boolean(onSendMessage);
 
   const canShowLocationShareButton = Boolean(conversation) && Boolean(conversation?.isFriend);
   const shareView = getConversationLocationShareViewState(
@@ -155,7 +156,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   );
 
   const trimmedLength = draft.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '').length;
-  const canSubmit = canCompose && trimmedLength > 0 && trimmedLength <= MESSAGE_MAX_LENGTH;
+  const canSubmit = canCompose && !isSending && trimmedLength > 0 && trimmedLength <= MESSAGE_MAX_LENGTH;
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -164,6 +165,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     const ok = await onSendMessage(draft);
     if (ok) {
       setDraft('');
+      requestAnimationFrame(() => messageInputRef.current?.focus({ preventScroll: true }));
     }
   };
 
@@ -378,6 +380,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         ref={scrollContainerRef}
         className="flex-1 min-h-[200px] overflow-y-auto px-3 py-3 sm:p-4 flex flex-col gap-2.5"
         data-testid="conversation-messages-scroll"
+        onPointerDown={(event) => {
+          if (event.target === event.currentTarget) messageInputRef.current?.blur();
+        }}
       >
         {!conversation ? (
           <div className="flex-1 flex items-center justify-center p-6 text-center">
@@ -601,6 +606,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             Message
           </label>
           <input
+            ref={messageInputRef}
             id={inputId}
             type="text"
             value={draft}
@@ -619,6 +625,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
           />
           <button
             type="submit"
+            onPointerDown={(event) => event.preventDefault()}
             disabled={!canSubmit}
             aria-label="Send message"
             className="w-10 h-10 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0"
