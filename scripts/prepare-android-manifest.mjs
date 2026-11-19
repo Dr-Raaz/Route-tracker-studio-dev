@@ -9,16 +9,15 @@ const permissions = [
 ];
 
 for (const permission of permissions) {
-  const escaped = permission.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const matcher = new RegExp(`<uses-permission\\s+android:name=["']${escaped}["']\\s*/?>`);
-  if (!matcher.test(manifest)) {
+  if (!manifest.includes(`android:name="${permission}"`)) {
     const applicationTag = manifest.indexOf('<application');
     if (applicationTag === -1) {
       throw new Error('Could not find <application> in the generated Android manifest.');
     }
+
     manifest =
       manifest.slice(0, applicationTag) +
-      `    <uses-permission android:name="${permission}" />\\n    ` +
+      `    <uses-permission android:name="${permission}" />\n    ` +
       manifest.slice(applicationTag);
   }
 }
