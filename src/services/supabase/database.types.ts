@@ -455,7 +455,7 @@ export interface Database {
           accuracy_m?: number | null;
           heading?: number | null;
           speed?: number | null;
-          captured_at?: string | null;
+          captured_at: string;
         };
         Returns: string;
       };

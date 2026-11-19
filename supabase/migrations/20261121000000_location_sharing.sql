@@ -88,7 +88,7 @@ create table public.live_locations (
   accuracy_m double precision,
   heading double precision,
   speed double precision,
-  captured_at timestamptz not null default pg_catalog.now(),
+  captured_at timestamptz not null,
   updated_at timestamptz not null default pg_catalog.now(),
   primary key (session_id, user_id),
   constraint live_locations_latitude_valid
@@ -873,6 +873,12 @@ begin
       message = 'A valid session ID is required.';
   end if;
 
+  if captured_at is null then
+    raise exception using
+      errcode = '22023',
+      message = 'A valid captured_at timestamp is required and cannot be null.';
+  end if;
+
   if latitude is null or not (latitude >= -90 and latitude <= 90) then
     raise exception using
       errcode = '23514',
@@ -968,7 +974,19 @@ begin
       message = 'Cannot publish location to an expired session.';
   end if;
 
-  v_captured_at := COALESCE(publish_live_location.captured_at, v_now);
+  if publish_live_location.captured_at < v_session.accepted_at then
+    raise exception using
+      errcode = '42501',
+      message = 'Cannot publish coordinates captured before the location-sharing session was accepted.';
+  end if;
+
+  if publish_live_location.captured_at > v_now + interval '2 minutes' then
+    raise exception using
+      errcode = '22023',
+      message = 'Coordinate captured_at timestamp cannot be more than 2 minutes in the future.';
+  end if;
+
+  v_captured_at := publish_live_location.captured_at;
 
   insert into public.live_locations (
     session_id,
@@ -999,7 +1017,8 @@ begin
         heading = excluded.heading,
         speed = excluded.speed,
         captured_at = excluded.captured_at,
-        updated_at = excluded.updated_at;
+        updated_at = excluded.updated_at
+    where excluded.captured_at >= public.live_locations.captured_at;
 
   return v_now;
 end;
@@ -1213,8 +1232,8 @@ begin
     l.updated_at
   from public.live_locations as l
   where l.session_id = v_session.id
-    and l.updated_at >= v_session.accepted_at
-  order by l.updated_at desc, l.user_id asc;
+    and l.captured_at >= v_session.accepted_at
+  order by l.captured_at desc, l.updated_at desc, l.user_id asc;
 end;
 $$;
 

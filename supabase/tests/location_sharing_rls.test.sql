@@ -4,7 +4,7 @@ set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(83);
+select plan(88);
 
 -- Seed verified users with profiles, one verified user without a profile, and one unverified user.
 insert into auth.users (
@@ -39,7 +39,7 @@ select throws_ok($$select * from public.accept_location_share('99999999-9999-499
 select throws_ok($$select * from public.decline_location_share('99999999-9999-4999-8999-999999999999'::uuid)$$, '42501', null, '7: anon cannot call decline_location_share');
 select throws_ok($$select * from public.end_location_share('99999999-9999-4999-8999-999999999999'::uuid)$$, '42501', null, '8: anon cannot call end_location_share');
 select throws_ok($$select * from public.extend_location_share('99999999-9999-4999-8999-999999999999'::uuid)$$, '42501', null, '9: anon cannot call extend_location_share');
-select throws_ok($$select public.publish_live_location('99999999-9999-4999-8999-999999999999'::uuid, 37.8, -122.4)$$, '42501', null, '10: anon cannot call publish_live_location');
+select throws_ok($$select public.publish_live_location('99999999-9999-4999-8999-999999999999'::uuid, 37.8, -122.4, null, null, null, pg_catalog.clock_timestamp())$$, '42501', null, '10: anon cannot call publish_live_location');
 select throws_ok($$select * from public.get_location_share_sessions()$$, '42501', null, '11: anon cannot call get_location_share_sessions');
 select throws_ok($$select * from public.get_live_locations('99999999-9999-4999-8999-999999999999'::uuid)$$, '42501', null, '12: anon cannot call get_live_locations');
 select throws_ok($$select public.cleanup_expired_location_shares()$$, '42501', null, '13: anon cannot call cleanup_expired_location_shares');
@@ -66,7 +66,7 @@ select throws_ok(
   '19: authenticated user cannot directly select from live_locations'
 );
 select throws_ok(
-  $$insert into public.live_locations (session_id, user_id, latitude, longitude) values ('99999999-9999-4999-8999-999999999999'::uuid, '40000000-0000-4000-8000-000000000001', 37.8, -122.4)$$,
+  $$insert into public.live_locations (session_id, user_id, latitude, longitude, captured_at) values ('99999999-9999-4999-8999-999999999999'::uuid, '40000000-0000-4000-8000-000000000001', 37.8, -122.4, pg_catalog.clock_timestamp())$$,
   '42501', null,
   '20: authenticated user cannot directly insert into live_locations'
 );
@@ -151,7 +151,7 @@ select is(
   '30: requester sees can_accept=false and is_active=false on pending session'
 );
 select throws_ok(
-  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.801, -122.401, 5.0)$$,
+  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.801, -122.401, 5.0, null, null, pg_catalog.clock_timestamp())$$,
   '42501', null,
   '31: requester cannot publish location before session acceptance'
 );
@@ -163,7 +163,7 @@ select throws_ok(
 
 set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000002';
 select throws_ok(
-  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.802, -122.402, 5.0)$$,
+  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.802, -122.402, 5.0, null, null, pg_catalog.clock_timestamp())$$,
   '42501', null,
   '33: recipient cannot publish location before accepting pending session'
 );
@@ -203,58 +203,142 @@ select throws_ok(
 
 -- 39-44: Invalid coordinates and sensor validation rejected
 select throws_ok(
-  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 90.0001, -122.4)$$,
+  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 90.0001, -122.4, null, null, null, pg_catalog.clock_timestamp())$$,
   '23514', null,
   '39: latitude > 90 is rejected'
 );
 select throws_ok(
-  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 'NaN'::double precision, -122.4)$$,
+  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 'NaN'::double precision, -122.4, null, null, null, pg_catalog.clock_timestamp())$$,
   '23514', null,
   '40: NaN latitude is rejected'
 );
 select throws_ok(
-  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.8, -180.0001)$$,
+  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.8, -180.0001, null, null, null, pg_catalog.clock_timestamp())$$,
   '23514', null,
   '41: longitude < -180 is rejected'
 );
 select throws_ok(
-  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.8, -122.4, -1.0)$$,
+  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.8, -122.4, -1.0, null, null, pg_catalog.clock_timestamp())$$,
   '23514', null,
   '42: negative accuracy is rejected'
 );
 select throws_ok(
-  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.8, -122.4, 5.0, 360.1)$$,
+  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.8, -122.4, 5.0, 360.1, null, pg_catalog.clock_timestamp())$$,
   '23514', null,
   '43: heading > 360 is rejected'
 );
 select throws_ok(
-  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.8, -122.4, 5.0, 90.0, -0.5)$$,
+  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.8, -122.4, 5.0, 90.0, -0.5, pg_catalog.clock_timestamp())$$,
   '23514', null,
   '44: negative speed is rejected'
 );
 
--- 45-54: Post-acceptance publishing, upsert (latest only), reading, third-party isolation, caller identity isolation, pre-acceptance row guard
+-- 45-48: captured_at timestamp enforcement (NULL, pre-acceptance, and future skew)
 set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000001';
+select throws_ok(
+  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.8010, -122.4010)$$,
+  '22023', null,
+  '45: omitted captured_at defaulting to null is rejected'
+);
+select throws_ok(
+  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.8010, -122.4010, 8.0, 45.0, 1.5, null)$$,
+  '22023', null,
+  '46: explicit null captured_at is rejected'
+);
+select throws_ok(
+  $$select public.publish_live_location(
+      (select ab_session_id from loc_test_ids),
+      37.8010,
+      -122.4010,
+      8.0,
+      45.0,
+      1.5,
+      (select accepted_at - interval '1 second' from public.get_location_share_sessions() where session_id = (select ab_session_id from loc_test_ids))
+    )$$,
+  '42501', null,
+  '47: coordinate captured before acceptance is rejected even when submitted after acceptance'
+);
+select throws_ok(
+  $$select public.publish_live_location(
+      (select ab_session_id from loc_test_ids),
+      37.8010,
+      -122.4010,
+      8.0,
+      45.0,
+      1.5,
+      pg_catalog.clock_timestamp() + interval '2 minutes 5 seconds'
+    )$$,
+  '22023', null,
+  '48: coordinate with captured_at more than 2 minutes in the future is rejected'
+);
+
+-- 49-59: Post-acceptance publishing, monotonic upsert, reading, third-party isolation, and pre-acceptance captured_at read guard
 select ok(
-  public.publish_live_location((select ab_session_id from loc_test_ids), 37.8010, -122.4010, 8.0, 45.0, 1.5) is not null,
-  '45: requester Alice publishes initial live location after acceptance'
+  public.publish_live_location(
+    (select ab_session_id from loc_test_ids),
+    37.8010,
+    -122.4010,
+    8.0,
+    45.0,
+    1.5,
+    (select accepted_at + interval '1 second' from public.get_location_share_sessions() where session_id = (select ab_session_id from loc_test_ids))
+  ) is not null,
+  '49: requester Alice publishes initial live location captured after acceptance'
 );
 select ok(
-  public.publish_live_location((select ab_session_id from loc_test_ids), 37.8015, -122.4015, 6.0, 90.0, 2.0) is not null,
-  '46: Alice publishes updated live location'
+  public.publish_live_location(
+    (select ab_session_id from loc_test_ids),
+    37.8015,
+    -122.4015,
+    6.0,
+    90.0,
+    2.0,
+    (select accepted_at + interval '5 seconds' from public.get_location_share_sessions() where session_id = (select ab_session_id from loc_test_ids))
+  ) is not null,
+  '50: Alice publishes newer live location'
+);
+
+-- Attempt out-of-order overwrite with an older post-acceptance captured_at (+2s < +5s)
+select is(
+  (
+    select row(l.latitude, l.longitude)::text
+    from (
+      select public.publish_live_location(
+        (select ab_session_id from loc_test_ids),
+        37.7000,
+        -122.3000,
+        12.0,
+        10.0,
+        0.5,
+        (select accepted_at + interval '2 seconds' from public.get_location_share_sessions() where session_id = (select ab_session_id from loc_test_ids))
+      ) as published_at
+    ) as op
+    cross join public.get_live_locations((select ab_session_id from loc_test_ids)) as l
+    where l.user_id = '40000000-0000-4000-8000-000000000001'
+  ),
+  row(37.8015::double precision, -122.4015::double precision)::text,
+  '51: older captured_at coordinate does not overwrite newer stored coordinate'
 );
 
 set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000002';
 select ok(
-  public.publish_live_location((select ab_session_id from loc_test_ids), 37.8050, -122.4050, 7.0, 180.0, 1.2) is not null,
-  '47: recipient Bob publishes live location after acceptance'
+  public.publish_live_location(
+    (select ab_session_id from loc_test_ids),
+    37.8050,
+    -122.4050,
+    7.0,
+    180.0,
+    1.2,
+    (select accepted_at + interval '6 seconds' from public.get_location_share_sessions() where session_id = (select ab_session_id from loc_test_ids))
+  ) is not null,
+  '52: recipient Bob publishes live location captured after acceptance'
 );
 
 set local role postgres;
 select is(
   (select count(*)::int from public.live_locations where session_id = (select ab_session_id from loc_test_ids)),
   2,
-  '48: upsert stores strictly one latest row per participant (no history buildup)'
+  '53: upsert stores strictly one latest row per participant (no history buildup)'
 );
 
 set local role authenticated;
@@ -262,14 +346,14 @@ set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000001';
 select is(
   (select count(*)::int from public.get_live_locations((select ab_session_id from loc_test_ids))),
   2,
-  '49: Alice reads both latest coordinates in active session'
+  '54: Alice reads both latest coordinates in active session'
 );
 
 set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000002';
 select is(
   (select latitude from public.get_live_locations((select ab_session_id from loc_test_ids)) where user_id = '40000000-0000-4000-8000-000000000001'),
   37.8015::double precision,
-  '50: Bob reads Alice latest coordinate (37.8015) without tampering by his own publish'
+  '55: Bob reads Alice latest coordinate (37.8015) without tampering by his own publish'
 );
 
 -- Third party Charlie isolation even knowing ab_session_id UUID
@@ -277,26 +361,27 @@ set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000003';
 select throws_ok(
   $$select * from public.get_live_locations((select ab_session_id from loc_test_ids))$$,
   '42501', null,
-  '51: third party Charlie cannot read Alice-Bob session locations even knowing session UUID'
+  '56: third party Charlie cannot read Alice-Bob session locations even knowing session UUID'
 );
 select throws_ok(
-  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 10.0, 10.0)$$,
+  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 10.0, 10.0, null, null, null, pg_catalog.clock_timestamp())$$,
   '42501', null,
-  '52: third party Charlie cannot publish into Alice-Bob session even knowing session UUID'
+  '57: third party Charlie cannot publish into Alice-Bob session even knowing session UUID'
 );
 select is_empty(
   $$select * from public.location_share_sessions where id = (select ab_session_id from loc_test_ids)$$,
-  '53: third party Charlie cannot directly select Alice-Bob session via RLS'
+  '58: third party Charlie cannot directly select Alice-Bob session via RLS'
 );
 
--- Pre-acceptance coordinate guard (defense-in-depth on updated_at >= accepted_at)
+-- Pre-acceptance captured_at guard even when row is directly inserted/updated with updated_at >= accepted_at
 set local role postgres;
 update public.live_locations
-set updated_at = (
-  select accepted_at - interval '1 second'
-  from public.location_share_sessions
-  where id = (select ab_session_id from loc_test_ids)
-)
+set captured_at = (
+      select accepted_at - interval '1 second'
+      from public.location_share_sessions
+      where id = (select ab_session_id from loc_test_ids)
+    ),
+    updated_at = pg_catalog.clock_timestamp()
 where session_id = (select ab_session_id from loc_test_ids)
   and user_id = '40000000-0000-4000-8000-000000000001';
 
@@ -304,16 +389,21 @@ set local role authenticated;
 set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000002';
 select is_empty(
   $$select * from public.get_live_locations((select ab_session_id from loc_test_ids)) where user_id = '40000000-0000-4000-8000-000000000001'$$,
-  '54: pre-acceptance timestamp coordinate is never exposed even if present'
+  '59: row with captured_at before accepted_at is never returned even if updated_at is after acceptance'
 );
 
 set local role postgres;
 update public.live_locations
-set updated_at = pg_catalog.clock_timestamp()
+set captured_at = (
+      select accepted_at + interval '5 seconds'
+      from public.location_share_sessions
+      where id = (select ab_session_id from loc_test_ids)
+    ),
+    updated_at = pg_catalog.clock_timestamp()
 where session_id = (select ab_session_id from loc_test_ids)
   and user_id = '40000000-0000-4000-8000-000000000001';
 
--- 55-60: Extend active session, end session by participant, verify cleanup & rejection
+-- 60-65: Extend active session, end session by participant, verify cleanup & rejection
 select pg_sleep(0.01);
 set local role authenticated;
 set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000001';
@@ -321,20 +411,20 @@ set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000001';
 select ok(
   (select expires_at > accepted_at + interval '1 hour'
    from public.extend_location_share((select ab_session_id from loc_test_ids))),
-  '55: participant Alice extends active session to clock_timestamp + 1 hour'
+  '60: participant Alice extends active session to clock_timestamp + 1 hour'
 );
 
 select is(
   (select row(status, ended_by) from public.end_location_share((select ab_session_id from loc_test_ids))),
   row('ended'::text, '40000000-0000-4000-8000-000000000001'::uuid),
-  '56: participant Alice ends active session and records ended_by'
+  '61: participant Alice ends active session and records ended_by'
 );
 
 set local role postgres;
 select is(
   (select count(*)::int from public.live_locations where session_id = (select ab_session_id from loc_test_ids)),
   0,
-  '57: ending session deletes associated live_locations rows'
+  '62: ending session deletes associated live_locations rows'
 );
 
 set local role authenticated;
@@ -342,20 +432,20 @@ set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000002';
 select throws_ok(
   $$select * from public.get_live_locations((select ab_session_id from loc_test_ids))$$,
   'P0001', null,
-  '58: ended session no longer exposes coordinates'
+  '63: ended session no longer exposes coordinates'
 );
 select throws_ok(
-  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.805, -122.405)$$,
+  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.805, -122.405, null, null, null, pg_catalog.clock_timestamp())$$,
   'P0001', null,
-  '59: ended session rejects live location publishing'
+  '64: ended session rejects live location publishing'
 );
 select throws_ok(
   $$select * from public.extend_location_share((select ab_session_id from loc_test_ids))$$,
   'P0001', null,
-  '60: ended session cannot be extended'
+  '65: ended session cannot be extended'
 );
 
--- 61-64: Decline lifecycle (declined session cannot be accepted)
+-- 66-69: Decline lifecycle (declined session cannot be accepted)
 set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000001';
 update loc_test_ids
 set ab_session_id = (
@@ -365,24 +455,24 @@ set ab_session_id = (
 select throws_ok(
   $$select * from public.decline_location_share((select ab_session_id from loc_test_ids))$$,
   '42501', null,
-  '61: requester Alice cannot decline her own request'
+  '66: requester Alice cannot decline her own request'
 );
 
 set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000002';
 select is(
   (select status from public.decline_location_share((select ab_session_id from loc_test_ids))),
   'declined',
-  '62: recipient Bob declines pending request'
+  '67: recipient Bob declines pending request'
 );
 select throws_ok(
   $$select * from public.accept_location_share((select ab_session_id from loc_test_ids))$$,
   'P0001', null,
-  '63: declined session cannot be accepted'
+  '68: declined session cannot be accepted'
 );
 select is(
   (select outcome from public.request_location_share('40000000-0000-4000-8000-000000000001')),
   'created',
-  '64: fresh session request succeeds after previous session was declined'
+  '69: fresh session request succeeds after previous session was declined'
 );
 
 -- Capture new pending request and accept it
@@ -394,15 +484,15 @@ set ab_session_id = (
   limit 1
 );
 
--- 65-72: Server-authoritative expiry enforcement (even before cleanup updates stored status)
+-- 70-77: Server-authoritative expiry enforcement (even before cleanup updates stored status)
 set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000001';
 select ok(
   (select status = 'active' from public.accept_location_share((select ab_session_id from loc_test_ids))),
-  '65: Bob-requested session accepted by Alice'
+  '70: Bob-requested session accepted by Alice'
 );
 select ok(
-  public.publish_live_location((select ab_session_id from loc_test_ids), 37.8100, -122.4100, 4.0) is not null,
-  '66: Alice publishes location before expiry'
+  public.publish_live_location((select ab_session_id from loc_test_ids), 37.8100, -122.4100, 4.0, null, null, pg_catalog.clock_timestamp()) is not null,
+  '71: Alice publishes location before expiry'
 );
 
 set local role postgres;
@@ -416,28 +506,28 @@ set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000002';
 select is(
   (select row(status, is_active) from public.get_location_share_sessions() where session_id = (select ab_session_id from loc_test_ids)),
   row('expired'::text, false),
-  '67: get_location_share_sessions marks expired session expired immediately based on DB clock'
+  '72: get_location_share_sessions marks expired session expired immediately based on DB clock'
 );
 select throws_ok(
   $$select * from public.get_live_locations((select ab_session_id from loc_test_ids))$$,
   'P0001', null,
-  '68: expired session exposes no coordinates even before stored status is updated'
+  '73: expired session exposes no coordinates even before stored status is updated'
 );
 select throws_ok(
-  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.811, -122.411)$$,
+  $$select public.publish_live_location((select ab_session_id from loc_test_ids), 37.811, -122.411, null, null, null, pg_catalog.clock_timestamp())$$,
   'P0001', null,
-  '69: expired session rejects live location publishing'
+  '74: expired session rejects live location publishing'
 );
 select throws_ok(
   $$select * from public.extend_location_share((select ab_session_id from loc_test_ids))$$,
   'P0001', null,
-  '70: expired session cannot be extended'
+  '75: expired session cannot be extended'
 );
 
 select is(
   public.cleanup_expired_location_shares(),
   1,
-  '71: cleanup_expired_location_shares cleans up caller expired session'
+  '76: cleanup_expired_location_shares cleans up caller expired session'
 );
 
 set local role postgres;
@@ -446,10 +536,10 @@ select ok(
    and not exists (select 1 from public.live_locations as l where l.session_id = s.id)
    from public.location_share_sessions as s
    where s.id = (select ab_session_id from loc_test_ids)),
-  '72: cleanup transitions session to expired and deletes its live_locations'
+  '77: cleanup transitions session to expired and deletes its live_locations'
 );
 
--- 73: Expired pending request cannot be accepted
+-- 78: Expired pending request cannot be accepted
 set local role authenticated;
 set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000001';
 update loc_test_ids
@@ -467,10 +557,10 @@ set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000002';
 select throws_ok(
   $$select * from public.accept_location_share((select ab_session_id from loc_test_ids))$$,
   'P0001', null,
-  '73: expired pending session cannot be accepted'
+  '78: expired pending session cannot be accepted'
 );
 
--- 74-80: Multiple simultaneous friend sessions + friendship removal atomically cancels & purges sharing
+-- 79-86: Multiple simultaneous friend sessions + friendship removal atomically cancels & purges sharing
 set local role postgres;
 insert into public.friendships (user_low, user_high)
 values ('40000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000003');
@@ -489,35 +579,35 @@ ac_session_id = (
 set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000002';
 select ok(
   (select status = 'active' from public.accept_location_share((select ab_session_id from loc_test_ids))),
-  '74: Bob accepts Alice-Bob session while Alice-Charlie request is also open'
+  '79: Bob accepts Alice-Bob session while Alice-Charlie request is also open'
 );
 select ok(
-  public.publish_live_location((select ab_session_id from loc_test_ids), 37.820, -122.420) is not null,
-  '75: Bob publishes into Alice-Bob active session'
+  public.publish_live_location((select ab_session_id from loc_test_ids), 37.820, -122.420, null, null, null, pg_catalog.clock_timestamp()) is not null,
+  '80: Bob publishes into Alice-Bob active session'
 );
 
 set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000003';
 select ok(
   (select status = 'active' from public.accept_location_share((select ac_session_id from loc_test_ids))),
-  '76: Charlie accepts Alice-Charlie session while Alice-Bob session remains active'
+  '81: Charlie accepts Alice-Charlie session while Alice-Bob session remains active'
 );
 select ok(
-  public.publish_live_location((select ac_session_id from loc_test_ids), 37.830, -122.430) is not null,
-  '77: Charlie publishes into independent Alice-Charlie active session'
+  public.publish_live_location((select ac_session_id from loc_test_ids), 37.830, -122.430, null, null, null, pg_catalog.clock_timestamp()) is not null,
+  '82: Charlie publishes into independent Alice-Charlie active session'
 );
 
 set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000001';
 select is(
   (select count(*)::int from public.get_location_share_sessions() where is_active),
   2,
-  '78: Alice holds two simultaneous active sessions with different friends'
+  '83: Alice holds two simultaneous active sessions with different friends'
 );
 
 -- Alice unfriends Bob: must cancel Alice-Bob session, delete its locations, and preserve Alice-Charlie
 select is(
   public.remove_friend('40000000-0000-4000-8000-000000000002'),
   true,
-  '79: remove_friend removes Alice-Bob friendship and cancels active sharing'
+  '84: remove_friend removes Alice-Bob friendship and cancels active sharing'
 );
 
 set local role postgres;
@@ -526,7 +616,7 @@ select ok(
    and not exists (select 1 from public.live_locations as l where l.session_id = s.id)
    from public.location_share_sessions as s
    where s.id = (select ab_session_id from loc_test_ids)),
-  '80: friendship removal marks open session canceled and deletes associated live_locations'
+  '85: friendship removal marks open session canceled and deletes associated live_locations'
 );
 
 set local role authenticated;
@@ -534,7 +624,7 @@ set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000002';
 select throws_ok(
   $$select * from public.get_live_locations((select ab_session_id from loc_test_ids))$$,
   '42501', null,
-  '81: removed friend Bob cannot read locations from canceled session'
+  '86: removed friend Bob cannot read locations from canceled session'
 );
 
 -- Verify independent Alice-Charlie session stays active under authenticated role
@@ -543,10 +633,10 @@ set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000001';
 select is(
   (select latitude from public.get_live_locations((select ac_session_id from loc_test_ids)) where user_id = '40000000-0000-4000-8000-000000000003'),
   37.830::double precision,
-  '82: independent peer sharing persists across another unfriend'
+  '87: independent peer sharing persists across another unfriend'
 );
 
--- 83: Verify Realtime invalidation metadata contains no coordinates, and all mutating RPCs share canonical pair advisory locks
+-- 88: Verify Realtime invalidation metadata contains no coordinates, and all mutating RPCs share canonical pair advisory locks
 set local role postgres;
 select ok(
   not exists (
@@ -571,7 +661,7 @@ select ok(
   and pg_catalog.pg_get_functiondef('public.extend_location_share(uuid)'::regprocedure) like '%pg_advisory_xact_lock%'
   and pg_catalog.pg_get_functiondef('public.publish_live_location(uuid, double precision, double precision, double precision, double precision, double precision, timestamptz)'::regprocedure) like '%pg_advisory_xact_lock%'
   and pg_catalog.pg_get_functiondef('public.remove_friend(uuid)'::regprocedure) like '%pg_advisory_xact_lock%',
-  '83: realtime invalidation payloads exclude coordinates and all mutating RPCs share canonical pair advisory locks'
+  '88: realtime invalidation payloads exclude coordinates and all mutating RPCs share canonical pair advisory locks'
 );
 
 select * from finish();
