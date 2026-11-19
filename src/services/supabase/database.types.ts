@@ -159,6 +159,90 @@ export interface Database {
         };
         Relationships: [];
       };
+      location_share_sessions: {
+        Row: {
+          id: string;
+          user_low: string;
+          user_high: string;
+          requester_id: string;
+          recipient_id: string;
+          status: 'pending' | 'active' | 'ended' | 'expired' | 'declined' | 'canceled';
+          requested_at: string;
+          accepted_at: string | null;
+          expires_at: string;
+          ended_at: string | null;
+          ended_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_low: string;
+          user_high: string;
+          requester_id: string;
+          recipient_id: string;
+          status?: 'pending' | 'active' | 'ended' | 'expired' | 'declined' | 'canceled';
+          requested_at?: string;
+          accepted_at?: string | null;
+          expires_at: string;
+          ended_at?: string | null;
+          ended_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_low?: string;
+          user_high?: string;
+          requester_id?: string;
+          recipient_id?: string;
+          status?: 'pending' | 'active' | 'ended' | 'expired' | 'declined' | 'canceled';
+          requested_at?: string;
+          accepted_at?: string | null;
+          expires_at?: string;
+          ended_at?: string | null;
+          ended_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      live_locations: {
+        Row: {
+          session_id: string;
+          user_id: string;
+          latitude: number;
+          longitude: number;
+          accuracy_m: number | null;
+          heading: number | null;
+          speed: number | null;
+          captured_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          session_id: string;
+          user_id: string;
+          latitude: number;
+          longitude: number;
+          accuracy_m?: number | null;
+          heading?: number | null;
+          speed?: number | null;
+          captured_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          session_id?: string;
+          user_id?: string;
+          latitude?: number;
+          longitude?: number;
+          accuracy_m?: number | null;
+          heading?: number | null;
+          speed?: number | null;
+          captured_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -301,6 +385,119 @@ export interface Database {
           p_conversation_id: string;
         };
         Returns: string;
+      };
+      request_location_share: {
+        Args: {
+          target_user_id: string;
+        };
+        Returns: Array<{
+          session_id: string;
+          outcome: 'created' | 'already_pending' | 'already_active' | 'crossed_incoming';
+          status: 'pending' | 'active';
+          requester_id: string;
+          recipient_id: string;
+          requested_at: string;
+          accepted_at: string | null;
+          expires_at: string;
+        }>;
+      };
+      accept_location_share: {
+        Args: {
+          session_id: string;
+        };
+        Returns: Array<{
+          id: string;
+          status: 'active';
+          requester_id: string;
+          recipient_id: string;
+          accepted_at: string;
+          expires_at: string;
+        }>;
+      };
+      decline_location_share: {
+        Args: {
+          session_id: string;
+        };
+        Returns: Array<{
+          id: string;
+          status: 'declined';
+          ended_at: string;
+          ended_by: string | null;
+        }>;
+      };
+      end_location_share: {
+        Args: {
+          session_id: string;
+        };
+        Returns: Array<{
+          id: string;
+          status: 'ended' | 'canceled' | 'declined';
+          ended_at: string;
+          ended_by: string | null;
+        }>;
+      };
+      extend_location_share: {
+        Args: {
+          session_id: string;
+        };
+        Returns: Array<{
+          id: string;
+          status: 'active';
+          accepted_at: string;
+          expires_at: string;
+        }>;
+      };
+      publish_live_location: {
+        Args: {
+          session_id: string;
+          latitude: number;
+          longitude: number;
+          accuracy_m?: number | null;
+          heading?: number | null;
+          speed?: number | null;
+          captured_at?: string | null;
+        };
+        Returns: string;
+      };
+      get_location_share_sessions: {
+        Args: Record<string, never>;
+        Returns: Array<{
+          session_id: string;
+          peer_user_id: string;
+          peer_username: string;
+          peer_display_name: string | null;
+          is_friend: boolean;
+          requester_id: string;
+          recipient_id: string;
+          status: 'pending' | 'active' | 'ended' | 'expired' | 'declined' | 'canceled';
+          requested_at: string;
+          accepted_at: string | null;
+          expires_at: string;
+          ended_at: string | null;
+          ended_by: string | null;
+          can_accept: boolean;
+          can_decline: boolean;
+          is_active: boolean;
+        }>;
+      };
+      get_live_locations: {
+        Args: {
+          session_id: string;
+        };
+        Returns: Array<{
+          user_id: string;
+          latitude: number;
+          longitude: number;
+          accuracy_m: number | null;
+          heading: number | null;
+          speed: number | null;
+          captured_at: string;
+          updated_at: string;
+        }>;
+      };
+      cleanup_expired_location_shares: {
+        Args: Record<string, never>;
+        Returns: number;
       };
     };
     Enums: Record<string, never>;
