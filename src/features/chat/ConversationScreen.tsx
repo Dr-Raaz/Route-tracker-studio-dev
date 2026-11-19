@@ -136,6 +136,30 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   }, [isSharePopupOpen]);
 
   useEffect(() => {
+    if (!isSharedMapOpen) return;
+    const handleMapBack = () => setIsSharedMapOpen(false);
+    window.addEventListener('popstate', handleMapBack);
+    return () => window.removeEventListener('popstate', handleMapBack);
+  }, [isSharedMapOpen]);
+
+  const openSharedMap = () => {
+    const existingState =
+      window.history.state && typeof window.history.state === 'object'
+        ? window.history.state as Record<string, unknown>
+        : {};
+    window.history.pushState({ ...existingState, __waylineSharedMap: true }, '');
+    setIsSharedMapOpen(true);
+  };
+
+  const closeSharedMap = () => {
+    if ((window.history.state as { __waylineSharedMap?: boolean } | null)?.__waylineSharedMap) {
+      window.history.back();
+    } else {
+      setIsSharedMapOpen(false);
+    }
+  };
+
+  useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
 
@@ -352,7 +376,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
       {conversation && shareView.kind === 'active' && (
         <div
-          role="status"
+          role="region"
+          aria-label="Active location sharing"
           className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/50 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-xs text-emerald-950 dark:text-emerald-100 flex items-center gap-2.5 shrink-0"
           data-testid="location-share-active-card"
         >
@@ -368,7 +393,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => setIsSharedMapOpen(true)}
+            onClick={openSharedMap}
             className="shrink-0 min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold shadow-sm transition-colors"
             data-testid="open-shared-map-btn"
           >
@@ -662,7 +687,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       isLoading={sharedLocation.isLoading}
       isPublishing={sharedLocation.isPublishing}
       error={sharedLocation.error}
-      onBack={() => setIsSharedMapOpen(false)}
+      onBack={closeSharedMap}
     />
   ) : null;
 
