@@ -210,7 +210,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       {error && (
         <div
           role="alert"
-          className="mx-4 mt-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2 shrink-0"
+          className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2 shrink-0"
           data-testid="conversation-error"
         >
           <span>{error}</span>
@@ -230,7 +230,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       {locationShareError && (
         <div
           role="alert"
-          className="mx-4 mt-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2 shrink-0"
+          className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2 shrink-0"
           data-testid="location-share-error"
         >
           <span>{locationShareError}</span>
@@ -250,7 +250,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       {conversation && !conversation.isFriend && (
         <div
           role="status"
-          className="mx-4 mt-3 p-3 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 shrink-0"
+          className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-slate-100/75 dark:bg-slate-800/70 backdrop-blur-xl border border-slate-200/70 dark:border-slate-700/60 text-xs text-slate-700 dark:text-slate-300 shrink-0"
           data-testid="conversation-readonly-notice"
         >
           You are no longer friends with @{conversation.peerUsername}. Earlier messages remain readable, and sending new messages is disabled.
@@ -261,7 +261,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         <div
           role="region"
           aria-label="Incoming location-sharing request"
-          className="mx-4 mt-3 p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 space-y-2.5 shrink-0"
+          className="mx-3 mt-2.5 p-3 rounded-2xl bg-blue-50/75 dark:bg-blue-950/55 backdrop-blur-xl border border-blue-200/70 dark:border-blue-800/60 space-y-2 shrink-0"
           data-testid="location-share-incoming-card"
         >
           <div className="flex items-start gap-2.5">
@@ -310,7 +310,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       {conversation && shareView.kind === 'pending_outgoing' && (
         <div
           role="status"
-          className="mx-4 mt-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2.5 shrink-0"
+          className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-amber-50/75 dark:bg-amber-950/50 backdrop-blur-xl border border-amber-200/70 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2.5 shrink-0"
           data-testid="location-share-pending-card"
         >
           <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
@@ -326,7 +326,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       {conversation && shareView.kind === 'active' && (
         <div
           role="status"
-          className="mx-4 mt-3 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-950 dark:text-emerald-100 flex items-center gap-2.5 shrink-0"
+          className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/50 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-xs text-emerald-950 dark:text-emerald-100 flex items-center gap-2.5 shrink-0"
           data-testid="location-share-active-card"
         >
           <span className="relative flex h-2.5 w-2.5 shrink-0">
@@ -345,7 +345,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       {conversation && shareView.kind === 'declined' && (
         <div
           role="status"
-          className="mx-4 mt-3 p-3 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 flex items-center gap-2.5 shrink-0"
+          className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-slate-100/75 dark:bg-slate-800/70 backdrop-blur-xl border border-slate-200/70 dark:border-slate-700/60 text-xs text-slate-700 dark:text-slate-300 flex items-center gap-2.5 shrink-0"
           data-testid="location-share-declined-card"
         >
           <MapPin className="w-4 h-4 shrink-0 text-slate-500 dark:text-slate-400" />
@@ -359,7 +359,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
       <div
         ref={scrollContainerRef}
-        className="flex-1 min-h-[200px] overflow-y-auto p-4 sm:p-5 flex flex-col gap-3"
+        className="flex-1 min-h-[200px] overflow-y-auto px-3 py-3 sm:p-4 flex flex-col gap-2.5"
         data-testid="conversation-messages-scroll"
       >
         {!conversation ? (
@@ -415,7 +415,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 </div>
               </div>
             ) : (
-              <ul className="space-y-2.5" data-testid="conversation-messages-list">
+              <ul className="space-y-2" data-testid="conversation-messages-list">
                 {messages.map((message) => {
                   const isOwn = currentUserId !== null && message.senderId === currentUserId;
                   return (
@@ -425,7 +425,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       data-testid={isOwn ? 'message-bubble-own' : 'message-bubble-peer'}
                     >
                       <div
-                        className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words ${
+                        className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
                           isOwn
                             ? 'bg-blue-600 text-white rounded-br-md'
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-md'
@@ -449,7 +449,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         )}
       </div>
 
-      <div className="p-3 sm:p-4 border-t border-slate-100 dark:border-slate-800 space-y-3 shrink-0">
+      <div className="px-3 py-2.5 border-t border-white/60 dark:border-white/10 space-y-2 shrink-0">
         <div
           role="status"
           className="flex items-start gap-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400"
@@ -464,7 +464,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 <div
                   role="dialog"
                   aria-label="Location sharing actions"
-                  className="absolute bottom-full left-0 mb-2 w-60 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg p-3 space-y-2.5 z-20"
+                  className="absolute bottom-full left-0 mb-2 w-60 rounded-2xl bg-white/90 dark:bg-slate-950/90 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-xl p-3 space-y-2.5 z-20"
                   data-testid="location-share-popup"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -528,7 +528,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 aria-label="Location sharing"
                 aria-expanded={isSharePopupOpen}
                 title="Location sharing"
-                className={`w-11 h-11 rounded-xl border flex items-center justify-center transition-colors ${
+                className={`w-10 h-10 rounded-2xl border flex items-center justify-center transition-colors ${
                   shareView.kind === 'active'
                     ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400'
                     : shareView.kind === 'pending_outgoing' || shareView.kind === 'pending_incoming'
@@ -562,13 +562,13 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   : `Message @${conversation.peerUsername}`
             }
             autoComplete="off"
-            className="min-w-0 flex-1 min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:opacity-60 disabled:cursor-not-allowed"
+            className="min-w-0 flex-1 min-h-[42px] px-3 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur-xl border border-white/70 dark:border-white/10 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:opacity-60 disabled:cursor-not-allowed"
           />
           <button
             type="submit"
             disabled={!canSubmit}
             aria-label="Send message"
-            className="w-11 h-11 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0"
+            className="w-10 h-10 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0"
           >
             {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
           </button>
@@ -584,7 +584,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950"
       data-testid="conversation-screen"
     >
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-4 h-full flex flex-col">
+      <div className="max-w-4xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-3 h-full flex flex-col">
         <button
           type="button"
           onClick={onBack}
