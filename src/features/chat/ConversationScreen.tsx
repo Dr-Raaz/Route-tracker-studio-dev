@@ -17,12 +17,16 @@ import {
   type ConversationListItem,
 } from '../../services/chat/chatService';
 import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
+import type { ThemeMode } from '../../types/settings';
+import { useSharedLocation } from '../../hooks/useSharedLocation';
+import { SharedLocationMap } from './SharedLocationMap';
 import { formatDateShort } from '../../utils/format';
 import { getConversationLocationShareViewState } from './chatViewModel';
 
 export interface ConversationScreenProps {
   conversation?: ConversationListItem | null;
   currentUserId?: string | null;
+  theme?: ThemeMode;
   messages?: readonly ChatMessage[];
   isLoadingMessages?: boolean;
   isLoadingOlder?: boolean;
@@ -62,6 +66,7 @@ function formatMessageTimestampLabel(isoTimestamp: string): string {
 export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   conversation = null,
   currentUserId = null,
+  theme = 'light',
   messages = [],
   isLoadingMessages = false,
   isLoadingOlder = false,
@@ -82,6 +87,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 }) => {
   const [draft, setDraft] = useState('');
   const [isSharePopupOpen, setIsSharePopupOpen] = useState(false);
+  const [isSharedMapOpen, setIsSharedMapOpen] = useState(false);
   const [earthOrigin, setEarthOrigin] = useState({ x: 0, y: 0 });
   const inputId = useId();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -149,6 +155,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     Boolean(conversation) && Boolean(conversation?.isFriend) && Boolean(onSendMessage);
 
   const canShowLocationShareButton = Boolean(conversation) && Boolean(conversation?.isFriend);
+  const activeLocationSession = locationShareSession?.isActive && locationShareSession.status === 'active' ? locationShareSession : null;
+  const sharedLocation = useSharedLocation(activeLocationSession, currentUserId, true);
   const shareView = getConversationLocationShareViewState(
     locationShareSession,
     currentUserId,
@@ -352,12 +360,20 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
             <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
           </span>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <p className="font-semibold">Live location sharing active</p>
             <p className="text-emerald-900/80 dark:text-emerald-100/80">
               Location sharing is active with {peerTitle}.
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => setIsSharedMapOpen(true)}
+            className="shrink-0 min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold shadow-sm transition-colors"
+            data-testid="open-shared-map-btn"
+          >
+            View map
+          </button>
         </div>
       )}
 
@@ -637,16 +653,32 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     </section>
   );
 
-  if (!onBack) return conversationPanel;
+  const sharedMapOverlay = isSharedMapOpen && activeLocationSession ? (
+    <SharedLocationMap
+      theme={theme}
+      currentUserId={currentUserId ?? ''}
+      session={activeLocationSession}
+      locations={sharedLocation.locations}
+      isLoading={sharedLocation.isLoading}
+      isPublishing={sharedLocation.isPublishing}
+      error={sharedLocation.error}
+      onBack={() => setIsSharedMapOpen(false)}
+    />
+  ) : null;
+
+  if (!onBack) return <>{conversationPanel}{sharedMapOverlay}</>;
 
   return (
-    <div
-      className="h-full w-full overflow-y-auto bg-slate-200 dark:bg-slate-950"
-      data-testid="conversation-screen"
-    >
-      <div className="max-w-4xl mx-auto px-2.5 sm:px-6 pt-2.5 sm:pt-4 pb-3 h-full">
-        {conversationPanel}
+    <>
+      <div
+        className="h-full w-full overflow-y-auto bg-slate-200 dark:bg-slate-950"
+        data-testid="conversation-screen"
+      >
+        <div className="max-w-4xl mx-auto px-2.5 sm:px-6 pt-2.5 sm:pt-4 pb-3 h-full">
+          {conversationPanel}
+        </div>
       </div>
-    </div>
+      {sharedMapOverlay}
+    </>
   );
 };
