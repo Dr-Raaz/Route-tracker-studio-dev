@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Check,
   Loader2,
+  MessageCircle,
   Search,
   ShieldCheck,
   UserCheck,
@@ -42,6 +43,8 @@ interface ConnectFriendsScreenProps {
     peerUsername?: string
   ) => Promise<boolean>;
   onRemoveFriend: (targetUserId: string, username: string) => Promise<boolean>;
+  onMessageFriend?: (friendUserId: string) => Promise<void> | void;
+  isOpeningChat?: boolean;
   onClearFeedback?: () => void;
   onOpenProfile?: () => void;
 }
@@ -62,6 +65,8 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
   onSendRequest,
   onRespondRequest,
   onRemoveFriend,
+  onMessageFriend,
+  isOpeningChat = false,
   onClearFeedback,
   onOpenProfile,
 }) => {
@@ -495,17 +500,31 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
                         @{friend.username} · Connected {formatDateShort(Date.parse(friend.createdAt))}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      disabled={anyActionBusy}
-                      onClick={() => setFriendToRemove(friend)}
-                      className="min-h-[38px] px-3 rounded-xl bg-slate-200/80 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/60 hover:text-rose-700 dark:hover:text-rose-300 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors flex items-center gap-1.5 shrink-0"
-                    >
-                      <UserMinus className="w-3.5 h-3.5" />
-                      <span>
-                        {busyActionKey === `remove:${friend.friendUserId}` ? 'Removing…' : 'Remove Friend'}
-                      </span>
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {onMessageFriend && (
+                        <button
+                          type="button"
+                          disabled={anyActionBusy || isOpeningChat}
+                          onClick={() => void onMessageFriend(friend.friendUserId)}
+                          className="min-h-[38px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors flex items-center gap-1.5"
+                          data-testid={`message-friend-${friend.friendUserId}`}
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Message</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={anyActionBusy}
+                        onClick={() => setFriendToRemove(friend)}
+                        className="min-h-[38px] px-3 rounded-xl bg-slate-200/80 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/60 hover:text-rose-700 dark:hover:text-rose-300 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors flex items-center gap-1.5"
+                      >
+                        <UserMinus className="w-3.5 h-3.5" />
+                        <span>
+                          {busyActionKey === `remove:${friend.friendUserId}` ? 'Removing…' : 'Remove Friend'}
+                        </span>
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>

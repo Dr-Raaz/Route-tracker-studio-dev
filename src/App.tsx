@@ -14,6 +14,7 @@ import { MyProfileScreen } from './features/profile/MyProfileScreen';
 import { LiveTrackingScreen } from './features/tracking/LiveTrackingScreen';
 import { useJourneys } from './hooks/useJourneys';
 import { useAuth } from './hooks/useAuth';
+import { useChat } from './hooks/useChat';
 import { useFriends } from './hooks/useFriends';
 import { useSettings } from './hooks/useSettings';
 import { useTracking } from './hooks/useTracking';
@@ -43,6 +44,7 @@ export default function App() {
 
   const [activeRoute, setActiveRoute] = useState<AppRoute>('live');
   const [selectedJourneyId, setSelectedJourneyId] = useState<string | null>(null);
+  const chat = useChat(auth.state, friends.friends, activeRoute);
 
   const isRecording =
     tracking.activeJourneyId !== null || tracking.phase === 'requesting-permission';
@@ -78,6 +80,18 @@ export default function App() {
       await importGpxText(xmlText, fileName);
     },
     [importGpxText]
+  );
+
+  const handleMessageFriend = useCallback(
+    async (friendUserId: string) => {
+      const conversationId = await chat.openConversationWithFriend(friendUserId);
+      if (conversationId) {
+        setActiveRoute('conversation');
+      } else {
+        setActiveRoute('chat');
+      }
+    },
+    [chat]
   );
 
   return (
@@ -138,9 +152,48 @@ export default function App() {
         />
       )}
 
-      {activeRoute === 'chat' && <ChatScreen onOpenConversation={() => setActiveRoute('conversation')} />}
+      {activeRoute === 'chat' && (
+        <ChatScreen
+          auth={auth.state}
+          conversations={chat.conversations}
+          friends={friends.friends}
+          selectedConversationId={chat.selectedConversationId}
+          selectedConversation={chat.selectedConversation}
+          messages={chat.messages}
+          hasMoreMessages={chat.hasMoreMessages}
+          isLoadingConversations={chat.isLoadingConversations}
+          isLoadingMessages={chat.isLoadingMessages}
+          isLoadingOlder={chat.isLoadingOlder}
+          isSending={chat.isSending}
+          isOpeningConversation={chat.isOpeningConversation}
+          error={chat.error}
+          onSelectConversation={chat.selectConversation}
+          onOpenConversationWithFriend={chat.openConversationWithFriend}
+          onLoadOlderMessages={chat.loadOlderMessages}
+          onSendMessage={chat.sendMessage}
+          onClearError={chat.clearError}
+          onOpenConversation={() => setActiveRoute('conversation')}
+          onOpenProfile={() => setActiveRoute('profile')}
+          onOpenFriends={() => setActiveRoute('friends')}
+        />
+      )}
 
-      {activeRoute === 'conversation' && <ConversationScreen onBack={() => setActiveRoute('chat')} />}
+      {activeRoute === 'conversation' && (
+        <ConversationScreen
+          conversation={chat.selectedConversation}
+          currentUserId={auth.state.userId}
+          messages={chat.messages}
+          isLoadingMessages={chat.isLoadingMessages}
+          isLoadingOlder={chat.isLoadingOlder}
+          hasMoreMessages={chat.hasMoreMessages}
+          isSending={chat.isSending}
+          error={chat.error}
+          onLoadOlder={chat.loadOlderMessages}
+          onSendMessage={chat.sendMessage}
+          onClearError={chat.clearError}
+          onBack={() => setActiveRoute('chat')}
+        />
+      )}
 
       {activeRoute === 'friends' && (
         <ConnectFriendsScreen
@@ -159,6 +212,8 @@ export default function App() {
           onSendRequest={friends.sendRequest}
           onRespondRequest={friends.respondRequest}
           onRemoveFriend={friends.removeFriend}
+          onMessageFriend={handleMessageFriend}
+          isOpeningChat={chat.isOpeningConversation}
           onClearFeedback={friends.clearFeedback}
           onOpenProfile={() => setActiveRoute('profile')}
         />

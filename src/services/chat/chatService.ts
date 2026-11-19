@@ -1,0 +1,343 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { AuthState } from '../auth/authState';
+import type { Database } from '../supabase/database.types';
+
+export const MESSAGE_MAX_LENGTH = 2000;
+export const DEFAULT_MESSAGE_PAGE_SIZE = 50;
+
+export interface ConversationListItem {
+  conversationId: string;
+  peerUserId: string;
+  peerUsername: string;
+  peerDisplayName: string | null;
+  isFriend: boolean;
+  lastMessageId: string | null;
+  lastMessageSenderId: string | null;
+  lastMessageBody: string | null;
+  lastMessageCreatedAt: string | null;
+  lastReadAt: string | null;
+  unreadCount: number;
+  createdAt: string;
+}
+
+export interface ConversationSummary {
+  conversationId: string;
+  peerUserId: string;
+  peerUsername: string;
+  peerDisplayName: string | null;
+  isFriend: boolean;
+  createdAt: string;
+  lastMessageAt: string | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversationId: string;
+  senderId: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface MessagePageCursor {
+  beforeCreatedAt: string;
+  beforeId: string;
+}
+
+export interface MessagePageResult {
+  messages: ChatMessage[];
+  hasMore: boolean;
+  nextCursor: MessagePageCursor | null;
+}
+
+export class UserFacingChatError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserFacingChatError';
+  }
+}
+
+export function canUseChat(auth: AuthState): boolean {
+  return auth.phase === 'authenticated' && Boolean(auth.userId) && Boolean(auth.profile);
+}
+
+export function validateMessageBody(rawBody: string): {
+  valid: boolean;
+  normalized: string;
+  error?: string;
+} {
+  const normalized = rawBody.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+  if (normalized.length === 0) {
+    return { valid: false, normalized: '', error: 'Enter a message before sending.' };
+  }
+  if (normalized.length > MESSAGE_MAX_LENGTH) {
+    return {
+      valid: false,
+      normalized,
+      error: `Messages must be ${MESSAGE_MAX_LENGTH} characters or fewer.`,
+    };
+  }
+  return { valid: true, normalized };
+}
+
+function safeCodeToken(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === 'unspecified_code' || trimmed === 'unspecified_error') return undefined;
+  return /^[a-z0-9_-]{1,64}$/i.test(trimmed) ? trimmed : undefined;
+}
+
+function safeErrorMetadata(error: unknown): { code?: string; status?: number } {
+  if (!error || typeof error !== 'object') return {};
+
+  const record = error as Record<string, unknown>;
+  let code = safeCodeToken(record.code);
+  if (!code && record.details && typeof record.details === 'object') {
+    const details = record.details as Record<string, unknown>;
+    code = safeCodeToken(details.code) ?? safeCodeToken(details.error);
+  }
+  const status = typeof record.status === 'number' ? record.status : undefined;
+  return { code, status };
+}
+
+function withStatus(error: unknown, status?: number): unknown {
+  if (!error || typeof error !== 'object' || typeof status !== 'number') return error;
+  const record = error as Record<string, unknown>;
+  if (typeof record.status === 'number') return error;
+  return Object.assign(new Error('Chat RPC error'), {
+    code: record.code,
+    details: record.details,
+    status,
+  });
+}
+
+export function toUserFacingChatError(error: unknown): string {
+  if (error instanceof UserFacingChatError) return error.message;
+
+  const { code, status } = safeErrorMetadata(error);
+  const normalizedCode = code?.toUpperCase() ?? '';
+
+  if (normalizedCode === '23514') {
+    return `Message must be between 1 and ${MESSAGE_MAX_LENGTH} characters.`;
+  }
+  if (normalizedCode === '22023') {
+    return 'That chat action could not be completed with the selected conversation.';
+  }
+  if (normalizedCode === 'P0002') {
+    return 'That conversation or user could not be found.';
+  }
+  if (normalizedCode === '42501' || status === 403) {
+    return 'This action is only allowed between active friends with verified accounts.';
+  }
+  if (
+    status === 401 ||
+    ['SESSION_EXPIRED', 'REFRESH_TOKEN_NOT_FOUND', 'REFRESH_TOKEN_ALREADY_USED', 'BAD_JWT', 'PGRST301'].includes(
+      normalizedCode
+    )
+  ) {
+    return 'Your session has expired. Sign in again to continue.';
+  }
+  if (['PGRST202', 'PGRST205', '42883', '42P01', '3F000'].includes(normalizedCode) || status === 404) {
+    return 'Chat service setup is incomplete on the server. Apply the chat database migration and try again.';
+  }
+
+  const message = error instanceof Error ? error.message : '';
+  if (error instanceof TypeError || /fetch|load failed|network|connection/i.test(message)) {
+    return 'Could not reach the chat service. Check your connection and try again.';
+  }
+
+  return 'The chat request could not be completed. Please try again.';
+}
+
+function compareMessagesAsc(a: ChatMessage, b: ChatMessage): number {
+  const timeA = Date.parse(a.createdAt);
+  const timeB = Date.parse(b.createdAt);
+  if (Number.isFinite(timeA) && Number.isFinite(timeB) && timeA !== timeB) {
+    return timeA - timeB;
+  }
+  if (a.createdAt !== b.createdAt) {
+    return a.createdAt < b.createdAt ? -1 : 1;
+  }
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? -1 : 1;
+}
+
+export function mergeMessagesChronologically(
+  existing: readonly ChatMessage[],
+  incoming: readonly ChatMessage[]
+): ChatMessage[] {
+  const byId = new Map<string, ChatMessage>();
+  for (const item of existing) {
+    byId.set(item.id, item);
+  }
+  for (const item of incoming) {
+    byId.set(item.id, item);
+  }
+  return Array.from(byId.values()).sort(compareMessagesAsc);
+}
+
+export function getNextMessageCursor(messages: readonly ChatMessage[]): MessagePageCursor | null {
+  if (messages.length === 0) return null;
+  const sorted = [...messages].sort(compareMessagesAsc);
+  const oldest = sorted[0];
+  return {
+    beforeCreatedAt: oldest.createdAt,
+    beforeId: oldest.id,
+  };
+}
+
+export async function listConversations(
+  client: SupabaseClient<Database>
+): Promise<ConversationListItem[]> {
+  const { data, error, status } = await client.rpc('list_conversations');
+  if (error) {
+    throw withStatus(error, status);
+  }
+
+  return (data ?? []).map((row) => ({
+    conversationId: row.conversation_id,
+    peerUserId: row.peer_user_id,
+    peerUsername: row.peer_username,
+    peerDisplayName: row.peer_display_name ?? null,
+    isFriend: Boolean(row.is_friend),
+    lastMessageId: row.last_message_id ?? null,
+    lastMessageSenderId: row.last_message_sender_id ?? null,
+    lastMessageBody: row.last_message_body ?? null,
+    lastMessageCreatedAt: row.last_message_created_at ?? null,
+    lastReadAt: row.last_read_at ?? null,
+    unreadCount: Number(row.unread_count ?? 0),
+    createdAt: row.created_at,
+  }));
+}
+
+export async function getOrCreateConversation(
+  client: SupabaseClient<Database>,
+  targetUserId: string
+): Promise<ConversationSummary> {
+  if (!targetUserId.trim()) {
+    throw new UserFacingChatError('Select a valid friend before opening a conversation.');
+  }
+
+  const { data, error, status } = await client.rpc('get_or_create_conversation', {
+    target_user_id: targetUserId,
+  });
+  if (error) {
+    if (safeErrorMetadata(error).code?.toUpperCase() === '42501') {
+      throw new UserFacingChatError('You can only start a new conversation with an active friend.');
+    }
+    throw withStatus(error, status);
+  }
+
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) {
+    throw new UserFacingChatError('Could not open this conversation. Refresh and try again.');
+  }
+
+  return {
+    conversationId: row.conversation_id,
+    peerUserId: row.peer_user_id,
+    peerUsername: row.peer_username,
+    peerDisplayName: row.peer_display_name ?? null,
+    isFriend: Boolean(row.is_friend),
+    createdAt: row.created_at,
+    lastMessageAt: row.last_message_at ?? null,
+  };
+}
+
+export async function listMessages(
+  client: SupabaseClient<Database>,
+  conversationId: string,
+  cursor: MessagePageCursor | null = null,
+  pageSize = DEFAULT_MESSAGE_PAGE_SIZE
+): Promise<MessagePageResult> {
+  if (!conversationId.trim()) {
+    throw new UserFacingChatError('Select a conversation first.');
+  }
+
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(pageSize)));
+  const requestLimit = Math.min(100, safeLimit + 1);
+
+  const { data, error, status } = await client.rpc('list_messages', {
+    p_conversation_id: conversationId,
+    p_before_created_at: cursor ? cursor.beforeCreatedAt : null,
+    p_before_id: cursor ? cursor.beforeId : null,
+    p_limit: requestLimit,
+  });
+  if (error) {
+    throw withStatus(error, status);
+  }
+
+  const rows = (data ?? []).map((row) => ({
+    id: row.id,
+    conversationId: row.conversation_id,
+    senderId: row.sender_id,
+    body: row.body,
+    createdAt: row.created_at,
+  }));
+
+  const hasMore = rows.length > safeLimit;
+  const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
+  const messages = mergeMessagesChronologically([], pageRows);
+
+  return {
+    messages,
+    hasMore,
+    nextCursor: hasMore ? getNextMessageCursor(messages) : null,
+  };
+}
+
+export async function sendMessage(
+  client: SupabaseClient<Database>,
+  conversationId: string,
+  rawBody: string
+): Promise<ChatMessage> {
+  if (!conversationId.trim()) {
+    throw new UserFacingChatError('Select a conversation first.');
+  }
+
+  const validation = validateMessageBody(rawBody);
+  if (!validation.valid) {
+    throw new UserFacingChatError(validation.error ?? 'Enter a valid message.');
+  }
+
+  const { data, error, status } = await client.rpc('send_message', {
+    p_conversation_id: conversationId,
+    p_body: validation.normalized,
+  });
+  if (error) {
+    if (safeErrorMetadata(error).code?.toUpperCase() === '42501') {
+      throw new UserFacingChatError('Messages can only be sent to active friends.');
+    }
+    throw withStatus(error, status);
+  }
+
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) {
+    throw new UserFacingChatError('The sent message confirmation was incomplete. Refresh and try again.');
+  }
+
+  return {
+    id: row.id,
+    conversationId: row.conversation_id,
+    senderId: row.sender_id,
+    body: row.body,
+    createdAt: row.created_at,
+  };
+}
+
+export async function markConversationRead(
+  client: SupabaseClient<Database>,
+  conversationId: string
+): Promise<string> {
+  if (!conversationId.trim()) {
+    throw new UserFacingChatError('Select a conversation first.');
+  }
+
+  const { data, error, status } = await client.rpc('mark_conversation_read', {
+    p_conversation_id: conversationId,
+  });
+  if (error) {
+    throw withStatus(error, status);
+  }
+
+  return typeof data === 'string' ? data : new Date().toISOString();
+}

@@ -1,0 +1,280 @@
+begin;
+
+set local role postgres;
+create extension if not exists pgtap with schema extensions;
+set local search_path = extensions, public;
+
+select plan(46);
+
+-- Seed verified users with profiles, one verified user without a profile, and one unverified user.
+insert into auth.users (
+  id, aud, role, email, encrypted_password, email_confirmed_at,
+  raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+)
+values
+  ('30000000-0000-4000-8000-000000000001', 'authenticated', 'authenticated', 'chat-alice@example.test', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
+  ('30000000-0000-4000-8000-000000000002', 'authenticated', 'authenticated', 'chat-bob@example.test', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
+  ('30000000-0000-4000-8000-000000000003', 'authenticated', 'authenticated', 'chat-charlie@example.test', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
+  ('30000000-0000-4000-8000-000000000004', 'authenticated', 'authenticated', 'chat-noprofile@example.test', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
+  ('30000000-0000-4000-8000-000000000005', 'authenticated', 'authenticated', 'chat-unverified@example.test', '', null, '{}'::jsonb, '{}'::jsonb, now(), now());
+
+insert into public.profiles (user_id, username, display_name)
+values
+  ('30000000-0000-4000-8000-000000000001', 'chat_alice', 'Alice'),
+  ('30000000-0000-4000-8000-000000000002', 'chat_bob', 'Bob'),
+  ('30000000-0000-4000-8000-000000000003', 'chat_charlie', 'Charlie'),
+  ('30000000-0000-4000-8000-000000000005', 'chat_unverified', 'Unverified');
+
+-- 1-3: RLS enabled on all Phase 2C tables
+select ok((select relrowsecurity from pg_class where oid = 'public.conversations'::regclass), 'RLS enabled on conversations');
+select ok((select relrowsecurity from pg_class where oid = 'public.messages'::regclass), 'RLS enabled on messages');
+select ok((select relrowsecurity from pg_class where oid = 'public.conversation_participants'::regclass), 'RLS enabled on conversation_participants');
+
+-- 4: Private realtime broadcast policy is configured on realtime.messages
+select ok(
+  exists (
+    select 1
+    from pg_policies
+    where schemaname = 'realtime'
+      and tablename = 'messages'
+      and policyname = 'realtime_messages_select_own_user_broadcast'
+  ),
+  'realtime.messages select policy exists for user topic broadcast'
+);
+
+-- 5-10: Unauthenticated (anon) rejection on tables and RPCs
+set local role anon;
+
+select throws_ok($$select * from public.conversations$$, '42501', null, 'anon cannot read conversations');
+select throws_ok($$select * from public.messages$$, '42501', null, 'anon cannot read messages');
+select throws_ok($$select * from public.conversation_participants$$, '42501', null, 'anon cannot read conversation_participants');
+select throws_ok($$select * from public.get_or_create_conversation('30000000-0000-4000-8000-000000000002')$$, '42501', null, 'anon cannot call get_or_create_conversation');
+select throws_ok($$select * from public.list_conversations()$$, '42501', null, 'anon cannot call list_conversations');
+select throws_ok($$select * from public.send_message('99999999-9999-4999-8999-999999999999'::uuid, 'hi')$$, '42501', null, 'anon cannot call send_message');
+
+-- 11-15: Unverified user rejection
+set local role authenticated;
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000005';
+
+select throws_ok($$select * from public.get_or_create_conversation('30000000-0000-4000-8000-000000000001')$$, '42501', null, 'unverified user cannot open conversation');
+select throws_ok($$select * from public.list_conversations()$$, '42501', null, 'unverified user cannot list conversations');
+select throws_ok($$select * from public.list_messages('99999999-9999-4999-8999-999999999999'::uuid)$$, '42501', null, 'unverified user cannot list messages');
+select throws_ok($$select * from public.send_message('99999999-9999-4999-8999-999999999999'::uuid, 'hi')$$, '42501', null, 'unverified user cannot send messages');
+select throws_ok($$select public.mark_conversation_read('99999999-9999-4999-8999-999999999999'::uuid)$$, '42501', null, 'unverified user cannot mark conversation read');
+
+-- 16: Verified user without profile rejected
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000004';
+select throws_ok($$select * from public.list_conversations()$$, '42501', null, 'user without a profile cannot list conversations');
+
+-- 17-20: Direct client DML and direct realtime broadcast writes are blocked
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+select throws_ok(
+  $$insert into public.conversations (user_low, user_high) values ('30000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000002')$$,
+  '42501', null,
+  'authenticated user cannot directly insert into conversations'
+);
+select throws_ok(
+  $$insert into public.messages (conversation_id, sender_id, body) values ('99999999-9999-4999-8999-999999999999'::uuid, '30000000-0000-4000-8000-000000000001', 'hi')$$,
+  '42501', null,
+  'authenticated user cannot directly insert into messages'
+);
+select throws_ok(
+  $$insert into public.conversation_participants (conversation_id, user_id) values ('99999999-9999-4999-8999-999999999999'::uuid, '30000000-0000-4000-8000-000000000001')$$,
+  '42501', null,
+  'authenticated user cannot directly insert into conversation_participants'
+);
+select throws_ok(
+  $$insert into realtime.messages (topic, extension, payload, private) values ('user:30000000-0000-4000-8000-000000000002', 'broadcast', '{"kind":"forged"}'::jsonb, true)$$,
+  '42501', null,
+  'authenticated user cannot directly insert into realtime.messages'
+);
+
+-- 21: Non-friend cannot create a new conversation
+select throws_ok(
+  $$select * from public.get_or_create_conversation('30000000-0000-4000-8000-000000000002')$$,
+  '42501', null,
+  'non-friend cannot start a new conversation'
+);
+
+-- Establish friendship between Alice and Bob
+set local role postgres;
+insert into public.friendships (user_low, user_high)
+values ('30000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000002');
+
+create temp table chat_test_ids (conv_id uuid);
+grant select, insert on table chat_test_ids to authenticated;
+
+-- 22-24: Canonical conversation creation and idempotency from both sides
+set local role authenticated;
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+
+insert into chat_test_ids (conv_id)
+select conversation_id from public.get_or_create_conversation('30000000-0000-4000-8000-000000000002');
+
+select is(
+  (select count(*)::int from public.conversations),
+  1,
+  'get_or_create_conversation creates exactly one conversation'
+);
+
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000002';
+select is(
+  (select conversation_id from public.get_or_create_conversation('30000000-0000-4000-8000-000000000001')),
+  (select conv_id from chat_test_ids),
+  'peer get_or_create_conversation returns the same canonical conversation_id'
+);
+select is(
+  (select is_friend from public.get_or_create_conversation('30000000-0000-4000-8000-000000000001')),
+  true,
+  'conversation reports is_friend = true for active friends'
+);
+
+-- 25-27: Message body and cursor validation
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+select throws_ok(
+  $$select * from public.send_message((select conv_id from chat_test_ids), '   ')$$,
+  '23514', null,
+  'whitespace-only message body is rejected'
+);
+select throws_ok(
+  $$select * from public.send_message((select conv_id from chat_test_ids), repeat('a', 2001))$$,
+  '23514', null,
+  'message body exceeding 2000 chars is rejected'
+);
+select throws_ok(
+  $$select * from public.list_messages((select conv_id from chat_test_ids), now(), null, 10)$$,
+  '22023', null,
+  'unpaired keyset pagination cursor is rejected'
+);
+
+-- 28-32: Alice sends a message; third party Charlie is completely isolated
+select is(
+  (select body from public.send_message((select conv_id from chat_test_ids), '  Meet at trailhead  ')),
+  'Meet at trailhead',
+  'send_message trims outer whitespace and returns inserted row'
+);
+
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000003';
+select is_empty($$select * from public.conversations$$, 'third party Charlie sees zero conversations via RLS');
+select is_empty($$select * from public.messages$$, 'third party Charlie sees zero messages via RLS');
+select is_empty($$select * from public.list_conversations()$$, 'third party Charlie sees zero conversations via RPC');
+select throws_ok(
+  $$select * from public.list_messages((select conv_id from chat_test_ids))$$,
+  '42501', null,
+  'third party Charlie cannot list messages in Alice-Bob conversation'
+);
+select throws_ok(
+  $$select * from public.send_message((select conv_id from chat_test_ids), 'intrusion')$$,
+  '42501', null,
+  'third party Charlie cannot send messages in Alice-Bob conversation'
+);
+
+-- 33: Third party cannot mark Alice-Bob conversation read
+select throws_ok(
+  $$select public.mark_conversation_read((select conv_id from chat_test_ids))$$,
+  '42501', null,
+  'third party Charlie cannot mark Alice-Bob conversation read'
+);
+
+-- 34-37: Unread counts and mark_conversation_read
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+select is(
+  (select unread_count::int from public.list_conversations() where conversation_id = (select conv_id from chat_test_ids)),
+  0,
+  'sender Alice has unread_count = 0 after sending'
+);
+
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000002';
+select is(
+  (select unread_count::int from public.list_conversations() where conversation_id = (select conv_id from chat_test_ids)),
+  1,
+  'recipient Bob sees unread_count = 1 before reading'
+);
+select ok(
+  public.mark_conversation_read((select conv_id from chat_test_ids)) is not null,
+  'Bob marks conversation read'
+);
+select is(
+  (select unread_count::int from public.list_conversations() where conversation_id = (select conv_id from chat_test_ids)),
+  0,
+  'Bob sees unread_count = 0 after mark_conversation_read'
+);
+
+-- 38-40: Deterministic (created_at, id) keyset pagination even with identical timestamps
+set local role postgres;
+insert into public.messages (id, conversation_id, sender_id, body, created_at)
+values
+  ('40000000-0000-4000-8000-000000000001', (select conv_id from chat_test_ids), '30000000-0000-4000-8000-000000000001', 'tie-1', '2026-11-19T00:05:00Z'),
+  ('40000000-0000-4000-8000-000000000002', (select conv_id from chat_test_ids), '30000000-0000-4000-8000-000000000002', 'tie-2', '2026-11-19T00:05:00Z'),
+  ('40000000-0000-4000-8000-000000000003', (select conv_id from chat_test_ids), '30000000-0000-4000-8000-000000000001', 'newer', '2026-11-19T00:06:00Z');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+select is(
+  (select array_agg(body order by created_at desc, id desc) from public.list_messages((select conv_id from chat_test_ids), null, null, 2)),
+  array['newer', 'tie-2']::text[],
+  'first page of size 2 returns newest and higher-id tie row'
+);
+select is(
+  (
+    select array_agg(body order by created_at desc, id desc)
+    from public.list_messages(
+      (select conv_id from chat_test_ids),
+      '2026-11-19T00:05:00Z'::timestamptz,
+      '40000000-0000-4000-8000-000000000002'::uuid,
+      2
+    )
+  ),
+  array['tie-1', 'Meet at trailhead']::text[],
+  'second page using (created_at, id) returns remaining older messages without skipping tie-1'
+);
+
+-- 41: Realtime invalidation payload never contains message body
+set local role postgres;
+select ok(
+  not exists (
+    select 1
+    from realtime.messages as rm
+    where rm.topic in (
+      'user:30000000-0000-4000-8000-000000000001',
+      'user:30000000-0000-4000-8000-000000000002'
+    )
+      and rm.payload::text ilike '%Meet at trailhead%'
+  ),
+  'realtime.messages contains invalidation metadata only without message body'
+);
+
+-- 42-46: Unfriending preserves read access while blocking new sends
+set local role authenticated;
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+select is(
+  public.remove_friend('30000000-0000-4000-8000-000000000002'),
+  true,
+  'Alice removes friendship with Bob'
+);
+select is(
+  (select is_friend from public.list_conversations() where conversation_id = (select conv_id from chat_test_ids)),
+  false,
+  'list_conversations preserves conversation and marks is_friend = false'
+);
+select is(
+  (select count(*)::int from public.list_messages((select conv_id from chat_test_ids))),
+  4,
+  'existing message history remains readable after unfriending'
+);
+select throws_ok(
+  $$select * from public.send_message((select conv_id from chat_test_ids), 'after unfriend')$$,
+  '42501', null,
+  'Alice cannot send new messages after unfriending'
+);
+
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000002';
+select throws_ok(
+  $$select * from public.send_message((select conv_id from chat_test_ids), 'after unfriend')$$,
+  '42501', null,
+  'Bob cannot send new messages after unfriending'
+);
+
+set local role postgres;
+select * from finish();
+rollback;
