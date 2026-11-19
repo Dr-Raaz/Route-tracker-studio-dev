@@ -17,7 +17,8 @@ export interface SharedLocationState {
 export function useSharedLocation(
   session: LocationShareSession | null,
   currentUserId: string | null,
-  refreshEnabled: boolean
+  refreshEnabled: boolean,
+  activeSessions: readonly LocationShareSession[] = session ? [session] : []
 ): SharedLocationState {
   const [locations, setLocations] = useState<LiveLocation[]>([]);
   const [isPublishing, setIsPublishing] = useState(false);
@@ -26,14 +27,16 @@ export function useSharedLocation(
   const lastPublishedAtRef = useRef(0);
   const publishInFlightRef = useRef(false);
 
+  const publishableSessions = activeSessions.filter((item) => item.isActive && item.status === 'active');
+  const publishableSessionIds = publishableSessions.map((item) => item.sessionId).sort().join('|');
+
   useEffect(() => {
-    setLocations([]);
-    setError(null);
     setIsPublishing(false);
+    setError(null);
     lastPublishedAtRef.current = 0;
     publishInFlightRef.current = false;
 
-    if (!session?.isActive || session.status !== 'active' || !currentUserId || !supabaseClient) {
+    if (publishableSessions.length === 0 || !currentUserId || !supabaseClient) {
       return;
     }
 
@@ -43,7 +46,6 @@ export function useSharedLocation(
     }
 
     let active = true;
-    const sessionId = session.sessionId;
     setIsPublishing(true);
 
     const publish = async (position: GeolocationPosition) => {
@@ -52,14 +54,14 @@ export function useSharedLocation(
       if (now - lastPublishedAtRef.current < 5000) return;
       publishInFlightRef.current = true;
       try {
-        await publishLiveLocation(supabaseClient!, sessionId, {
+        await Promise.all(publishableSessions.map((activeSession) => publishLiveLocation(supabaseClient!, activeSession.sessionId, {
           latitude: position.coords.latitude,
           longitude: position.coords.longitude,
           accuracy: Number.isFinite(position.coords.accuracy) ? position.coords.accuracy : null,
           heading: Number.isFinite(position.coords.heading) ? position.coords.heading : null,
           speed: Number.isFinite(position.coords.speed) ? position.coords.speed : null,
           capturedAt: new Date(position.timestamp || now).toISOString(),
-        });
+        })));
         if (active) {
           lastPublishedAtRef.current = now;
           setError(null);
@@ -90,7 +92,7 @@ export function useSharedLocation(
       active = false;
       navigator.geolocation.clearWatch(watchId);
     };
-  }, [currentUserId, session?.isActive, session?.sessionId, session?.status]);
+  }, [currentUserId, publishableSessionIds]);
 
   useEffect(() => {
     if (!refreshEnabled || !session?.isActive || session.status !== 'active' || !supabaseClient) {
