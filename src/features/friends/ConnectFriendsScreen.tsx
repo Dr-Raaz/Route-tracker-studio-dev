@@ -77,7 +77,6 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
   const access = getFriendsAccessState(auth);
   const canUse = access.kind === 'ready';
   const anyActionBusy = busyActionKey !== null;
-  const totalPendingRequests = incomingRequests.length + outgoingRequests.length;
 
   const handleSearchSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -103,8 +102,8 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
             Connect Friends
           </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Find people you know by exact username and manage friend connections. Location sharing stays off until separately enabled.
+          <p className="mt-1 hidden text-sm text-slate-600 dark:text-slate-400 sm:block">
+            Find people by username and manage your connections. Location sharing always requires separate consent.
           </p>
         </div>
 
