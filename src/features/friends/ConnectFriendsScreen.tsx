@@ -71,6 +71,7 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
   onOpenProfile,
 }) => {
   const [query, setQuery] = useState('');
+  const [activeTab, setActiveTab] = useState<'friends' | 'requests' | 'sent'>('friends');
   const [friendToRemove, setFriendToRemove] = useState<FriendListItem | null>(null);
 
   const access = getFriendsAccessState(auth);
@@ -96,8 +97,8 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
     : null;
 
   return (
-    <div className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950" data-testid="connect-friends-screen">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+    <div className="h-full w-full overflow-y-auto bg-gradient-to-br from-slate-100 via-slate-50 to-blue-50 dark:from-slate-950 dark:via-slate-950 dark:to-blue-950/30" data-testid="connect-friends-screen">
+      <div className="max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-8 space-y-4 sm:space-y-6">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
             Connect Friends
@@ -186,13 +187,13 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
         )}
 
         {/* 1. Find by username */}
-        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+        <section className="rounded-2xl bg-white/75 dark:bg-slate-900/65 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-lg shadow-slate-900/5 p-3.5 sm:p-5 space-y-3">
           <div className="flex items-center gap-2">
             <Search className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Find by username</h2>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Find friends</h2>
           </div>
 
-          <form onSubmit={(event) => void handleSearchSubmit(event)} className="flex flex-col sm:flex-row gap-3">
+          <form onSubmit={(event) => void handleSearchSubmit(event)} className="flex flex-row gap-2">
             <label className="relative flex-1">
               <span className="sr-only">Search by unique username</span>
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
@@ -213,7 +214,7 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
             <button
               type="submit"
               disabled={!canUse || isSearching}
-              className="min-h-[44px] px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+              className="min-h-[44px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2 whitespace-nowrap shrink-0 shadow-md shadow-blue-600/20"
             >
               {isSearching && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>{isSearching ? 'Searching…' : 'Search'}</span>
@@ -319,16 +320,21 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
           </p>
         </section>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="space-y-3">
+          <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-white/70 dark:border-white/10 bg-white/55 dark:bg-white/[0.06] backdrop-blur-2xl p-1.5 shadow-lg shadow-slate-900/5" role="tablist" aria-label="Friend sections">
+            <button type="button" role="tab" aria-selected={activeTab === 'friends'} onClick={() => setActiveTab('friends')} className={`min-h-[46px] rounded-xl px-2 text-xs sm:text-sm font-semibold transition-all ${activeTab === 'friends' ? 'bg-white dark:bg-white/15 text-blue-700 dark:text-white shadow-md shadow-slate-900/10 ring-1 ring-black/5 dark:ring-white/10' : 'text-slate-600 dark:text-slate-300 hover:bg-white/50 dark:hover:bg-white/5'}`}><span className="block">Friends</span><span className="text-[10px] opacity-70">{friends.length}</span></button>
+            <button type="button" role="tab" aria-selected={activeTab === 'requests'} onClick={() => setActiveTab('requests')} className={`min-h-[46px] rounded-xl px-2 text-xs sm:text-sm font-semibold transition-all relative ${activeTab === 'requests' ? 'bg-white dark:bg-white/15 text-blue-700 dark:text-white shadow-md shadow-slate-900/10 ring-1 ring-black/5 dark:ring-white/10' : 'text-slate-600 dark:text-slate-300 hover:bg-white/50 dark:hover:bg-white/5'}`}><span className="block">Requests</span><span className="text-[10px] opacity-70">{incomingRequests.length}</span>{incomingRequests.length > 0 && <span className="absolute top-1.5 right-2 w-1.5 h-1.5 rounded-full bg-blue-500" />}</button>
+            <button type="button" role="tab" aria-selected={activeTab === 'sent'} onClick={() => setActiveTab('sent')} className={`min-h-[46px] rounded-xl px-2 text-xs sm:text-sm font-semibold transition-all ${activeTab === 'sent' ? 'bg-white dark:bg-white/15 text-blue-700 dark:text-white shadow-md shadow-slate-900/10 ring-1 ring-black/5 dark:ring-white/10' : 'text-slate-600 dark:text-slate-300 hover:bg-white/50 dark:hover:bg-white/5'}`}><span className="block">Sent</span><span className="text-[10px] opacity-70">{outgoingRequests.length}</span></button>
+          </div>
           {/* 2. Friend requests */}
-          <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col">
+          <section className={`${activeTab === 'requests' || activeTab === 'sent' ? '' : 'hidden'} rounded-2xl bg-white/75 dark:bg-slate-900/65 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-lg shadow-slate-900/5 overflow-hidden flex flex-col`}>
             <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <UserPlus className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Friend requests</h2>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{activeTab === 'sent' ? 'Outgoing requests' : 'Friend requests'}</h2>
               </div>
               <span className="text-xs text-slate-500 dark:text-slate-400">
-                {canUse ? `${totalPendingRequests} pending` : 'Account required'}
+                {canUse ? `${activeTab === 'sent' ? outgoingRequests.length : incomingRequests.length} pending` : 'Account required'}
               </span>
             </div>
 
@@ -352,7 +358,7 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {/* Incoming requests */}
-                <div className="p-5 space-y-3" data-testid="incoming-requests-section">
+                <div className={`${activeTab === 'requests' ? '' : 'hidden'} p-3.5 sm:p-5 space-y-3`} data-testid="incoming-requests-section">
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                       Incoming ({incomingRequests.length})
@@ -404,7 +410,7 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
                 </div>
 
                 {/* Outgoing requests */}
-                <div className="p-5 space-y-3" data-testid="outgoing-requests-section">
+                <div className={`${activeTab === 'sent' ? '' : 'hidden'} p-3.5 sm:p-5 space-y-3`} data-testid="outgoing-requests-section">
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                       Outgoing ({outgoingRequests.length})
@@ -447,7 +453,7 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
           </section>
 
           {/* 3. Your friends */}
-          <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col">
+          <section className={`${activeTab === 'friends' ? '' : 'hidden'} rounded-2xl bg-white/75 dark:bg-slate-900/65 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-lg shadow-slate-900/5 overflow-hidden flex flex-col`}>
             <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <UsersRound className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -486,7 +492,7 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
                 </p>
               </div>
             ) : (
-              <ul className="p-5 space-y-2.5" data-testid="friends-list">
+              <ul className="p-3.5 sm:p-5 space-y-2.5" data-testid="friends-list">
                 {friends.map((friend) => (
                   <li
                     key={friend.friendshipId}
