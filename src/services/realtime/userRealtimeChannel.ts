@@ -68,29 +68,29 @@ export function subscribeToUserRealtimeChannel(
     }
   });
 
-  void Promise.resolve(client.auth.getSession())
-    .then(({ data }) => {
+  const subscribeChannel = () => {
+    if (!active) return;
+    channel.subscribe((status) => {
+      if (!active) return;
+      if (status === 'SUBSCRIBED') {
+        callbacks.onSubscribed?.();
+      }
+    });
+  };
+
+  void (async () => {
+    try {
+      const { data } = await client.auth.getSession();
       if (!active) return;
       const accessToken = data.session?.access_token;
       if (accessToken && typeof client.realtime?.setAuth === 'function') {
-        void client.realtime.setAuth(accessToken);
+        await Promise.resolve(client.realtime.setAuth(accessToken));
       }
-      channel.subscribe((status) => {
-        if (!active) return;
-        if (status === 'SUBSCRIBED') {
-          callbacks.onSubscribed?.();
-        }
-      });
-    })
-    .catch(() => {
-      if (!active) return;
-      channel.subscribe((status) => {
-        if (!active) return;
-        if (status === 'SUBSCRIBED') {
-          callbacks.onSubscribed?.();
-        }
-      });
-    });
+    } catch {
+      // Preserve fallback subscribe attempt only while subscription remains active.
+    }
+    subscribeChannel();
+  })();
 
   return () => {
     active = false;

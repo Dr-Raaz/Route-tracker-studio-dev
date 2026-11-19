@@ -1,9 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { Database } from '../supabase/database.types';
 import {
   getUserRealtimeTopic,
   parseChatInvalidationPayload,
+  subscribeToUserRealtimeChannel,
 } from './userRealtimeChannel';
+
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 test('getUserRealtimeTopic scopes private channel to authenticated user id', () => {
   assert.equal(getUserRealtimeTopic('user-123'), 'user:user-123');
@@ -42,4 +55,176 @@ test('parseChatInvalidationPayload extracts invalidation metadata only and rejec
   assert.equal(parseChatInvalidationPayload(null), null);
   assert.equal(parseChatInvalidationPayload({ kind: 'unknown', conversation_id: 'conv-1' }), null);
   assert.equal(parseChatInvalidationPayload({ kind: 'message_created', conversation_id: '   ' }), null);
+});
+
+test('subscribeToUserRealtimeChannel awaits setAuth before subscribing and triggers onSubscribed on reconnect', async () => {
+  const events: string[] = [];
+  const setAuthDeferred = createDeferred<void>();
+  const handlers: {
+    subscribe: ((status: string) => void) | undefined;
+    broadcast: ((payload: unknown) => void) | undefined;
+  } = {
+    subscribe: undefined,
+    broadcast: undefined,
+  };
+  let removedChannelCount = 0;
+
+  const fakeChannel = {
+    on(_type: string, _filter: unknown, cb: (payload: unknown) => void) {
+      handlers.broadcast = cb;
+      return fakeChannel;
+    },
+    subscribe(cb: (status: string) => void) {
+      events.push('subscribe');
+      handlers.subscribe = cb;
+      return fakeChannel;
+    },
+  };
+
+  const fakeClient = {
+    channel(topic: string, options: unknown) {
+      events.push(`channel:${topic}`);
+      assert.deepEqual(options, { config: { private: true } });
+      return fakeChannel;
+    },
+    removeChannel() {
+      removedChannelCount += 1;
+      return Promise.resolve('ok');
+    },
+    auth: {
+      async getSession() {
+        events.push('getSession');
+        return { data: { session: { access_token: 'jwt-token-1' } } };
+      },
+    },
+    realtime: {
+      setAuth(token: string) {
+        events.push(`setAuth:start:${token}`);
+        return setAuthDeferred.promise.then(() => {
+          events.push('setAuth:done');
+        });
+      },
+    },
+  } as unknown as SupabaseClient<Database>;
+
+  let subscribedCount = 0;
+  const receivedKinds: string[] = [];
+
+  const cleanup = subscribeToUserRealtimeChannel(fakeClient, 'user-abc', {
+    onChatInvalidation: (event) => receivedKinds.push(event.kind),
+    onSubscribed: () => {
+      subscribedCount += 1;
+    },
+  });
+
+  // Let getSession resolve and enter setAuth, while setAuth is still pending.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(events, ['channel:user:user-abc', 'getSession', 'setAuth:start:jwt-token-1']);
+  assert.equal(handlers.subscribe, undefined);
+
+  setAuthDeferred.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.deepEqual(events, [
+    'channel:user:user-abc',
+    'getSession',
+    'setAuth:start:jwt-token-1',
+    'setAuth:done',
+    'subscribe',
+  ]);
+
+  const onSubscribe = handlers.subscribe as ((status: string) => void) | undefined;
+  const onBroadcast = handlers.broadcast as ((payload: unknown) => void) | undefined;
+  if (typeof onSubscribe !== 'function' || typeof onBroadcast !== 'function') {
+    assert.fail('Expected channel.on and channel.subscribe callbacks to be registered');
+  }
+
+  onSubscribe('SUBSCRIBED');
+  onSubscribe('CLOSED');
+  onSubscribe('SUBSCRIBED');
+  assert.equal(subscribedCount, 2);
+
+  onBroadcast({ kind: 'message_created', conversation_id: 'conv-1' });
+  assert.deepEqual(receivedKinds, ['message_created']);
+
+  cleanup();
+  assert.equal(removedChannelCount, 1);
+
+  // Events arriving after cleanup are ignored.
+  onSubscribe('SUBSCRIBED');
+  onBroadcast({ kind: 'read_updated', conversation_id: 'conv-1' });
+  assert.equal(subscribedCount, 2);
+  assert.deepEqual(receivedKinds, ['message_created']);
+});
+
+test('subscribeToUserRealtimeChannel cancels subscribe if cleaned up while awaiting setAuth and handles sync setAuth', async () => {
+  const setAuthDeferred = createDeferred<void>();
+  let subscribeCalls = 0;
+
+  const asyncClient = {
+    channel() {
+      return {
+        on() {
+          return this;
+        },
+        subscribe() {
+          subscribeCalls += 1;
+          return this;
+        },
+      };
+    },
+    removeChannel: () => Promise.resolve('ok'),
+    auth: {
+      getSession: async () => ({ data: { session: { access_token: 'jwt-2' } } }),
+    },
+    realtime: {
+      setAuth: () => setAuthDeferred.promise,
+    },
+  } as unknown as SupabaseClient<Database>;
+
+  const cleanup = subscribeToUserRealtimeChannel(asyncClient, 'user-xyz', {
+    onChatInvalidation: () => undefined,
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  cleanup();
+  setAuthDeferred.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(subscribeCalls, 0);
+
+  let syncSubscribeCalls = 0;
+  const syncClient = {
+    channel() {
+      return {
+        on() {
+          return this;
+        },
+        subscribe(cb: (status: string) => void) {
+          syncSubscribeCalls += 1;
+          cb('SUBSCRIBED');
+          return this;
+        },
+      };
+    },
+    removeChannel: () => Promise.resolve('ok'),
+    auth: {
+      getSession: async () => ({ data: { session: { access_token: 'jwt-3' } } }),
+    },
+    realtime: {
+      setAuth: () => undefined,
+    },
+  } as unknown as SupabaseClient<Database>;
+
+  let syncSubscribed = 0;
+  const cleanupSync = subscribeToUserRealtimeChannel(syncClient, 'user-sync', {
+    onChatInvalidation: () => undefined,
+    onSubscribed: () => {
+      syncSubscribed += 1;
+    },
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(syncSubscribeCalls, 1);
+  assert.equal(syncSubscribed, 1);
+  cleanupSync();
 });

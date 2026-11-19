@@ -4,7 +4,7 @@ set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(46);
+select plan(50);
 
 -- Seed verified users with profiles, one verified user without a profile, and one unverified user.
 insert into auth.users (
@@ -103,6 +103,9 @@ values ('30000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-0000000
 
 create temp table chat_test_ids (conv_id uuid);
 grant select, insert on table chat_test_ids to authenticated;
+
+create temp table chat_clock_samples (seq int, msg_id uuid, msg_at timestamptz);
+grant select, insert on table chat_clock_samples to authenticated;
 
 -- 22-24: Canonical conversation creation and idempotency from both sides
 set local role authenticated;
@@ -244,9 +247,66 @@ select ok(
   'realtime.messages contains invalidation metadata only without message body'
 );
 
--- 42-46: Unfriending preserves read access while blocking new sends
+-- 42-45: Unread-count (created_at, id) tie handling, NULL last_read_message_id, and send_message clock_timestamp ordering
+set local role postgres;
+insert into public.messages (id, conversation_id, sender_id, body, created_at)
+values
+  ('40000000-0000-4000-8000-000000000004', (select conv_id from chat_test_ids), '30000000-0000-4000-8000-000000000002', 'bob-tie-higher', '2026-11-19T00:05:00Z');
+
+update public.conversation_participants
+set last_read_at = '2026-11-19T00:05:00Z',
+    last_read_message_id = '40000000-0000-4000-8000-000000000002'
+where conversation_id = (select conv_id from chat_test_ids)
+  and user_id = '30000000-0000-4000-8000-000000000001';
+
 set local role authenticated;
 set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+select is(
+  (select unread_count::int from public.list_conversations() where conversation_id = (select conv_id from chat_test_ids)),
+  1,
+  'unread_count uses (created_at, id) tie-breaker when created_at equals last_read_at'
+);
+
+set local role postgres;
+update public.conversation_participants
+set last_read_at = '2026-11-19T00:04:59Z',
+    last_read_message_id = null
+where conversation_id = (select conv_id from chat_test_ids)
+  and user_id = '30000000-0000-4000-8000-000000000001';
+
+set local role authenticated;
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+select is(
+  (select unread_count::int from public.list_conversations() where conversation_id = (select conv_id from chat_test_ids)),
+  2,
+  'unread_count falls back to created_at > last_read_at when last_read_message_id is NULL'
+);
+
+insert into chat_clock_samples (seq, msg_id, msg_at)
+select 1, id, created_at from public.send_message((select conv_id from chat_test_ids), 'clock-1');
+
+select pg_sleep(0.01);
+
+insert into chat_clock_samples (seq, msg_id, msg_at)
+select 2, id, created_at from public.send_message((select conv_id from chat_test_ids), 'clock-2');
+
+select ok(
+  (select s2.msg_at > s1.msg_at from chat_clock_samples s1, chat_clock_samples s2 where s1.seq = 1 and s2.seq = 2),
+  'send_message assigns strictly advancing clock_timestamp() values within one transaction'
+);
+select ok(
+  exists (
+    select 1
+    from public.conversations as c
+    join chat_clock_samples as s2 on s2.seq = 2
+    where c.id = (select conv_id from chat_test_ids)
+      and c.last_message_id = s2.msg_id
+      and c.last_message_at = s2.msg_at
+  ),
+  'conversations.last_message_at and last_message_id stay consistent with the inserted message'
+);
+
+-- 46-50: Unfriending preserves read access while blocking new sends
 select is(
   public.remove_friend('30000000-0000-4000-8000-000000000002'),
   true,
@@ -259,7 +319,7 @@ select is(
 );
 select is(
   (select count(*)::int from public.list_messages((select conv_id from chat_test_ids))),
-  4,
+  7,
   'existing message history remains readable after unfriending'
 );
 select throws_ok(

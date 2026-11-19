@@ -280,7 +280,17 @@ begin
       from public.messages as m
       where m.conversation_id = c.id
         and m.sender_id <> v_caller_id
-        and (cp.last_read_at is null or m.created_at > cp.last_read_at)
+        and (
+          cp.last_read_at is null
+          or (
+            cp.last_read_message_id is null
+            and m.created_at > cp.last_read_at
+          )
+          or (
+            cp.last_read_message_id is not null
+            and (m.created_at, m.id) > (cp.last_read_at, cp.last_read_message_id)
+          )
+        )
     ) as unread_count,
     c.created_at
   from public.conversations as c
@@ -416,6 +426,7 @@ declare
   v_trimmed text;
   v_conv public.conversations%rowtype;
   v_peer_id uuid;
+  v_sent_at timestamptz;
   v_inserted public.messages%rowtype;
   v_payload jsonb;
 begin
@@ -482,8 +493,10 @@ begin
       message = 'You can only send messages to active friends.';
   end if;
 
-  insert into public.messages (conversation_id, sender_id, body)
-  values (p_conversation_id, v_caller_id, v_trimmed)
+  v_sent_at := pg_catalog.clock_timestamp();
+
+  insert into public.messages (conversation_id, sender_id, body, created_at)
+  values (p_conversation_id, v_caller_id, v_trimmed, v_sent_at)
   returning * into v_inserted;
 
   update public.conversations as c
