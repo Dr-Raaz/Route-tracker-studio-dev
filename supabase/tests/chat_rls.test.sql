@@ -4,7 +4,7 @@ set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(55);
+select plan(58);
 
 -- Seed verified users with profiles, one verified user without a profile, and one unverified user.
 insert into auth.users (
@@ -422,7 +422,79 @@ where c.id = (select conv_id from chat_test_ids)
 set local role authenticated;
 set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
 
--- 51-55: Unfriending preserves read access while blocking new sends
+-- 51-53: Atomic (last_read_at, last_read_message_id) read-cursor progression in send_message()
+set local role postgres;
+insert into public.messages (id, conversation_id, sender_id, body, created_at)
+values
+  ('00000000-0000-0000-0000-000000000001', (select conv_id from chat_test_ids), '30000000-0000-4000-8000-000000000002', 'low-uuid-future-anchor', '2026-11-19T00:05:00Z'),
+  ('ffffffff-ffff-ffff-ffff-ffffffffffff', (select conv_id from chat_test_ids), '30000000-0000-4000-8000-000000000002', 'high-uuid-past-anchor', '2026-11-19T00:05:00Z');
+
+update public.conversation_participants
+set last_read_at = pg_catalog.clock_timestamp() + interval '10 minutes',
+    last_read_message_id = '00000000-0000-0000-0000-000000000001',
+    updated_at = '2026-11-19T00:07:00Z'
+where conversation_id = (select conv_id from chat_test_ids)
+  and user_id = '30000000-0000-4000-8000-000000000001';
+
+set local role authenticated;
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+insert into chat_clock_samples (seq, msg_id, msg_at)
+select 3, id, created_at from public.send_message((select conv_id from chat_test_ids), 'send-stale-cursor');
+
+set local role postgres;
+select ok(
+  exists (
+    select 1
+    from public.conversation_participants as cp
+    join chat_clock_samples as s3 on s3.seq = 3
+    where cp.conversation_id = (select conv_id from chat_test_ids)
+      and cp.user_id = '30000000-0000-4000-8000-000000000001'
+      and cp.last_read_at > s3.msg_at
+      and cp.last_read_message_id = '00000000-0000-0000-0000-000000000001'::uuid
+      and cp.updated_at = '2026-11-19T00:07:00Z'::timestamptz
+  ),
+  'send_message preserves existing newer timestamp, message ID, and updated_at against stale cursor'
+);
+
+update public.conversation_participants
+set last_read_at = pg_catalog.clock_timestamp() - interval '10 minutes',
+    last_read_message_id = 'ffffffff-ffff-ffff-ffff-ffffffffffff',
+    updated_at = '2026-11-19T00:04:00Z'
+where conversation_id = (select conv_id from chat_test_ids)
+  and user_id = '30000000-0000-4000-8000-000000000001';
+
+set local role authenticated;
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+insert into chat_clock_samples (seq, msg_id, msg_at)
+select 4, id, created_at from public.send_message((select conv_id from chat_test_ids), 'send-newer-lower-id');
+
+set local role postgres;
+select ok(
+  exists (
+    select 1
+    from public.conversation_participants as cp
+    join chat_clock_samples as s4 on s4.seq = 4
+    where cp.conversation_id = (select conv_id from chat_test_ids)
+      and cp.user_id = '30000000-0000-4000-8000-000000000001'
+      and cp.last_read_at = s4.msg_at
+      and cp.last_read_message_id = s4.msg_id
+      and cp.updated_at = s4.msg_at
+  ),
+  'send_message with newer timestamp advances last_read_at, last_read_message_id, and updated_at together even with lower message ID'
+);
+
+select ok(
+  pg_catalog.pg_get_functiondef('public.send_message(uuid, text)'::regprocedure)
+    like '%excluded.last_read_at = public.conversation_participants.last_read_at%'
+  and pg_catalog.pg_get_functiondef('public.send_message(uuid, text)'::regprocedure)
+    like '%excluded.last_read_message_id > public.conversation_participants.last_read_message_id%',
+  'send_message uses equal-timestamp message ID tie-breaker in conversation_participants UPSERT'
+);
+
+set local role authenticated;
+set local request.jwt.claim.sub = '30000000-0000-4000-8000-000000000001';
+
+-- 54-58: Unfriending preserves read access while blocking new sends
 select is(
   public.remove_friend('30000000-0000-4000-8000-000000000002'),
   true,
@@ -435,7 +507,7 @@ select is(
 );
 select is(
   (select count(*)::int from public.list_messages((select conv_id from chat_test_ids))),
-  7,
+  11,
   'existing message history remains readable after unfriending'
 );
 select throws_ok(

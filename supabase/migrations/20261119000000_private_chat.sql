@@ -512,9 +512,48 @@ begin
     p_conversation_id, v_caller_id, v_inserted.created_at, v_inserted.id, v_inserted.created_at, v_inserted.created_at
   )
   on conflict (conversation_id, user_id) do update
-    set last_read_at = greatest(COALESCE(public.conversation_participants.last_read_at, excluded.last_read_at), excluded.last_read_at),
-        last_read_message_id = excluded.last_read_message_id,
-        updated_at = excluded.updated_at;
+    set last_read_at = case
+          when public.conversation_participants.last_read_at is null
+            or excluded.last_read_at > public.conversation_participants.last_read_at
+            or (
+              excluded.last_read_at = public.conversation_participants.last_read_at
+              and excluded.last_read_message_id is not null
+              and (
+                public.conversation_participants.last_read_message_id is null
+                or excluded.last_read_message_id > public.conversation_participants.last_read_message_id
+              )
+            )
+          then excluded.last_read_at
+          else public.conversation_participants.last_read_at
+        end,
+        last_read_message_id = case
+          when public.conversation_participants.last_read_at is null
+            or excluded.last_read_at > public.conversation_participants.last_read_at
+            or (
+              excluded.last_read_at = public.conversation_participants.last_read_at
+              and excluded.last_read_message_id is not null
+              and (
+                public.conversation_participants.last_read_message_id is null
+                or excluded.last_read_message_id > public.conversation_participants.last_read_message_id
+              )
+            )
+          then excluded.last_read_message_id
+          else public.conversation_participants.last_read_message_id
+        end,
+        updated_at = case
+          when public.conversation_participants.last_read_at is null
+            or excluded.last_read_at > public.conversation_participants.last_read_at
+            or (
+              excluded.last_read_at = public.conversation_participants.last_read_at
+              and excluded.last_read_message_id is not null
+              and (
+                public.conversation_participants.last_read_message_id is null
+                or excluded.last_read_message_id > public.conversation_participants.last_read_message_id
+              )
+            )
+          then excluded.updated_at
+          else public.conversation_participants.updated_at
+        end;
 
   -- Invalidation-only payload: never include message body or sender/recipient PII.
   v_payload := pg_catalog.jsonb_build_object(
