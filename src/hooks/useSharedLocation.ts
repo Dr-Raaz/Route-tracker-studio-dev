@@ -23,7 +23,8 @@ export function useSharedLocation(
   const [locations, setLocations] = useState<LiveLocation[]>([]);
   const [isPublishing, setIsPublishing] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
   const lastPublishedAtRef = useRef(0);
   const publishInFlightRef = useRef(false);
   const hasLoadedLocationsRef = useRef(false);
@@ -33,7 +34,7 @@ export function useSharedLocation(
 
   useEffect(() => {
     setIsPublishing(false);
-    setError(null);
+    setPublishError(null);
     lastPublishedAtRef.current = 0;
     publishInFlightRef.current = false;
 
@@ -65,10 +66,10 @@ export function useSharedLocation(
         })));
         if (active) {
           lastPublishedAtRef.current = now;
-          setError(null);
+          setPublishError(null);
         }
       } catch (err) {
-        if (active) setError(toUserFacingLocationSharingError(err));
+        if (active) setPublishError(toUserFacingLocationSharingError(err));
       } finally {
         publishInFlightRef.current = false;
       }
@@ -97,6 +98,7 @@ export function useSharedLocation(
 
   useEffect(() => {
     setLocations([]);
+    setReadError(null);
     hasLoadedLocationsRef.current = false;
     if (!refreshEnabled || !session?.isActive || session.status !== 'active' || !supabaseClient) {
       setIsLoading(false);
@@ -111,14 +113,28 @@ export function useSharedLocation(
       inFlight = true;
       if (!hasLoadedLocationsRef.current) setIsLoading(true);
       try {
-        const rows = await getLiveLocations(supabaseClient!, session.sessionId);
+        const rows = await new Promise<LiveLocation[]>((resolve, reject) => {
+          const timeoutId = window.setTimeout(
+            () => reject(new Error('Location service timed out. Check your connection and confirm the live-location database migration is applied.')),
+            12000
+          );
+          getLiveLocations(supabaseClient!, session.sessionId).then(
+            (value) => { window.clearTimeout(timeoutId); resolve(value); },
+            (reason) => { window.clearTimeout(timeoutId); reject(reason); }
+          );
+        });
         if (active) {
           setLocations(rows);
           hasLoadedLocationsRef.current = true;
-          setError((current) => current && !current.includes('Location permission') ? null : current);
+          setReadError(null);
         }
       } catch (err) {
-        if (active) setError(toUserFacingLocationSharingError(err));
+        if (active) {
+          const message = err instanceof Error && err.message.startsWith('Location service timed out.')
+            ? err.message
+            : toUserFacingLocationSharingError(err);
+          setReadError(message);
+        }
       } finally {
         inFlight = false;
         if (active) setIsLoading(false);
@@ -133,5 +149,5 @@ export function useSharedLocation(
     };
   }, [refreshEnabled, session?.isActive, session?.sessionId, session?.status]);
 
-  return { locations, isPublishing, isLoading, error };
+  return { locations, isPublishing, isLoading, error: publishError ?? readError };
 }
