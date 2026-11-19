@@ -19,9 +19,24 @@ export interface FriendInvalidationEvent {
   requestId: string | null;
 }
 
+export type LocationShareInvalidationKind =
+  | 'location_share_requested'
+  | 'location_share_accepted'
+  | 'location_share_declined'
+  | 'location_share_ended'
+  | 'location_share_extended'
+  | 'location_share_expired'
+  | 'location_share_canceled';
+
+export interface LocationShareInvalidationEvent {
+  kind: LocationShareInvalidationKind;
+  sessionId: string;
+}
+
 export interface UserRealtimeCallbacks {
   onChatInvalidation: (event: ChatInvalidationEvent) => void;
   onFriendInvalidation?: (event: FriendInvalidationEvent) => void;
+  onLocationShareInvalidation?: (event: LocationShareInvalidationEvent) => void;
   onSubscribed?: () => void;
 }
 
@@ -85,6 +100,42 @@ export function parseFriendInvalidationPayload(raw: unknown): FriendInvalidation
   };
 }
 
+const VALID_LOCATION_SHARE_KINDS: ReadonlySet<LocationShareInvalidationKind> = new Set([
+  'location_share_requested',
+  'location_share_accepted',
+  'location_share_declined',
+  'location_share_ended',
+  'location_share_extended',
+  'location_share_expired',
+  'location_share_canceled',
+]);
+
+export function parseLocationShareInvalidationPayload(
+  raw: unknown
+): LocationShareInvalidationEvent | null {
+  const outer = asRecord(raw);
+  if (!outer) return null;
+
+  const payload = asRecord(outer.payload) ?? outer;
+  const kind = payload.kind;
+  if (
+    typeof kind !== 'string' ||
+    !VALID_LOCATION_SHARE_KINDS.has(kind as LocationShareInvalidationKind)
+  ) {
+    return null;
+  }
+
+  const sessionId = typeof payload.session_id === 'string' ? payload.session_id.trim() : '';
+  if (!sessionId) {
+    return null;
+  }
+
+  return {
+    kind: kind as LocationShareInvalidationKind,
+    sessionId,
+  };
+}
+
 export function subscribeToUserRealtimeChannel(
   client: SupabaseClient<Database>,
   userId: string,
@@ -110,6 +161,16 @@ export function subscribeToUserRealtimeChannel(
       const parsed = parseFriendInvalidationPayload(rawPayload);
       if (parsed) {
         callbacks.onFriendInvalidation?.(parsed);
+      }
+    });
+  }
+
+  if (callbacks.onLocationShareInvalidation) {
+    channel.on('broadcast', { event: 'location_share_invalidation' }, (rawPayload) => {
+      if (!active) return;
+      const parsed = parseLocationShareInvalidationPayload(rawPayload);
+      if (parsed) {
+        callbacks.onLocationShareInvalidation?.(parsed);
       }
     });
   }

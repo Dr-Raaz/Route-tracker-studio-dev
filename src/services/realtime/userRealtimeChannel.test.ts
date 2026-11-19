@@ -6,6 +6,7 @@ import {
   getUserRealtimeTopic,
   parseChatInvalidationPayload,
   parseFriendInvalidationPayload,
+  parseLocationShareInvalidationPayload,
   subscribeToUserRealtimeChannel,
 } from './userRealtimeChannel';
 
@@ -304,10 +305,12 @@ test('single user:<uid> channel dispatches both chat_invalidation and friend_inv
 
   const chatKinds: string[] = [];
   const friendKinds: string[] = [];
+  const locationShareEvents: Array<{ kind: string; sessionId: string }> = [];
 
   const cleanup = subscribeToUserRealtimeChannel(fakeClient, 'user-shared', {
     onChatInvalidation: (e) => chatKinds.push(e.kind),
     onFriendInvalidation: (e) => friendKinds.push(e.kind),
+    onLocationShareInvalidation: (e) => locationShareEvents.push(e),
   });
 
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -315,9 +318,68 @@ test('single user:<uid> channel dispatches both chat_invalidation and friend_inv
 
   eventHandlers.get('chat_invalidation')?.({ kind: 'message_created', conversation_id: 'c1', message_id: 'm1' });
   eventHandlers.get('friend_invalidation')?.({ kind: 'friend_request_created', request_id: 'r1' });
+  eventHandlers.get('location_share_invalidation')?.({
+    event: 'location_share_invalidation',
+    payload: { kind: 'location_share_accepted', session_id: 's1' },
+  });
 
   assert.deepEqual(chatKinds, ['message_created']);
   assert.deepEqual(friendKinds, ['friend_request_created']);
+  assert.deepEqual(locationShareEvents, [{ kind: 'location_share_accepted', sessionId: 's1' }]);
 
   cleanup();
+});
+
+test('parseLocationShareInvalidationPayload parses all 7 lifecycle kinds and rejects malformed payloads', () => {
+  const validKinds = [
+    'location_share_requested',
+    'location_share_accepted',
+    'location_share_declined',
+    'location_share_ended',
+    'location_share_extended',
+    'location_share_expired',
+    'location_share_canceled',
+  ] as const;
+
+  for (const kind of validKinds) {
+    assert.deepEqual(
+      parseLocationShareInvalidationPayload({
+        event: 'location_share_invalidation',
+        payload: {
+          kind,
+          session_id: '  sess-123  ',
+          latitude: 37.8,
+        },
+      }),
+      {
+        kind,
+        sessionId: 'sess-123',
+      }
+    );
+  }
+
+  assert.deepEqual(
+    parseLocationShareInvalidationPayload({
+      kind: 'location_share_requested',
+      session_id: 'sess-flat',
+    }),
+    {
+      kind: 'location_share_requested',
+      sessionId: 'sess-flat',
+    }
+  );
+
+  assert.equal(parseLocationShareInvalidationPayload(null), null);
+  assert.equal(
+    parseLocationShareInvalidationPayload({ kind: 'location_share_unknown', session_id: 's1' }),
+    null
+  );
+  assert.equal(
+    parseLocationShareInvalidationPayload({ kind: 'location_share_requested', session_id: '   ' }),
+    null
+  );
+  assert.equal(
+    parseLocationShareInvalidationPayload({ kind: 'location_share_requested' }),
+    null
+  );
 });

@@ -1,0 +1,270 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { AuthState } from '../../services/auth/authState';
+import type { ConversationListItem } from '../../services/chat/chatService';
+import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
+import { ChatScreen } from './ChatScreen';
+import { ConversationScreen } from './ConversationScreen';
+
+const futureIso = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+
+const readyAuth: AuthState = {
+  phase: 'authenticated',
+  userId: 'user-alice',
+  email: 'alice@example.test',
+  profile: {
+    user_id: 'user-alice',
+    username: 'alice',
+    display_name: 'Alice',
+    created_at: '2026-11-19T00:00:00.000Z',
+    updated_at: '2026-11-19T00:00:00.000Z',
+  },
+  error: null,
+};
+
+function makeConversation(overrides: Partial<ConversationListItem> = {}): ConversationListItem {
+  return {
+    conversationId: 'conv-1',
+    peerUserId: 'user-bob',
+    peerUsername: 'bob',
+    peerDisplayName: 'Bob',
+    isFriend: true,
+    lastMessageId: 'msg-1',
+    lastMessageSenderId: 'user-bob',
+    lastMessageBody: 'Hey',
+    lastMessageCreatedAt: '2026-11-19T10:00:00.000Z',
+    lastReadAt: null,
+    unreadCount: 0,
+    createdAt: '2026-11-19T09:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeSession(overrides: Partial<LocationShareSession> = {}): LocationShareSession {
+  return {
+    sessionId: 'sess-1',
+    peerUserId: 'user-bob',
+    peerUsername: 'bob',
+    peerDisplayName: 'Bob',
+    isFriend: true,
+    requesterId: 'user-alice',
+    recipientId: 'user-bob',
+    status: 'pending',
+    requestedAt: '2026-11-19T10:00:00.000Z',
+    acceptedAt: null,
+    expiresAt: futureIso,
+    endedAt: null,
+    endedBy: null,
+    canAccept: false,
+    canDecline: false,
+    isActive: false,
+    ...overrides,
+  };
+}
+
+test('ConversationScreen shows location-share button only for active-friend conversation and restricts Accept/Decline to recipient', () => {
+  const friendConv = makeConversation();
+
+  // Requester sees pending status and NO Accept/Decline buttons
+  const requesterHtml = renderToStaticMarkup(
+    React.createElement(ConversationScreen, {
+      conversation: friendConv,
+      currentUserId: 'user-alice',
+      locationShareSession: makeSession({
+        requesterId: 'user-alice',
+        recipientId: 'user-bob',
+        status: 'pending',
+      }),
+      onSendMessage: async () => true,
+      onRequestLocationShare: async () => null,
+      onAcceptLocationShare: async () => null,
+      onDeclineLocationShare: async () => null,
+    })
+  );
+  assert.ok(requesterHtml.includes('data-testid="location-share-trigger-btn"'));
+  assert.ok(requesterHtml.includes('data-testid="location-share-pending-card"'));
+  assert.ok(!requesterHtml.includes('data-testid="location-share-accept-btn"'));
+  assert.ok(!requesterHtml.includes('data-testid="location-share-decline-btn"'));
+
+  // Designated recipient sees requester name, explanation, Accept and Decline buttons
+  const recipientHtml = renderToStaticMarkup(
+    React.createElement(ConversationScreen, {
+      conversation: friendConv,
+      currentUserId: 'user-bob',
+      locationShareSession: makeSession({
+        peerUserId: 'user-alice',
+        peerUsername: 'alice',
+        peerDisplayName: 'Alice',
+        requesterId: 'user-alice',
+        recipientId: 'user-bob',
+        status: 'pending',
+        canAccept: true,
+        canDecline: true,
+      }),
+      onSendMessage: async () => true,
+      onAcceptLocationShare: async () => null,
+      onDeclineLocationShare: async () => null,
+    })
+  );
+  assert.ok(recipientHtml.includes('data-testid="location-share-incoming-card"'));
+  assert.ok(recipientHtml.includes('Alice'));
+  assert.ok(recipientHtml.includes('requesting to share live location'));
+  assert.ok(recipientHtml.includes('data-testid="location-share-accept-btn"'));
+  assert.ok(recipientHtml.includes('data-testid="location-share-decline-btn"'));
+
+  // Active and declined statuses render for both users without maps/coordinates
+  const activeHtml = renderToStaticMarkup(
+    React.createElement(ConversationScreen, {
+      conversation: friendConv,
+      currentUserId: 'user-alice',
+      locationShareSession: makeSession({
+        status: 'active',
+        acceptedAt: '2026-11-19T10:01:00.000Z',
+        isActive: true,
+      }),
+    })
+  );
+  assert.ok(activeHtml.includes('data-testid="location-share-active-card"'));
+  assert.ok(activeHtml.includes('Live location sharing active'));
+
+  const declinedHtml = renderToStaticMarkup(
+    React.createElement(ConversationScreen, {
+      conversation: friendConv,
+      currentUserId: 'user-alice',
+      locationShareSession: makeSession({
+        status: 'declined',
+        endedAt: '2026-11-19T10:02:00.000Z',
+        endedBy: 'user-bob',
+      }),
+    })
+  );
+  assert.ok(declinedHtml.includes('data-testid="location-share-declined-card"'));
+  assert.ok(declinedHtml.includes('declined the location-sharing request'));
+
+  // Non-friend conversation hides location-sharing button
+  const unfriendedHtml = renderToStaticMarkup(
+    React.createElement(ConversationScreen, {
+      conversation: makeConversation({ isFriend: false }),
+      currentUserId: 'user-alice',
+    })
+  );
+  assert.ok(!unfriendedHtml.includes('data-testid="location-share-trigger-btn"'));
+});
+
+test('ChatScreen pins active conversations, shows animated indicator only while active, and preserves unread badges', () => {
+  const convOlderActive = makeConversation({
+    conversationId: 'conv-bob',
+    peerUserId: 'user-bob',
+    peerUsername: 'bob',
+    peerDisplayName: 'Bob',
+    lastMessageCreatedAt: '2026-11-19T09:00:00.000Z',
+    unreadCount: 0,
+  });
+  const convNewerOrdinary = makeConversation({
+    conversationId: 'conv-carol',
+    peerUserId: 'user-carol',
+    peerUsername: 'carol',
+    peerDisplayName: 'Carol',
+    lastMessageCreatedAt: '2026-11-19T10:00:00.000Z',
+    unreadCount: 3,
+  });
+  const convPending = makeConversation({
+    conversationId: 'conv-dana',
+    peerUserId: 'user-dana',
+    peerUsername: 'dana',
+    peerDisplayName: 'Dana',
+    lastMessageCreatedAt: '2026-11-19T09:30:00.000Z',
+    unreadCount: 0,
+  });
+
+  const activeHtml = renderToStaticMarkup(
+    React.createElement(ChatScreen, {
+      auth: readyAuth,
+      conversations: [convNewerOrdinary, convPending, convOlderActive],
+      friends: [],
+      selectedConversationId: null,
+      selectedConversation: null,
+      messages: [],
+      hasMoreMessages: false,
+      isLoadingConversations: false,
+      isLoadingMessages: false,
+      isLoadingOlder: false,
+      isSending: false,
+      isOpeningConversation: false,
+      error: null,
+      locationShareSessions: [
+        makeSession({
+          sessionId: 'sess-active-bob',
+          peerUserId: 'user-bob',
+          status: 'active',
+          acceptedAt: '2026-11-19T10:01:00.000Z',
+          isActive: true,
+        }),
+        makeSession({
+          sessionId: 'sess-pending-dana',
+          peerUserId: 'user-dana',
+          status: 'pending',
+          isActive: false,
+        }),
+      ],
+      onSelectConversation: async () => undefined,
+      onOpenConversationWithFriend: async () => null,
+      onLoadOlderMessages: async () => undefined,
+      onSendMessage: async () => true,
+      onOpenConversation: () => undefined,
+    })
+  );
+
+  // Bob (active) is pinned before Carol (newer ordinary) and Dana (pending)
+  const bobPos = activeHtml.indexOf('data-testid="conversation-row-conv-bob"');
+  const carolPos = activeHtml.indexOf('data-testid="conversation-row-conv-carol"');
+  const danaPos = activeHtml.indexOf('data-testid="conversation-row-conv-dana"');
+  assert.ok(bobPos !== -1 && carolPos !== -1 && danaPos !== -1);
+  assert.ok(bobPos < carolPos && carolPos < danaPos);
+
+  // Only one animated active-location indicator exists, and unread badge is preserved
+  const indicatorMatches = activeHtml.match(/data-testid="conversation-active-location-indicator"/g);
+  assert.equal(indicatorMatches?.length, 1);
+  assert.ok(activeHtml.includes('animate-pulse'));
+  assert.ok(activeHtml.includes('data-testid="conversation-unread-badge"'));
+
+  // When session is ended or expired, no conversation is pinned and no active indicator renders
+  const closedHtml = renderToStaticMarkup(
+    React.createElement(ChatScreen, {
+      auth: readyAuth,
+      conversations: [convNewerOrdinary, convPending, convOlderActive],
+      friends: [],
+      selectedConversationId: null,
+      selectedConversation: null,
+      messages: [],
+      hasMoreMessages: false,
+      isLoadingConversations: false,
+      isLoadingMessages: false,
+      isLoadingOlder: false,
+      isSending: false,
+      isOpeningConversation: false,
+      error: null,
+      locationShareSessions: [
+        makeSession({
+          sessionId: 'sess-ended-bob',
+          peerUserId: 'user-bob',
+          status: 'ended',
+          isActive: false,
+        }),
+      ],
+      onSelectConversation: async () => undefined,
+      onOpenConversationWithFriend: async () => null,
+      onLoadOlderMessages: async () => undefined,
+      onSendMessage: async () => true,
+      onOpenConversation: () => undefined,
+    })
+  );
+
+  assert.ok(!closedHtml.includes('data-testid="conversation-active-location-indicator"'));
+  assert.ok(
+    closedHtml.indexOf('data-testid="conversation-row-conv-carol"') <
+      closedHtml.indexOf('data-testid="conversation-row-conv-bob"')
+  );
+});

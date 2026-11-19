@@ -1,11 +1,18 @@
 import React from 'react';
-import { Loader2, MessageCircle, ShieldCheck, UsersRound, X } from 'lucide-react';
+import { Loader2, MapPin, MessageCircle, ShieldCheck, UsersRound, X } from 'lucide-react';
 import type { AuthState } from '../../services/auth/authState';
 import type { ChatMessage, ConversationListItem } from '../../services/chat/chatService';
 import type { FriendListItem } from '../../services/friends/friendsService';
+import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
 import { formatDateShort } from '../../utils/format';
 import { ConversationScreen } from './ConversationScreen';
-import { getChatAccessState, getStartableFriends } from './chatViewModel';
+import {
+  getActiveLocationShareSessionByPeer,
+  getChatAccessState,
+  getStartableFriends,
+  selectConversationLocationShareSession,
+  sortConversationsForList,
+} from './chatViewModel';
 
 export interface ChatScreenProps {
   auth: AuthState;
@@ -21,11 +28,19 @@ export interface ChatScreenProps {
   isSending: boolean;
   isOpeningConversation: boolean;
   error: string | null;
+  locationShareSessions?: readonly LocationShareSession[];
+  selectedLocationShareSession?: LocationShareSession | null;
+  isSubmittingLocationShare?: boolean;
+  locationShareError?: string | null;
   onSelectConversation: (conversationId: string) => Promise<void>;
   onOpenConversationWithFriend: (friendUserId: string) => Promise<string | null>;
   onLoadOlderMessages: () => Promise<void>;
   onSendMessage: (body: string) => Promise<boolean>;
+  onRequestLocationShare?: () => Promise<unknown>;
+  onAcceptLocationShare?: (sessionId: string) => Promise<unknown>;
+  onDeclineLocationShare?: (sessionId: string) => Promise<unknown>;
   onClearError?: () => void;
+  onClearLocationShareError?: () => void;
   onOpenConversation: () => void;
   onOpenProfile?: () => void;
   onOpenFriends?: () => void;
@@ -73,11 +88,19 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   isSending,
   isOpeningConversation,
   error,
+  locationShareSessions = [],
+  selectedLocationShareSession,
+  isSubmittingLocationShare = false,
+  locationShareError = null,
   onSelectConversation,
   onOpenConversationWithFriend,
   onLoadOlderMessages,
   onSendMessage,
+  onRequestLocationShare,
+  onAcceptLocationShare,
+  onDeclineLocationShare,
   onClearError,
+  onClearLocationShareError,
   onOpenConversation,
   onOpenProfile,
   onOpenFriends,
@@ -85,7 +108,18 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   const access = getChatAccessState(auth);
   const canUse = access.kind === 'ready';
   const currentUserId = auth.userId ?? null;
-  const startableFriends = canUse ? getStartableFriends(friends, conversations) : [];
+  const activeShareByPeer = getActiveLocationShareSessionByPeer(locationShareSessions);
+  const orderedConversations = sortConversationsForList(conversations, {
+    activeSessionsByPeer: activeShareByPeer,
+  });
+  const startableFriends = canUse ? getStartableFriends(friends, orderedConversations) : [];
+  const resolvedSelectedShareSession =
+    selectedLocationShareSession !== undefined
+      ? selectedLocationShareSession
+      : selectConversationLocationShareSession(
+          locationShareSessions,
+          selectedConversation?.peerUserId ?? null
+        );
 
   const handleRowSelect = async (conversationId: string) => {
     await onSelectConversation(conversationId);
@@ -248,10 +282,12 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                   </div>
                 ) : (
                   <>
-                    {conversations.length > 0 && (
+                    {orderedConversations.length > 0 && (
                       <ul className="p-2.5 space-y-1.5" data-testid="conversations-list">
-                        {conversations.map((conv) => {
+                        {orderedConversations.map((conv) => {
                           const isSelected = conv.conversationId === selectedConversationId;
+                          const hasActiveLocationShare =
+                            conv.isFriend && activeShareByPeer.has(conv.peerUserId);
                           const timestampLabel = formatConversationTimestamp(
                             conv.lastMessageCreatedAt ?? conv.createdAt
                           );
@@ -269,7 +305,9 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                 className={`w-full text-left p-3 rounded-xl border transition-colors flex items-start justify-between gap-3 ${
                                   isSelected
                                     ? 'bg-blue-50/90 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800'
-                                    : 'bg-slate-50/70 dark:bg-slate-950/60 border-transparent hover:border-slate-200 dark:hover:border-slate-800'
+                                    : hasActiveLocationShare
+                                      ? 'bg-emerald-50/60 dark:bg-emerald-950/25 border-emerald-200/80 dark:border-emerald-800/60 hover:border-emerald-300 dark:hover:border-emerald-700'
+                                      : 'bg-slate-50/70 dark:bg-slate-950/60 border-transparent hover:border-slate-200 dark:hover:border-slate-800'
                                 }`}
                                 data-testid={`conversation-row-${conv.conversationId}`}
                               >
@@ -278,6 +316,17 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                     <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                                       {conv.peerDisplayName || `@${conv.peerUsername}`}
                                     </span>
+                                    {hasActiveLocationShare && (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0"
+                                        aria-label="Live location sharing active"
+                                        title="Live location sharing active"
+                                        data-testid="conversation-active-location-indicator"
+                                      >
+                                        <MapPin className="w-3 h-3 animate-pulse" />
+                                        <span>Sharing</span>
+                                      </span>
+                                    )}
                                     {!conv.isFriend && (
                                       <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-medium text-slate-600 dark:text-slate-300 shrink-0">
                                         Read-only
@@ -361,8 +410,15 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
               hasMoreMessages={hasMoreMessages}
               isSending={isSending}
               error={null}
+              locationShareSession={canUse ? resolvedSelectedShareSession : null}
+              isSubmittingLocationShare={isSubmittingLocationShare}
+              locationShareError={locationShareError}
               onLoadOlder={onLoadOlderMessages}
               onSendMessage={onSendMessage}
+              onRequestLocationShare={onRequestLocationShare}
+              onAcceptLocationShare={onAcceptLocationShare}
+              onDeclineLocationShare={onDeclineLocationShare}
+              onClearLocationShareError={onClearLocationShareError}
             />
           </div>
         </div>

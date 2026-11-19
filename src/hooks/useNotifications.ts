@@ -19,6 +19,7 @@ import {
   subscribeToUserRealtimeChannel,
   type ChatInvalidationEvent,
   type FriendInvalidationEvent,
+  type LocationShareInvalidationEvent,
 } from '../services/realtime/userRealtimeChannel';
 import { supabaseClient } from '../services/supabase/client';
 import type { AppSettings } from '../types/settings';
@@ -48,6 +49,7 @@ export interface UseNotificationsParams {
     selectedConversationId: string | null;
     hasLoadedConversations: boolean;
     handleChatInvalidation: (event: ChatInvalidationEvent) => void;
+    handleLocationShareInvalidation: (event: LocationShareInvalidationEvent) => void;
     reconcileActiveState: () => void;
   };
   friends: {
@@ -94,7 +96,7 @@ export function useNotifications({
   }, []);
 
   // Own the single shared user:<uid> private Realtime channel + reconnect reconciliation.
-  const { handleChatInvalidation, reconcileActiveState } = chat;
+  const { handleChatInvalidation, handleLocationShareInvalidation, reconcileActiveState } = chat;
   const { reconcileLists } = friends;
 
   useEffect(() => {
@@ -118,6 +120,9 @@ export function useNotifications({
         if (event.kind === 'friendship_removed') {
           reconcileActiveState();
         }
+      },
+      onLocationShareInvalidation: (event) => {
+        handleLocationShareInvalidation(event);
       },
     });
 
@@ -147,7 +152,13 @@ export function useNotifications({
         window.removeEventListener('online', handleOnline);
       }
     };
-  }, [activeUserId, handleChatInvalidation, reconcileActiveState, reconcileLists]);
+  }, [
+    activeUserId,
+    handleChatInvalidation,
+    handleLocationShareInvalidation,
+    reconcileActiveState,
+    reconcileLists,
+  ]);
 
   // Evaluate incoming unread messages after initial server baseline hydration.
   useEffect(() => {

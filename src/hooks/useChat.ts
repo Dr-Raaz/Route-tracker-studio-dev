@@ -14,7 +14,21 @@ import {
   type ConversationListItem,
 } from '../services/chat/chatService';
 import type { FriendListItem } from '../services/friends/friendsService';
-import type { ChatInvalidationEvent } from '../services/realtime/userRealtimeChannel';
+import {
+  acceptLocationShare as acceptLocationShareRpc,
+  declineLocationShare as declineLocationShareRpc,
+  getLocationShareSessions,
+  requestLocationShare as requestLocationShareRpc,
+  toUserFacingLocationSharingError,
+  type AcceptLocationShareResult,
+  type DeclineLocationShareResult,
+  type LocationShareSession,
+  type RequestLocationShareResult,
+} from '../services/locationSharing/locationSharingService';
+import type {
+  ChatInvalidationEvent,
+  LocationShareInvalidationEvent,
+} from '../services/realtime/userRealtimeChannel';
 import { supabaseClient } from '../services/supabase/client';
 import {
   applyLatestMessagesPage,
@@ -25,7 +39,11 @@ import {
   markConversationUnreadCleared,
   type ConversationThreadState,
 } from '../features/chat/chatState';
-import { sortConversationsForList } from '../features/chat/chatViewModel';
+import {
+  getActiveLocationShareSessionByPeer,
+  selectConversationLocationShareSession,
+  sortConversationsForList,
+} from '../features/chat/chatViewModel';
 
 function isDesktopViewport(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -51,6 +69,7 @@ export function useChat(
   const [conversations, setConversations] = useState<ConversationListItem[]>([]);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
   const [threadsById, setThreadsById] = useState<Record<string, ConversationThreadState>>({});
+  const [locationShareSessions, setLocationShareSessions] = useState<LocationShareSession[]>([]);
 
   const [isLoadingConversations, setIsLoadingConversations] = useState(false);
   const [loadedConversationsForUserId, setLoadedConversationsForUserId] = useState<string | null>(null);
@@ -59,20 +78,26 @@ export function useChat(
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [isOpeningConversation, setIsOpeningConversation] = useState(false);
+  const [isLoadingLocationShares, setIsLoadingLocationShares] = useState(false);
+  const [isSubmittingLocationShare, setIsSubmittingLocationShare] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [locationShareError, setLocationShareError] = useState<string | null>(null);
 
   const generationRef = useRef(0);
   const selectedConversationIdRef = useRef<string | null>(null);
   const threadsByIdRef = useRef<Record<string, ConversationThreadState>>({});
   const activeRouteRef = useRef<AppRoute>(activeRoute);
+  const conversationsRef = useRef<ConversationListItem[]>([]);
   const sendInFlightRef = useRef(false);
   const olderInFlightRef = useRef(false);
   const openInFlightRef = useRef(false);
+  const locationShareInFlightRef = useRef(false);
   const prevFriendsSignatureRef = useRef<string | null>(null);
 
   selectedConversationIdRef.current = selectedConversationId;
   threadsByIdRef.current = threadsById;
   activeRouteRef.current = activeRoute;
+  conversationsRef.current = conversations;
 
   const refreshConversations = useCallback(async () => {
     const client = supabaseClient;
@@ -83,6 +108,16 @@ export function useChat(
     if (generation !== generationRef.current) return;
     setConversations(sortConversationsForList(rows));
     setLoadedConversationsForUserId(activeUserId);
+  }, [activeUserId, eligible]);
+
+  const refreshLocationShareSessions = useCallback(async () => {
+    const client = supabaseClient;
+    if (!eligible || !client || !activeUserId) return;
+
+    const generation = generationRef.current;
+    const rows = await getLocationShareSessions(client);
+    if (generation !== generationRef.current) return;
+    setLocationShareSessions(rows);
   }, [activeUserId, eligible]);
 
   const loadLatestMessagesForConversation = useCallback(
@@ -121,16 +156,18 @@ export function useChat(
     [activeUserId, eligible]
   );
 
-  // Reset and load conversations when auth user changes
+  // Reset and load conversations & location-sharing sessions when auth user changes
   useEffect(() => {
     generationRef.current += 1;
     sendInFlightRef.current = false;
     olderInFlightRef.current = false;
     openInFlightRef.current = false;
+    locationShareInFlightRef.current = false;
     selectedConversationIdRef.current = null;
     prevFriendsSignatureRef.current = null;
 
     setConversations([]);
+    setLocationShareSessions([]);
     setLoadedConversationsForUserId(null);
     setSelectedConversationId(null);
     setThreadsById({});
@@ -138,7 +175,10 @@ export function useChat(
     setIsLoadingOlder(false);
     setIsSending(false);
     setIsOpeningConversation(false);
+    setIsLoadingLocationShares(false);
+    setIsSubmittingLocationShare(false);
     setError(null);
+    setLocationShareError(null);
 
     if (!eligible || !supabaseClient || !activeUserId) {
       setIsLoadingConversations(false);
@@ -147,6 +187,7 @@ export function useChat(
 
     const generation = generationRef.current;
     setIsLoadingConversations(true);
+    setIsLoadingLocationShares(true);
 
     void (async () => {
       try {
@@ -160,9 +201,22 @@ export function useChat(
         }
       }
     })();
-  }, [activeUserId, eligible, refreshConversations]);
 
-  // Keep conversation isFriend flags fresh when friends list changes
+    void (async () => {
+      try {
+        await refreshLocationShareSessions();
+      } catch (err) {
+        if (generation !== generationRef.current) return;
+        setLocationShareError(toUserFacingLocationSharingError(err));
+      } finally {
+        if (generation === generationRef.current) {
+          setIsLoadingLocationShares(false);
+        }
+      }
+    })();
+  }, [activeUserId, eligible, refreshConversations, refreshLocationShareSessions]);
+
+  // Keep conversation isFriend flags and location-share state fresh when friends list changes
   const friendsSignature = useMemo(
     () => friends.map((item) => item.friendUserId).sort().join(','),
     [friends]
@@ -180,14 +234,43 @@ export function useChat(
     if (prevFriendsSignatureRef.current !== friendsSignature) {
       prevFriendsSignatureRef.current = friendsSignature;
       void refreshConversations().catch(() => undefined);
+      void refreshLocationShareSessions().catch(() => undefined);
     }
-  }, [eligible, friendsSignature, refreshConversations]);
+  }, [eligible, friendsSignature, refreshConversations, refreshLocationShareSessions]);
+
+  // Schedule a targeted refresh when the earliest open pending/active session hits expiresAt
+  useEffect(() => {
+    if (!eligible || locationShareSessions.length === 0) return;
+
+    const nowMs = Date.now();
+    let nextExpiryMs: number | null = null;
+    for (const session of locationShareSessions) {
+      if (session.status !== 'pending' && session.status !== 'active') continue;
+      const parsed = Date.parse(session.expiresAt);
+      if (!Number.isFinite(parsed)) continue;
+      if (nextExpiryMs === null || parsed < nextExpiryMs) {
+        nextExpiryMs = parsed;
+      }
+    }
+
+    if (nextExpiryMs === null) return;
+    const delayMs = Math.max(250, Math.min(nextExpiryMs - nowMs + 250, 60 * 60 * 1000));
+    const timer = setTimeout(() => {
+      void refreshLocationShareSessions().catch(() => undefined);
+      void refreshConversations().catch(() => undefined);
+    }, delayMs);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [eligible, locationShareSessions, refreshConversations, refreshLocationShareSessions]);
 
   const reconcileActiveState = useCallback(() => {
     if (!eligible || !supabaseClient || !activeUserId) return;
     const generation = generationRef.current;
     if (generation !== generationRef.current) return;
     void refreshConversations().catch(() => undefined);
+    void refreshLocationShareSessions().catch(() => undefined);
     const currentConversationId = selectedConversationIdRef.current;
     if (currentConversationId) {
       const shouldMarkRead = isConversationPaneVisible(activeRouteRef.current);
@@ -196,7 +279,13 @@ export function useChat(
         markRead: shouldMarkRead,
       }).catch(() => undefined);
     }
-  }, [activeUserId, eligible, loadLatestMessagesForConversation, refreshConversations]);
+  }, [
+    activeUserId,
+    eligible,
+    loadLatestMessagesForConversation,
+    refreshConversations,
+    refreshLocationShareSessions,
+  ]);
 
   const handleChatInvalidation = useCallback(
     (event: ChatInvalidationEvent) => {
@@ -216,12 +305,22 @@ export function useChat(
     [activeUserId, eligible, loadLatestMessagesForConversation, refreshConversations]
   );
 
+  const handleLocationShareInvalidation = useCallback(
+    (_event: LocationShareInvalidationEvent) => {
+      if (!eligible || !supabaseClient || !activeUserId) return;
+      void refreshLocationShareSessions().catch(() => undefined);
+      void refreshConversations().catch(() => undefined);
+    },
+    [activeUserId, eligible, refreshConversations, refreshLocationShareSessions]
+  );
+
   const selectConversation = useCallback(
     async (conversationId: string): Promise<void> => {
       const client = supabaseClient;
       if (!eligible || !client || !conversationId) return;
 
       setError(null);
+      setLocationShareError(null);
       setSelectedConversationId(conversationId);
       selectedConversationIdRef.current = conversationId;
 
@@ -249,6 +348,7 @@ export function useChat(
       openInFlightRef.current = true;
       setIsOpeningConversation(true);
       setError(null);
+      setLocationShareError(null);
       const generation = generationRef.current;
 
       try {
@@ -349,13 +449,161 @@ export function useChat(
     [eligible, refreshConversations]
   );
 
+  const requestLocationShare = useCallback(async (): Promise<RequestLocationShareResult | null> => {
+    const client = supabaseClient;
+    const conversationId = selectedConversationIdRef.current;
+    const currentConversation = conversationsRef.current.find(
+      (item) => item.conversationId === conversationId
+    );
+    if (
+      !eligible ||
+      !client ||
+      !currentConversation ||
+      !currentConversation.isFriend ||
+      locationShareInFlightRef.current
+    ) {
+      return null;
+    }
+
+    locationShareInFlightRef.current = true;
+    setIsSubmittingLocationShare(true);
+    setLocationShareError(null);
+    const generation = generationRef.current;
+
+    try {
+      const result = await requestLocationShareRpc(client, currentConversation.peerUserId);
+      if (generation !== generationRef.current) return null;
+
+      await Promise.all([
+        refreshLocationShareSessions(),
+        refreshConversations().catch(() => undefined),
+      ]);
+      if (generation !== generationRef.current) return null;
+
+      return result;
+    } catch (err) {
+      if (generation !== generationRef.current) return null;
+      setLocationShareError(toUserFacingLocationSharingError(err));
+      void refreshLocationShareSessions().catch(() => undefined);
+      return null;
+    } finally {
+      locationShareInFlightRef.current = false;
+      if (generation === generationRef.current) {
+        setIsSubmittingLocationShare(false);
+      }
+    }
+  }, [eligible, refreshConversations, refreshLocationShareSessions]);
+
+  const acceptLocationShare = useCallback(
+    async (sessionId: string): Promise<AcceptLocationShareResult | null> => {
+      const client = supabaseClient;
+      if (!eligible || !client || !sessionId || locationShareInFlightRef.current) {
+        return null;
+      }
+
+      locationShareInFlightRef.current = true;
+      setIsSubmittingLocationShare(true);
+      setLocationShareError(null);
+      const generation = generationRef.current;
+
+      try {
+        const result = await acceptLocationShareRpc(client, sessionId);
+        if (generation !== generationRef.current) return null;
+
+        await Promise.all([
+          refreshLocationShareSessions(),
+          refreshConversations().catch(() => undefined),
+        ]);
+        if (generation !== generationRef.current) return null;
+
+        return result;
+      } catch (err) {
+        if (generation !== generationRef.current) return null;
+        setLocationShareError(toUserFacingLocationSharingError(err));
+        void refreshLocationShareSessions().catch(() => undefined);
+        return null;
+      } finally {
+        locationShareInFlightRef.current = false;
+        if (generation === generationRef.current) {
+          setIsSubmittingLocationShare(false);
+        }
+      }
+    },
+    [eligible, refreshConversations, refreshLocationShareSessions]
+  );
+
+  const declineLocationShare = useCallback(
+    async (sessionId: string): Promise<DeclineLocationShareResult | null> => {
+      const client = supabaseClient;
+      if (!eligible || !client || !sessionId || locationShareInFlightRef.current) {
+        return null;
+      }
+
+      locationShareInFlightRef.current = true;
+      setIsSubmittingLocationShare(true);
+      setLocationShareError(null);
+      const generation = generationRef.current;
+
+      try {
+        const result = await declineLocationShareRpc(client, sessionId);
+        if (generation !== generationRef.current) return null;
+
+        await Promise.all([
+          refreshLocationShareSessions(),
+          refreshConversations().catch(() => undefined),
+        ]);
+        if (generation !== generationRef.current) return null;
+
+        return result;
+      } catch (err) {
+        if (generation !== generationRef.current) return null;
+        setLocationShareError(toUserFacingLocationSharingError(err));
+        void refreshLocationShareSessions().catch(() => undefined);
+        return null;
+      } finally {
+        locationShareInFlightRef.current = false;
+        if (generation === generationRef.current) {
+          setIsSubmittingLocationShare(false);
+        }
+      }
+    },
+    [eligible, refreshConversations, refreshLocationShareSessions]
+  );
+
   const clearError = useCallback(() => {
     setError(null);
   }, []);
 
+  const clearLocationShareError = useCallback(() => {
+    setLocationShareError(null);
+  }, []);
+
+  const activeLocationShareByPeer = useMemo(
+    () => getActiveLocationShareSessionByPeer(locationShareSessions),
+    [locationShareSessions]
+  );
+
+  const orderedConversations = useMemo(
+    () =>
+      sortConversationsForList(conversations, {
+        activeSessionsByPeer: activeLocationShareByPeer,
+      }),
+    [conversations, activeLocationShareByPeer]
+  );
+
   const selectedConversation = useMemo(
-    () => conversations.find((item) => item.conversationId === selectedConversationId) ?? null,
-    [conversations, selectedConversationId]
+    () =>
+      orderedConversations.find((item) => item.conversationId === selectedConversationId) ?? null,
+    [orderedConversations, selectedConversationId]
+  );
+
+  const selectedLocationShareSession = useMemo(
+    () =>
+      selectConversationLocationShareSession(
+        locationShareSessions,
+        selectedConversation?.peerUserId ?? null
+      ),
+    [locationShareSessions, selectedConversation?.peerUserId]
   );
 
   const selectedThread = useMemo<ConversationThreadState>(() => {
@@ -368,7 +616,7 @@ export function useChat(
 
   return {
     canUseChat: eligible,
-    conversations,
+    conversations: orderedConversations,
     hasLoadedConversations,
     selectedConversationId,
     selectedConversation,
@@ -380,16 +628,26 @@ export function useChat(
     isSending,
     isOpeningConversation,
     error,
+    locationShareSessions,
+    selectedLocationShareSession,
+    isLoadingLocationShares,
+    isSubmittingLocationShare,
+    locationShareError,
     selectConversation,
     openConversationWithFriend,
     loadOlderMessages,
     sendMessage,
+    requestLocationShare,
+    acceptLocationShare,
+    declineLocationShare,
     handleChatInvalidation,
+    handleLocationShareInvalidation,
     reconcileActiveState,
     refreshConversations: () =>
       refreshConversations().catch((err) => {
         setError(toUserFacingChatError(err));
       }),
     clearError,
+    clearLocationShareError,
   };
 }

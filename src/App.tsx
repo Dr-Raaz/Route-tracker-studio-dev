@@ -177,11 +177,19 @@ export default function App() {
           isSending={chat.isSending}
           isOpeningConversation={chat.isOpeningConversation}
           error={chat.error}
+          locationShareSessions={chat.locationShareSessions}
+          selectedLocationShareSession={chat.selectedLocationShareSession}
+          isSubmittingLocationShare={chat.isSubmittingLocationShare}
+          locationShareError={chat.locationShareError}
           onSelectConversation={chat.selectConversation}
           onOpenConversationWithFriend={chat.openConversationWithFriend}
           onLoadOlderMessages={chat.loadOlderMessages}
           onSendMessage={chat.sendMessage}
+          onRequestLocationShare={chat.requestLocationShare}
+          onAcceptLocationShare={chat.acceptLocationShare}
+          onDeclineLocationShare={chat.declineLocationShare}
           onClearError={chat.clearError}
+          onClearLocationShareError={chat.clearLocationShareError}
           onOpenConversation={() => setActiveRoute('conversation')}
           onOpenProfile={() => setActiveRoute('profile')}
           onOpenFriends={() => setActiveRoute('friends')}
@@ -198,9 +206,16 @@ export default function App() {
           hasMoreMessages={chat.hasMoreMessages}
           isSending={chat.isSending}
           error={chat.error}
+          locationShareSession={chat.selectedLocationShareSession}
+          isSubmittingLocationShare={chat.isSubmittingLocationShare}
+          locationShareError={chat.locationShareError}
           onLoadOlder={chat.loadOlderMessages}
           onSendMessage={chat.sendMessage}
+          onRequestLocationShare={chat.requestLocationShare}
+          onAcceptLocationShare={chat.acceptLocationShare}
+          onDeclineLocationShare={chat.declineLocationShare}
           onClearError={chat.clearError}
+          onClearLocationShareError={chat.clearLocationShareError}
           onBack={() => setActiveRoute('chat')}
         />
       )}
