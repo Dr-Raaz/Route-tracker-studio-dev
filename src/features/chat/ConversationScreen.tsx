@@ -178,11 +178,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
   const conversationPanel = (
     <section
-      className="min-h-[360px] h-full rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg flex flex-col overflow-hidden"
+      className="min-h-[360px] h-full rounded-3xl bg-transparent flex flex-col gap-2.5 overflow-hidden"
       aria-label="Conversation"
       data-testid="conversation-panel"
     >
-      <div className="min-h-[64px] px-3 sm:px-4 border-b border-white/60 dark:border-white/10 flex items-center justify-between gap-2.5 shrink-0">
+      <div className="min-h-[64px] mx-1 px-3 sm:px-4 rounded-2xl bg-white/85 dark:bg-slate-900/80 backdrop-blur-2xl border border-white/90 dark:border-white/10 shadow-[0_6px_24px_rgba(15,23,42,0.08)] flex items-center justify-between gap-2.5 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           {onBack && (
             <button
@@ -461,7 +461,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         )}
       </div>
 
-      <div className="px-3 py-2.5 border-t border-white/60 dark:border-white/10 space-y-2 shrink-0">
+      <div className="mx-1 px-3 py-2.5 rounded-2xl bg-white/85 dark:bg-slate-900/80 backdrop-blur-2xl border border-white/90 dark:border-white/10 shadow-[0_-2px_20px_rgba(15,23,42,0.07)] space-y-2 shrink-0">
         <div
           role="status"
           className="flex items-start gap-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400"
@@ -593,7 +593,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
   return (
     <div
-      className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950"
+      className="h-full w-full overflow-y-auto bg-slate-200 dark:bg-slate-950"
       data-testid="conversation-screen"
     >
       <div className="max-w-4xl mx-auto px-2.5 sm:px-6 pt-2.5 sm:pt-4 pb-3 h-full">
