@@ -9,6 +9,9 @@ import {
   listMessages,
   markConversationRead,
   sendMessage as sendChatMessage,
+  deleteChatMessage as deleteChatMessageRpc,
+  deleteChatConversation as deleteChatConversationRpc,
+  setChatMute as setChatMuteRpc,
   toUserFacingChatError,
   type ChatMessage,
   type ConversationListItem,
@@ -414,7 +417,7 @@ export function useChat(
   }, [eligible]);
 
   const sendMessage = useCallback(
-    async (rawBody: string): Promise<boolean> => {
+    async (rawBody: string, replyToMessageId: string | null = null): Promise<boolean> => {
       const client = supabaseClient;
       const conversationId = selectedConversationIdRef.current;
       if (!eligible || !client || !conversationId || sendInFlightRef.current) return false;
@@ -425,7 +428,7 @@ export function useChat(
       const generation = generationRef.current;
 
       try {
-        const sent = await sendChatMessage(client, conversationId, rawBody);
+        const sent = await sendChatMessage(client, conversationId, rawBody, replyToMessageId);
         if (generation !== generationRef.current) return false;
 
         setThreadsById((prev) => ({
@@ -448,6 +451,58 @@ export function useChat(
     },
     [eligible, refreshConversations]
   );
+
+  const deleteMessage = useCallback(async (messageId: string, forBoth: boolean): Promise<boolean> => {
+    const client = supabaseClient;
+    const conversationId = selectedConversationIdRef.current;
+    if (!eligible || !client || !conversationId || !messageId) return false;
+    try {
+      await deleteChatMessageRpc(client, messageId, forBoth);
+      await Promise.all([
+        loadLatestMessagesForConversation(conversationId, { showSpinner: false, markRead: false }),
+        refreshConversations(),
+      ]);
+      return true;
+    } catch (err) {
+      setError(toUserFacingChatError(err));
+      return false;
+    }
+  }, [eligible, loadLatestMessagesForConversation, refreshConversations]);
+
+  const deleteConversation = useCallback(async (forBoth: boolean): Promise<boolean> => {
+    const client = supabaseClient;
+    const conversationId = selectedConversationIdRef.current;
+    if (!eligible || !client || !conversationId) return false;
+    try {
+      await deleteChatConversationRpc(client, conversationId, forBoth);
+      selectedConversationIdRef.current = null;
+      setSelectedConversationId(null);
+      setThreadsById((prev) => {
+        const next = { ...prev };
+        delete next[conversationId];
+        return next;
+      });
+      await refreshConversations();
+      return true;
+    } catch (err) {
+      setError(toUserFacingChatError(err));
+      return false;
+    }
+  }, [eligible, refreshConversations]);
+
+  const setConversationMute = useCallback(async (mutedUntil: string | null): Promise<boolean> => {
+    const client = supabaseClient;
+    const conversationId = selectedConversationIdRef.current;
+    if (!eligible || !client || !conversationId) return false;
+    try {
+      await setChatMuteRpc(client, conversationId, mutedUntil);
+      await refreshConversations();
+      return true;
+    } catch (err) {
+      setError(toUserFacingChatError(err));
+      return false;
+    }
+  }, [eligible, refreshConversations]);
 
   const requestLocationShare = useCallback(async (): Promise<RequestLocationShareResult | null> => {
     const client = supabaseClient;
@@ -637,6 +692,9 @@ export function useChat(
     openConversationWithFriend,
     loadOlderMessages,
     sendMessage,
+    deleteMessage,
+    deleteConversation,
+    setConversationMute,
     requestLocationShare,
     acceptLocationShare,
     declineLocationShare,
