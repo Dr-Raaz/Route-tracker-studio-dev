@@ -89,7 +89,7 @@ function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpda
   const soundsEnabled = !settings.muteNotificationSounds;
 
   return (
-    <div className="h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950" data-testid={`profile-${section}-screen`}>
+    <div className="h-full w-full overflow-y-auto pt-[10mm] md:pt-0 pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950" data-testid={`profile-${section}-screen`}>
       <div className="max-w-3xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4">
         <div>
           <button type="button" onClick={onBack} className="mb-2 min-h-[36px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors">
