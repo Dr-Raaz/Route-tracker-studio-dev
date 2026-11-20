@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Clock,
   MessageCircle,
+  MapPin,
   Moon,
   Navigation,
   Sun,
@@ -27,6 +28,8 @@ interface NavShellProps {
   journeyCount: number;
   hasUnreadChat?: boolean;
   hasPendingFriendRequests?: boolean;
+  pendingLocationRequestCount?: number;
+  hasActiveLocationSharing?: boolean;
   theme: ThemeMode;
   onNavigate: (route: MainRoute) => void;
   onToggleTheme: () => void;
@@ -34,15 +37,16 @@ interface NavShellProps {
 }
 
 const mobileNavItems: Array<{
+  id: string;
   route: MainRoute;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { route: 'live', label: 'Live', icon: Navigation },
-  { route: 'history', label: 'History', icon: Clock },
-  { route: 'chat', label: 'Chat', icon: MessageCircle },
-  { route: 'friends', label: 'Friends', icon: UsersRound },
-  { route: 'profile', label: 'Profile', icon: UserRound },
+  { id: 'live', route: 'live', label: 'Live', icon: Navigation },
+  { id: 'history', route: 'history', label: 'History', icon: Clock },
+  { id: 'chat', route: 'chat', label: 'Chat', icon: MessageCircle },
+  { id: 'friends', route: 'friends', label: 'Friends', icon: UsersRound },
+  { id: 'profile', route: 'profile', label: 'Profile', icon: UserRound },
 ];
 
 export const NavShell: React.FC<NavShellProps> = ({
@@ -51,6 +55,8 @@ export const NavShell: React.FC<NavShellProps> = ({
   journeyCount,
   hasUnreadChat = false,
   hasPendingFriendRequests = false,
+  pendingLocationRequestCount = 0,
+  hasActiveLocationSharing = false,
   theme,
   onNavigate,
   onToggleTheme,
@@ -62,9 +68,9 @@ export const NavShell: React.FC<NavShellProps> = ({
       ? 'chat'
       : activeRoute;
   const mobileSelectedIndex = mobileNavItems.findIndex(({ route }) => route === selectedRoute);
-  const navButtonClass = (route: MainRoute) =>
+  const navButtonClass = (route: MainRoute, isSelected = selectedRoute === route) =>
     `relative min-h-[40px] px-1 text-xs lg:text-sm font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
-      selectedRoute === route
+      isSelected
         ? 'text-blue-600 dark:text-blue-400'
         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
     }`;
@@ -97,10 +103,27 @@ export const NavShell: React.FC<NavShellProps> = ({
             {selectedRoute === 'history' && <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-400 rounded-full" />}
           </button>
           <button type="button" onClick={() => onNavigate('chat')} className={navButtonClass('chat')}>
-            <span>Chat</span>
-            {hasUnreadChat && (
+            <span className="relative inline-flex items-center">
+              Chat
+              {(hasActiveLocationSharing || pendingLocationRequestCount > 0) && (
+                <span className="absolute -top-2.5 -right-3.5 flex items-center gap-0.5 z-20 pointer-events-none" data-testid="nav-chat-location-indicators">
+                  {hasActiveLocationSharing && (
+                    <span className="w-[17px] h-[17px] rounded-full bg-emerald-600 text-white border-2 border-white dark:border-slate-900 shadow-md inline-flex items-center justify-center" title="Live location sharing active" aria-label="Live location sharing active" data-testid="nav-chat-active-sharing">
+                      <MapPin className="w-2.5 h-2.5" />
+                    </span>
+                  )}
+                  {pendingLocationRequestCount > 0 && (
+                    <span className="min-w-[19px] h-[19px] px-1 rounded-full bg-rose-600 text-white border-2 border-white dark:border-slate-900 shadow-md inline-flex items-center justify-center gap-0.5 translate-x-1" title="Pending location requests" aria-label={`${pendingLocationRequestCount} pending location requests`} data-testid="nav-chat-location-badge">
+                      <MapPin className="w-3 h-3" />
+                      <span className="text-[9px] font-bold leading-none">{pendingLocationRequestCount > 99 ? '99+' : pendingLocationRequestCount}</span>
+                    </span>
+                  )}
+                </span>
+              )}
+            </span>
+            {!hasActiveLocationSharing && pendingLocationRequestCount === 0 && hasUnreadChat ? (
               <span className="w-2 h-2 rounded-full bg-emerald-500" title="Unread messages" aria-label="Unread messages" />
-            )}
+            ) : null}
             {selectedRoute === 'chat' && <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-400 rounded-full" />}
           </button>
           <button type="button" onClick={() => onNavigate('friends')} className={navButtonClass('friends')}>
@@ -148,12 +171,12 @@ export const NavShell: React.FC<NavShellProps> = ({
           className="pointer-events-none absolute left-1.5 top-1.5 z-0 h-[54px] w-[calc((100%_-_12px)_/_5)] rounded-full border border-slate-300/80 dark:border-white/10 bg-gradient-to-br from-slate-200/95 to-blue-100/90 dark:from-white/16 dark:to-blue-400/10 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_3px_12px_rgba(59,130,246,0.16)] transition-transform duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
           style={{ transform: `translateX(${Math.max(0, mobileSelectedIndex) * 100}%)` }}
         />
-        {mobileNavItems.map(({ route, label, icon: Icon }) => (
+        {mobileNavItems.map(({ id, route, label, icon: Icon }) => (
           <button
-            key={route}
+            key={id}
             type="button"
             onClick={() => onNavigate(route)}
-            aria-label={route === 'history' ? `History, ${journeyCount} journeys` : route === 'live' ? 'Live Track' : route === 'friends' ? 'Connect Friends' : route === 'profile' ? 'My Profile' : 'Chat'}
+            aria-label={id === 'history' ? `History, ${journeyCount} journeys` : id === 'live' ? 'Live Track' : id === 'friends' ? 'Connect Friends' : id === 'profile' ? 'My Profile' : 'Chat'}
             aria-current={selectedRoute === route ? 'page' : undefined}
             className={`relative z-10 h-[54px] min-h-[44px] min-w-0 mx-0.5 rounded-full flex flex-col items-center justify-center gap-0.5 transition-colors duration-300 ${
               selectedRoute === route
@@ -166,14 +189,24 @@ export const NavShell: React.FC<NavShellProps> = ({
               {route === 'live' && isRecording && (
                 <span className="absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full bg-emerald-500" aria-label="Recording active" />
               )}
-              {route === 'chat' && hasUnreadChat && (
-                <span
-                  className="absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full bg-emerald-500"
-                  title="Unread messages"
-                  aria-label="Unread messages"
-                  data-testid="nav-chat-unread-dot"
-                />
+              {route === 'chat' && (hasActiveLocationSharing || pendingLocationRequestCount > 0) && (
+                <span className="absolute -top-2 -right-3 flex items-center gap-0.5 z-20 pointer-events-none" data-testid="nav-chat-location-indicators">
+                  {hasActiveLocationSharing && (
+                    <span className="w-[17px] h-[17px] rounded-full bg-emerald-600 text-white border-2 border-white dark:border-slate-900 shadow-md inline-flex items-center justify-center" title="Live location sharing active" aria-label="Live location sharing active" data-testid="nav-chat-active-sharing">
+                      <MapPin className="w-2.5 h-2.5" />
+                    </span>
+                  )}
+                  {pendingLocationRequestCount > 0 && (
+                    <span className="min-w-[19px] h-[19px] px-1 rounded-full bg-rose-600 text-white border-2 border-white dark:border-slate-900 shadow-md inline-flex items-center justify-center gap-0.5 translate-x-[15px]" title="Pending location requests" aria-label={`${pendingLocationRequestCount} pending location requests`} data-testid="nav-chat-location-badge">
+                      <MapPin className="w-3 h-3" />
+                      <span className="text-[9px] font-bold leading-none">{pendingLocationRequestCount > 99 ? '99+' : pendingLocationRequestCount}</span>
+                    </span>
+                  )}
+                </span>
               )}
+              {route === 'chat' && !hasActiveLocationSharing && pendingLocationRequestCount === 0 && hasUnreadChat ? (
+                <span className="absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full bg-emerald-500" title="Unread messages" aria-label="Unread messages" data-testid="nav-chat-unread-dot" />
+              ) : null}
               {route === 'friends' && hasPendingFriendRequests && (
                 <span
                   className="absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full bg-blue-600 dark:bg-blue-400"
