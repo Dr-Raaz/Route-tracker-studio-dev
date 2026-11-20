@@ -96,7 +96,7 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
     : null;
 
   return (
-    <div className="h-full w-full overflow-y-auto bg-gradient-to-br from-slate-100 via-slate-50 to-blue-50 dark:from-slate-950 dark:via-slate-950 dark:to-blue-950/30" data-testid="connect-friends-screen">
+    <div className="h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-gradient-to-br from-slate-100 via-slate-50 to-blue-50 dark:from-slate-950 dark:via-slate-950 dark:to-blue-950/30" data-testid="connect-friends-screen">
       <div className="max-w-5xl mx-auto px-3 sm:px-6 py-3 sm:py-8 space-y-3 sm:space-y-6">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
