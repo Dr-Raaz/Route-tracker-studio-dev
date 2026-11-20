@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -18,9 +18,12 @@ import {
 import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
 import type { ThemeMode } from '../../types/settings';
 import type { SharedLocationState } from '../../hooks/useSharedLocation';
-import { SharedLocationMap } from './SharedLocationMap';
 import { formatDateShort } from '../../utils/format';
 import { getConversationLocationShareViewState } from './chatViewModel';
+
+const SharedLocationMap = React.lazy(() =>
+  import('./SharedLocationMap').then((mod) => ({ default: mod.SharedLocationMap }))
+);
 
 export interface ConversationScreenProps {
   conversation?: ConversationListItem | null;
@@ -635,6 +638,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               >
                 <span className={`text-[21px] leading-none transition-transform duration-300 ${shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
               </button>
+              </div>
             </div>
           )}
 
@@ -676,16 +680,18 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   );
 
   const sharedMapOverlay = isSharedMapOpen && activeLocationSession ? (
-    <SharedLocationMap
-      theme={theme}
-      currentUserId={currentUserId ?? ''}
-      session={activeLocationSession}
-      locations={sharedLocation.locations}
-      isLoading={sharedLocation.isLoading}
-      isPublishing={sharedLocation.isPublishing}
-      error={sharedLocation.error}
-      onBack={closeSharedMap}
-    />
+    <Suspense fallback={null}>
+      <SharedLocationMap
+        theme={theme}
+        currentUserId={currentUserId ?? ''}
+        session={activeLocationSession}
+        locations={sharedLocation.locations}
+        isLoading={sharedLocation.isLoading}
+        isPublishing={sharedLocation.isPublishing}
+        error={sharedLocation.error}
+        onBack={closeSharedMap}
+      />
+    </Suspense>
   ) : null;
 
   if (!onBack) return <>{conversationPanel}{sharedMapOverlay}</>;
