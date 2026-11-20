@@ -332,7 +332,7 @@ export class TrackingEngine {
       this.emit({
         isSignalLost: true,
         error: {
-          code: 'STALE_SAMPLE',
+          code: 'INVALID_SAMPLE',
           message: 'GPS returned an old or future-dated measurement. Waiting for a fresh position.',
           timestamp: now,
         },
