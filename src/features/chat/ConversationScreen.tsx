@@ -516,7 +516,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         )}
       </div>
 
-      <div className="mx-1 px-3 py-2 rounded-2xl bg-white/85 dark:bg-slate-900/80 backdrop-blur-2xl border border-white/90 dark:border-white/10 shadow-[0_-2px_20px_rgba(15,23,42,0.07)] shrink-0">
+      <div className="mx-1 shrink-0">
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && (
             <div ref={sharePopupContainerRef} className="relative shrink-0">
