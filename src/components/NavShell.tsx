@@ -17,10 +17,11 @@ export type AppRoute =
   | 'details'
   | 'conversation'
   | 'chat'
+  | 'location'
   | 'friends'
   | 'profile';
 
-type MainRoute = 'live' | 'history' | 'chat' | 'friends' | 'profile';
+type MainRoute = 'live' | 'history' | 'chat' | 'location' | 'friends' | 'profile';
 
 interface NavShellProps {
   activeRoute: AppRoute;
@@ -44,7 +45,7 @@ const mobileNavItems: Array<{
   { id: 'live', route: 'live', label: 'Live', icon: Navigation },
   { id: 'history', route: 'history', label: 'History', icon: Clock },
   { id: 'chat', route: 'chat', label: 'Chat', icon: MessageCircle },
-  { id: 'location', route: 'chat', label: 'Location', icon: MapPin },
+  { id: 'location', route: 'location', label: 'Location', icon: MapPin },
   { id: 'friends', route: 'friends', label: 'Friends', icon: UsersRound },
   { id: 'profile', route: 'profile', label: 'Profile', icon: UserRound },
 ];
@@ -66,7 +67,7 @@ export const NavShell: React.FC<NavShellProps> = ({
     : activeRoute === 'conversation'
       ? 'chat'
       : activeRoute;
-  const mobileSelectedIndex = mobileNavItems.findIndex(({ id, route }) => id !== 'location' && route === selectedRoute);
+  const mobileSelectedIndex = mobileNavItems.findIndex(({ route }) => route === selectedRoute);
   const navButtonClass = (route: MainRoute, isSelected = selectedRoute === route) =>
     `relative min-h-[40px] px-1 text-xs lg:text-sm font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
       isSelected
@@ -108,7 +109,7 @@ export const NavShell: React.FC<NavShellProps> = ({
             )}
             {selectedRoute === 'chat' && <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-400 rounded-full" />}
           </button>
-          <button type="button" onClick={() => onNavigate('chat')} className={navButtonClass('chat', false)}>
+          <button type="button" onClick={() => onNavigate('location')} className={navButtonClass('location')}>
             <MapPin className="w-4 h-4" />
             <span>Location</span>
             {pendingLocationRequestCount > 0 && (
@@ -168,7 +169,7 @@ export const NavShell: React.FC<NavShellProps> = ({
             type="button"
             onClick={() => onNavigate(route)}
             aria-label={id === 'history' ? `History, ${journeyCount} journeys` : id === 'live' ? 'Live Track' : id === 'friends' ? 'Connect Friends' : id === 'profile' ? 'My Profile' : id === 'location' ? `Location, ${pendingLocationRequestCount} pending requests` : 'Chat'}
-            aria-current={id !== 'location' && selectedRoute === route ? 'page' : undefined}
+            aria-current={selectedRoute === route ? 'page' : undefined}
             className={`relative z-10 h-[54px] min-h-[44px] min-w-0 mx-0.5 rounded-full flex flex-col items-center justify-center gap-0.5 transition-colors duration-300 ${
               id !== 'location' && selectedRoute === route
                 ? 'text-blue-700 dark:text-blue-200'
