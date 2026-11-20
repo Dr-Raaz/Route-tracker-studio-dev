@@ -209,7 +209,7 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
 
   return (
     <div className="h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950" data-testid="my-profile-screen">
-      <div className="max-w-3xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4">
+      <div className="max-w-3xl mx-auto px-3 sm:px-6 pt-[10mm] pb-4 md:py-7 space-y-4">
         <div>
           <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">My Profile</h1>
           <p className="mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">Your account and app preferences.</p>
