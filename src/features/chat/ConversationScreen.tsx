@@ -288,10 +288,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     if (!onRequestLocationShare || isSubmittingLocationShare || !shareView.canRequest) {
       return;
     }
-    const result = await onRequestLocationShare();
-    if (result) {
-      setIsSharePopupOpen(false);
-    }
+    // Keep the Earth popup expanded; refreshed session state changes the
+    // available action from Request Location to Cancel Location Request.
+    await onRequestLocationShare();
   };
 
   const handleCancelLocationShareRequest = async () => {
@@ -302,10 +301,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     ) {
       return;
     }
-    const result = await onEndLocationShare(shareView.session.id);
-    if (result) {
-      setIsSharePopupOpen(false);
-    }
+    // LocationShareSession exposes sessionId (not id).
+    // Keep the popup open so the refreshed state restores Request Location.
+    await onEndLocationShare(shareView.session.sessionId);
   };
 
   const peerTitle = conversation
