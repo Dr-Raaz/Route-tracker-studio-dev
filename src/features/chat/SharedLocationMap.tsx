@@ -206,6 +206,9 @@ export function SharedLocationMap({
   const ownLocation = locations.find((item) => item.userId === currentUserId);
   const peerLocation = locations.find((item) => item.userId !== currentUserId);
 
+  const latestLocationsRef = useRef<{ own: LiveLocation | undefined; peer: LiveLocation | undefined }>({ own: ownLocation, peer: peerLocation });
+  latestLocationsRef.current = { own: ownLocation, peer: peerLocation };
+
   useEffect(() => {
     if (!showRoute || !ownLocation || !peerLocation) {
       routeRequestRef.current?.abort();
@@ -217,24 +220,31 @@ export function SharedLocationMap({
       source?.setData({ type: 'FeatureCollection', features: [] });
       return;
     }
-    const previous = lastRouteRequestRef.current;
-    if (previous && Date.now() - previous.at < 15000 &&
-      distanceMeters(previous.ownLat, previous.ownLng, ownLocation.latitude, ownLocation.longitude) < 75 &&
-      distanceMeters(previous.peerLat, previous.peerLng, peerLocation.latitude, peerLocation.longitude) < 75) return;
-    lastRouteRequestRef.current = { ownLat: ownLocation.latitude, ownLng: ownLocation.longitude, peerLat: peerLocation.latitude, peerLng: peerLocation.longitude, at: Date.now() };
-    const controller = new AbortController();
-    routeRequestRef.current?.abort();
-    routeRequestRef.current = controller;
-    setRouteLoading(true);
-    setRouteError(null);
-    const coordinates = `${ownLocation.longitude},${ownLocation.latitude};${peerLocation.longitude},${peerLocation.latitude}`;
-    fetch(`https://router.project-osrm.org/route/v1/driving/${coordinates}?overview=full&geometries=geojson&alternatives=true&steps=false`, { signal: controller.signal })
-      .then(async (response) => {
+
+    let active = true;
+    const requestRoute = async () => {
+      const latest = latestLocationsRef.current;
+      if (!latest.own || !latest.peer) return;
+      const previous = lastRouteRequestRef.current;
+      if (previous &&
+        distanceMeters(previous.ownLat, previous.ownLng, latest.own.latitude, latest.own.longitude) < 75 &&
+        distanceMeters(previous.peerLat, previous.peerLng, latest.peer.latitude, latest.peer.longitude) < 75) return;
+
+      routeRequestRef.current?.abort();
+      const controller = new AbortController();
+      routeRequestRef.current = controller;
+      lastRouteRequestRef.current = {
+        ownLat: latest.own.latitude, ownLng: latest.own.longitude,
+        peerLat: latest.peer.latitude, peerLng: latest.peer.longitude, at: Date.now(),
+      };
+      setRouteLoading(true);
+      setRouteError(null);
+      const coordinates = `${latest.own.longitude},${latest.own.latitude};${latest.peer.longitude},${latest.peer.latitude}`;
+      try {
+        const response = await fetch(`https://router.project-osrm.org/route/v1/driving/${coordinates}?overview=full&geometries=geojson&alternatives=true&steps=false`, { signal: controller.signal });
         if (!response.ok) throw new Error('Road routing service is unavailable.');
-        return response.json() as Promise<{ code: string; routes?: Array<{ distance: number; duration: number; geometry: { type: 'LineString'; coordinates: [number, number][] } }> }>;
-      })
-      .then((data) => {
-        if (controller.signal.aborted) return;
+        const data = await response.json() as { code: string; routes?: Array<{ distance: number; geometry: { type: 'LineString'; coordinates: [number, number][] } }> };
+        if (!active || controller.signal.aborted) return;
         if (data.code !== 'Ok' || !data.routes?.length) throw new Error('No drivable road route was found between these locations.');
         const route = [...data.routes].sort((a, b) => a.distance - b.distance)[0];
         const map = mapRef.current;
@@ -243,18 +253,28 @@ export function SharedLocationMap({
           source?.setData({ type: 'Feature', properties: {}, geometry: route.geometry });
         };
         if (map?.isStyleLoaded() && map.getSource('shared-road-route')) applyRoute();
-        else map?.once('load', () => { if (!controller.signal.aborted) applyRoute(); });
+        else map?.once('load', () => { if (active && !controller.signal.aborted) applyRoute(); });
         setRouteSummary(`${(route.distance / 1000).toFixed(1)} km road route`);
         const bounds: LngLatBoundsLike = [
           [Math.min(...route.geometry.coordinates.map((point) => point[0])), Math.min(...route.geometry.coordinates.map((point) => point[1]))],
           [Math.max(...route.geometry.coordinates.map((point) => point[0])), Math.max(...route.geometry.coordinates.map((point) => point[1]))],
         ];
         mapRef.current?.fitBounds(bounds, { padding: 110, maxZoom: 15, duration: 450 });
-      })
-      .catch((err: unknown) => { if (!controller.signal.aborted) setRouteError(err instanceof Error ? err.message : 'Could not calculate a road route.'); })
-      .finally(() => { if (!controller.signal.aborted) setRouteLoading(false); });
-    return () => controller.abort();
-  }, [showRoute, ownLocation?.latitude, ownLocation?.longitude, peerLocation?.latitude, peerLocation?.longitude]);
+      } catch (err) {
+        if (active && !controller.signal.aborted) setRouteError(err instanceof Error ? err.message : 'Could not calculate a road route.');
+      } finally {
+        if (active && !controller.signal.aborted) setRouteLoading(false);
+      }
+    };
+
+    void requestRoute();
+    const intervalId = window.setInterval(() => void requestRoute(), 15000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      routeRequestRef.current?.abort();
+    };
+  }, [showRoute, Boolean(ownLocation), Boolean(peerLocation)]);
 
   const fitAll = () => {
     const map = mapRef.current;
