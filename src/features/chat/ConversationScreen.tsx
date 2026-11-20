@@ -638,10 +638,6 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </div>
           )}
 
-              </div>
-            </div>
-          )}
-
           <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-white/70 dark:bg-slate-900/70 border border-white/70 dark:border-white/10">
           <label htmlFor={inputId} className="sr-only">
             Message
