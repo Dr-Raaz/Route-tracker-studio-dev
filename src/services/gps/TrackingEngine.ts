@@ -255,7 +255,12 @@ export class TrackingEngine {
       this.startTimers();
       this.stopWatchFn = provider.startWatching(
         {
-          targetIntervalMs: TARGET_RECORDING_INTERVAL_MS,\n          highAccuracy: true,\n          background: provider.supportsReliableBackgroundTracking,\n          backgroundTitle: 'Wayline GPS is recording',\n          backgroundMessage: 'Your journey is being recorded. Open Wayline GPS to stop recording.',\n          distanceFilterMeters: 2,
+          targetIntervalMs: TARGET_RECORDING_INTERVAL_MS,
+          highAccuracy: true,
+          background: provider.supportsReliableBackgroundTracking,
+          backgroundTitle: 'Wayline GPS is recording',
+          backgroundMessage: 'Your journey is being recorded. Open Wayline GPS to stop recording.',
+          distanceFilterMeters: 2,
         },
         {
           onSample: (sample) => this.handleIncomingSample(sample, generation),
