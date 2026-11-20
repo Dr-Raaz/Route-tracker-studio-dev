@@ -146,7 +146,11 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   const canUse = access.kind === 'ready';
   const currentUserId = auth.userId ?? null;
   const incomingLocationRequests = canUse && currentUserId
-    ? locationShareSessions.filter((session) => session.status === 'pending' && session.recipientId === currentUserId && session.canAccept && session.canDecline)
+    ? locationShareSessions
+        .filter((session) => session.status === 'pending' && session.recipientId === currentUserId && session.canAccept && session.canDecline)
+        .filter((session, index, sessions) =>
+          sessions.findIndex((candidate) => candidate.peerUserId === session.peerUserId) === index
+        )
     : [];
   const activeShareByPeer = getActiveLocationShareSessionByPeer(locationShareSessions);
   const orderedConversations = sortConversationsForList(conversations, {
@@ -408,88 +412,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                     )}
                                     {hasActiveLocationShare && (
                                       <span
-                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0"
-                                        aria-label="Live location sharing active"
-                                        title="Live location sharing active"
-                                        data-testid="conversation-active-location-indicator"
-                                      >
-                                        <MapPin className="w-3 h-3 animate-pulse" />
-                                        <span>Sharing</span>
-                                      </span>
-                                    )}
-                                    {!conv.isFriend && (
-                                      <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-medium text-slate-600 dark:text-slate-300 shrink-0">
-                                        Read-only
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                                    @{conv.peerUsername}
-                                  </p>
-                                  <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
-                                    {preview}
-                                  </p>
-                                </div>
-                                <div className="flex flex-col items-end gap-1.5 shrink-0">
-                                  {timestampLabel && (
-                                    <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                                      {timestampLabel}
-                                    </span>
-                                  )}
-                                  {conv.unreadCount > 0 && (
-                                    <span
-                                      className="min-w-[20px] h-5 px-1.5 rounded-full bg-blue-600 text-white text-[11px] font-semibold inline-flex items-center justify-center"
-                                      aria-label={`${conv.unreadCount} unread messages`}
-                                      data-testid="conversation-unread-badge"
-                                    >
-                                      {conv.unreadCount}
-                                    </span>
-                                  )}
-                                </div>
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-
-                    {orderedConversations.length > 0 && (
-                      <ul className="p-2.5 space-y-2" data-testid="conversations-list">
-                        {orderedConversations.map((conv) => {
-                          const isSelected = conv.conversationId === selectedConversationId;
-                          const hasActiveLocationShare =
-                            conv.isFriend && activeShareByPeer.has(conv.peerUserId);
-                          const timestampLabel = formatConversationTimestamp(
-                            conv.lastMessageCreatedAt ?? conv.createdAt
-                          );
-                          const preview = conv.lastMessageBody
-                            ? conv.lastMessageSenderId === currentUserId
-                              ? `You: ${conv.lastMessageBody}`
-                              : conv.lastMessageBody
-                            : 'No messages yet';
-
-                          return (
-                            <li key={conv.conversationId}>
-                              <button
-                                type="button"
-                                onClick={() => void handleRowSelect(conv.conversationId)}
-                                className={`w-full text-left p-2.5 rounded-2xl border transition-colors flex items-start justify-between gap-3 ${
-                                  isSelected
-                                    ? 'bg-blue-50/90 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800'
-                                    : hasActiveLocationShare
-                                      ? 'bg-emerald-50/60 dark:bg-emerald-950/25 border-emerald-200/80 dark:border-emerald-800/60 hover:border-emerald-300 dark:hover:border-emerald-700'
-                                      : 'bg-white/80 dark:bg-slate-900/65 backdrop-blur-xl border-slate-200/80 dark:border-white/10 shadow-sm hover:bg-white dark:hover:bg-slate-900 hover:border-slate-300 dark:hover:border-white/20'
-                                }`}
-                                data-testid={`conversation-row-${conv.conversationId}`}
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                                      {conv.peerDisplayName || `@${conv.peerUsername}`}
-                                    </span>
-                                    {hasActiveLocationShare && (
-                                      <span
-                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0"
+                                        className="ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0"
                                         aria-label="Live location sharing active"
                                         title="Live location sharing active"
                                         data-testid="conversation-active-location-indicator"
