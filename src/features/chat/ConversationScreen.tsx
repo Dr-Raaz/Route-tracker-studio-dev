@@ -914,6 +914,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         locations={sharedLocation.locations}
         isLoading={sharedLocation.isLoading}
         isPublishing={sharedLocation.isPublishing}
+        permissionStatus={sharedLocation.permissionStatus}
         error={locationShareError ?? sharedLocation.error}
         isEnding={isSubmittingLocationShare}
         onEndLocationShare={onEndLocationShare}
