@@ -242,6 +242,16 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const canCompose =
     Boolean(conversation) && Boolean(conversation?.isFriend) && Boolean(onSendMessage);
 
+  const handleReply = (message: ChatMessage) => {
+    setReplyTarget(message);
+    setActiveMessageId(null);
+    if (canCompose) {
+      // Focus synchronously inside the user's swipe/tap event so mobile browsers
+      // can open the virtual keyboard without requiring a second tap.
+      messageInputRef.current?.focus({ preventScroll: true });
+    }
+  };
+
   const canShowLocationShareButton = Boolean(conversation) && Boolean(conversation?.isFriend);
   const activeLocationSession = locationShareSession?.isActive && locationShareSession.status === 'active' ? locationShareSession : null;
   const sharedLocation = sharedLocationState ?? { locations: [], isPublishing: false, isLoading: false, error: null };
@@ -603,8 +613,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         if (gesture.timer) clearTimeout(gesture.timer);
                         const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
                         if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-                          setReplyTarget(message);
-                          setActiveMessageId(null);
+                          handleReply(message);
                         }
                         messageGestureRef.current = null;
                         setSwipeDrag(null);
@@ -646,7 +655,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       </div>
                       {activeMessageId === message.id && (
                         <div className="mt-1 flex items-center gap-1 p-1 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-lg" data-testid="message-actions">
-                          <button type="button" onClick={() => { setReplyTarget(message); setActiveMessageId(null); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
+                          <button type="button" onClick={() => handleReply(message)} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
                           <button type="button" onClick={() => { setActiveMessageId(null); if (window.confirm('Delete this message for you only?')) void onDeleteMessage?.(message.id,false); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
                           <button type="button" onClick={() => { setActiveMessageId(null); if (window.confirm('Permanently delete this message for both accounts?')) void onDeleteMessage?.(message.id,true); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
                         </div>
