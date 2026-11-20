@@ -103,13 +103,25 @@ export const NavShell: React.FC<NavShellProps> = ({
             {selectedRoute === 'history' && <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-400 rounded-full" />}
           </button>
           <button type="button" onClick={() => onNavigate('chat')} className={navButtonClass('chat')}>
-            <span>Chat</span>
-            {hasActiveLocationSharing && <MapPin className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 animate-pulse" title="Live location sharing active" aria-label="Live location sharing active" data-testid="nav-chat-active-sharing" />}
-            {pendingLocationRequestCount > 0 ? (
-              <span className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-bold inline-flex items-center justify-center gap-1" title="Pending location requests" aria-label={`${pendingLocationRequestCount} pending location requests`} data-testid="nav-chat-location-badge">
-                <MapPin className="w-3 h-3" />{pendingLocationRequestCount > 99 ? '99+' : pendingLocationRequestCount}
-              </span>
-            ) : hasUnreadChat ? (
+            <span className="relative inline-flex items-center">
+              Chat
+              {(hasActiveLocationSharing || pendingLocationRequestCount > 0) && (
+                <span className="absolute -top-2.5 -right-3.5 flex items-center gap-0.5 z-20 pointer-events-none" data-testid="nav-chat-location-indicators">
+                  {hasActiveLocationSharing && (
+                    <span className="w-[17px] h-[17px] rounded-full bg-emerald-600 text-white border-2 border-white dark:border-slate-900 shadow-md inline-flex items-center justify-center" title="Live location sharing active" aria-label="Live location sharing active" data-testid="nav-chat-active-sharing">
+                      <MapPin className="w-2.5 h-2.5" />
+                    </span>
+                  )}
+                  {pendingLocationRequestCount > 0 && (
+                    <span className="min-w-[19px] h-[19px] px-1 rounded-full bg-rose-600 text-white border-2 border-white dark:border-slate-900 shadow-md inline-flex items-center justify-center gap-0.5" title="Pending location requests" aria-label={`${pendingLocationRequestCount} pending location requests`} data-testid="nav-chat-location-badge">
+                      <MapPin className="w-3 h-3" />
+                      <span className="text-[9px] font-bold leading-none">{pendingLocationRequestCount > 99 ? '99+' : pendingLocationRequestCount}</span>
+                    </span>
+                  )}
+                </span>
+              )}
+            </span>
+            {!hasActiveLocationSharing && pendingLocationRequestCount === 0 && hasUnreadChat ? (
               <span className="w-2 h-2 rounded-full bg-emerald-500" title="Unread messages" aria-label="Unread messages" />
             ) : null}
             {selectedRoute === 'chat' && <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-400 rounded-full" />}
