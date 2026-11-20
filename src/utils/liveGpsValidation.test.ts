@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { GpsSample } from '../types/gps';
-import { validateLiveGpsSample } from './liveGpsValidation';
+import { clampFutureToleranceSample, validateLiveGpsSample } from './liveGpsValidation';
 
 const now = 1_800_000_000_000;
 const sample: GpsSample = {
@@ -37,4 +37,19 @@ test('rejects extremely inaccurate measurements but accepts approximate GPS unde
 test('rejects invalid heading and speed', () => {
   assert.match(validateLiveGpsSample({ ...sample, heading: 361 }, now) ?? '', /invalid heading/i);
   assert.match(validateLiveGpsSample({ ...sample, speed: -1 }, now) ?? '', /invalid speed/i);
+});
+
+test('clampFutureToleranceSample clamps only timestamps within +30s tolerance', () => {
+  assert.strictEqual(clampFutureToleranceSample(sample, now), sample);
+
+  const atNow = { ...sample, timestamp: now };
+  assert.strictEqual(clampFutureToleranceSample(atNow, now), atNow);
+
+  const slightlyAhead = { ...sample, timestamp: now + 20_000 };
+  const clamped = clampFutureToleranceSample(slightlyAhead, now);
+  assert.equal(clamped.timestamp, now);
+  assert.equal(clamped.latitude, slightlyAhead.latitude);
+
+  const beyondTolerance = { ...sample, timestamp: now + 30_001 };
+  assert.strictEqual(clampFutureToleranceSample(beyondTolerance, now), beyondTolerance);
 });

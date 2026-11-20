@@ -21,6 +21,21 @@ import { formatDateShort } from '../../utils/format';
 import { indexedDbService, IndexedDbService, StorageConflictError } from '../storage/IndexedDbService';
 import { recordingOwnership, RecordingOwnership, type RecordingLockLease } from './RecordingOwnership';
 import { platformGpsProvider, devTestGpsProvider } from './GpsProvider';
+import {
+  clampFutureToleranceSample,
+  LIVE_GPS_FUTURE_TOLERANCE_MS,
+  LIVE_GPS_MAX_AGE_MS,
+} from '../../utils/liveGpsValidation';
+
+const STALE_OR_FUTURE_GPS_MESSAGE =
+  'GPS returned an old or future-dated measurement. Waiting for a fresh position.';
+
+function isGpsSampleOutOfFreshnessWindow(sample: GpsSample, now: number): boolean {
+  return (
+    sample.timestamp > now + LIVE_GPS_FUTURE_TOLERANCE_MS ||
+    now - sample.timestamp > LIVE_GPS_MAX_AGE_MS
+  );
+}
 
 export type TrackingPhase = 'idle' | 'requesting-permission' | 'recording' | 'stopping' | 'error';
 
@@ -65,6 +80,7 @@ export interface TrackingEngineDependencies {
   ownership?: Pick<RecordingOwnership, 'tryAcquire'>;
   liveProvider?: GpsProvider;
   testProvider?: GpsProvider;
+  now?: () => number;
 }
 
 type Subscriber = (state: TrackingStateSnapshot) => void;
@@ -91,12 +107,14 @@ export class TrackingEngine {
   private readonly ownership: NonNullable<TrackingEngineDependencies['ownership']>;
   private readonly liveProvider: GpsProvider;
   private readonly testProvider: GpsProvider;
+  private readonly now: () => number;
 
   constructor(deps: TrackingEngineDependencies = {}) {
     this.storage = deps.storage ?? indexedDbService;
     this.ownership = deps.ownership ?? recordingOwnership;
     this.liveProvider = deps.liveProvider ?? platformGpsProvider;
     this.testProvider = deps.testProvider ?? devTestGpsProvider;
+    this.now = deps.now ?? (() => Date.now());
   }
 
   private state: TrackingStateSnapshot = {
@@ -128,6 +146,7 @@ export class TrackingEngine {
   private pendingOwnershipLease: RecordingLockLease | null = null;
   private pendingJourneyCreationId: string | null = null;
   private emptyCancellationPendingId: string | null = null;
+  private seenAheadTimestamps = new Set<number>();
 
   subscribe(listener: Subscriber): () => void {
     this.subscribers.add(listener);
@@ -158,11 +177,16 @@ export class TrackingEngine {
     const provider = this.selectProvider(useTestMode);
     try {
       const sample = await provider.requestInitialPosition();
+      const now = this.now();
       const invalid = validateGpsSample(sample);
-      if (invalid) throw { code: 'INVALID_SAMPLE', message: invalid, timestamp: Date.now() } satisfies GpsError;
+      if (invalid) throw { code: 'INVALID_SAMPLE', message: invalid, timestamp: now } satisfies GpsError;
+      if (isGpsSampleOutOfFreshnessWindow(sample, now)) {
+        throw { code: 'INVALID_SAMPLE', message: STALE_OR_FUTURE_GPS_MESSAGE, timestamp: now } satisfies GpsError;
+      }
+      const normalizedSample = clampFutureToleranceSample(sample, now);
       const permissionStatus = await provider.checkPermission();
-      this.emit({ latestSample: sample, permissionStatus, error: null });
-      return sample;
+      this.emit({ latestSample: normalizedSample, permissionStatus, error: null });
+      return normalizedSample;
     } catch (err) {
       const gpsErr = toGpsError(err);
       const permissionStatus = await provider.checkPermission().catch(() => 'unknown' as const);
@@ -192,15 +216,20 @@ export class TrackingEngine {
         await this.releasePendingOwnership(acquiredLease);
         return false;
       }
+      const now = this.now();
       const invalid = validateGpsSample(initialSample);
-      if (invalid) throw { code: 'INVALID_SAMPLE', message: invalid, timestamp: Date.now() } satisfies GpsError;
+      if (invalid) throw { code: 'INVALID_SAMPLE', message: invalid, timestamp: now } satisfies GpsError;
+      if (isGpsSampleOutOfFreshnessWindow(initialSample, now)) {
+        throw { code: 'INVALID_SAMPLE', message: STALE_OR_FUTURE_GPS_MESSAGE, timestamp: now } satisfies GpsError;
+      }
+      const normalizedInitialSample = clampFutureToleranceSample(initialSample, now);
       const permissionStatus = await provider.checkPermission();
       if (generation !== this.sessionGeneration) {
         await this.releasePendingOwnership(acquiredLease);
         return false;
       }
 
-      const startedAt = Date.now();
+      const startedAt = this.now();
       const journeyId = makeJourneyId();
       const name = options.customName?.trim() || createDefaultName(startedAt, options.useTestMode);
       const meta: JourneyMetadata = {
@@ -235,20 +264,24 @@ export class TrackingEngine {
       this.pendingOwnershipLease = null;
       this.activeMeta = meta;
       this.persistedRevision = 0;
-      const capturedAt = Date.now();
+      const capturedAt = this.now();
       const accumulator = new IncrementalJourneyStats(startedAt, CURRENT_STATISTICS_VERSION);
-      const { statistics: stats, acceptedPoint } = accumulator.pushSample(initialSample, capturedAt);
+      const { statistics: stats, acceptedPoint } = accumulator.pushSample(normalizedInitialSample, capturedAt);
       const checkpoint = applyJourneyStatistics(meta, stats);
       this.statsAccumulator = accumulator;
-      this.capturedSamples = [{ sample: initialSample, capturedAt, checkpoint }];
+      this.capturedSamples = [{ sample: normalizedInitialSample, capturedAt, checkpoint }];
+      this.seenAheadTimestamps.clear();
+      if (initialSample.timestamp > now) {
+        this.seenAheadTimestamps.add(initialSample.timestamp);
+      }
       this.callbackGateOpen = true;
       this.lastSampleWallTime = capturedAt;
       this.emit({
         phase: 'recording', permissionStatus, activeJourneyId: journeyId,
         activeJourneyName: name, source, startedAt, elapsedMs: stats.durationMs,
-        distanceMeters: stats.distanceMeters, currentSpeedMps: initialSample.speed,
-        averageSpeedMps: stats.averageSpeedMps, latestSample: initialSample,
-        rawSamples: [initialSample], filteredPoints: acceptedPoint ? [acceptedPoint] : [],
+        distanceMeters: stats.distanceMeters, currentSpeedMps: normalizedInitialSample.speed,
+        averageSpeedMps: stats.averageSpeedMps, latestSample: normalizedInitialSample,
+        rawSamples: [normalizedInitialSample], filteredPoints: acceptedPoint ? [acceptedPoint] : [],
         persistedSampleCount: 0, persistenceError: null, error: null, isSignalLost: false,
       });
       this.activeMeta = checkpoint;
@@ -305,11 +338,11 @@ export class TrackingEngine {
     this.clearTimers();
     this.durationTimerId = globalThis.setInterval(() => {
       if (this.state.phase !== 'recording' || this.state.startedAt === null) return;
-      const durationMs = Math.max(0, Date.now() - this.state.startedAt);
+      const durationMs = Math.max(0, this.now() - this.state.startedAt);
       this.emit({ elapsedMs: durationMs, averageSpeedMps: durationMs > 0 ? this.state.distanceMeters / (durationMs / 1000) : null });
     }, 1000);
     this.signalWatchdogId = globalThis.setInterval(() => {
-      if (this.state.phase === 'recording' && Date.now() - this.lastSampleWallTime > 18000 && !this.state.isSignalLost) this.emit({ isSignalLost: true });
+      if (this.state.phase === 'recording' && this.now() - this.lastSampleWallTime > 18000 && !this.state.isSignalLost) this.emit({ isSignalLost: true });
     }, 3000);
   }
   private clearTimers(): void {
@@ -322,38 +355,46 @@ export class TrackingEngine {
   private handleIncomingSample(sample: GpsSample, generation: number): void {
     // The gate is closed synchronously before watch cleanup on Stop.
     if (!this.callbackGateOpen || generation !== this.sessionGeneration || !this.activeMeta || !this.statsAccumulator) return;
+    const now = this.now();
     const invalid = validateGpsSample(sample);
     if (invalid) {
-      this.emit({ error: { code: 'INVALID_SAMPLE', message: invalid, timestamp: Date.now() } });
+      this.emit({ error: { code: 'INVALID_SAMPLE', message: invalid, timestamp: now } });
       return;
     }
-    const now = Date.now();
-    if (sample.timestamp > now + 30_000 || now - sample.timestamp > 120_000) {
+    if (isGpsSampleOutOfFreshnessWindow(sample, now)) {
       this.emit({
         isSignalLost: true,
         error: {
           code: 'INVALID_SAMPLE',
-          message: 'GPS returned an old or future-dated measurement. Waiting for a fresh position.',
+          message: STALE_OR_FUTURE_GPS_MESSAGE,
           timestamp: now,
         },
       });
       return;
     }
-    if (this.state.latestSample && sample.timestamp <= this.state.latestSample.timestamp) return;
+    if (this.seenAheadTimestamps.has(sample.timestamp)) return;
+    const normalizedSample = clampFutureToleranceSample(sample, now);
+    if (this.state.latestSample && normalizedSample.timestamp <= this.state.latestSample.timestamp) return;
+    if (sample.timestamp > now) {
+      this.seenAheadTimestamps.add(sample.timestamp);
+    }
+    for (const ts of this.seenAheadTimestamps) {
+      if (ts <= normalizedSample.timestamp) this.seenAheadTimestamps.delete(ts);
+    }
     const capturedAt = now;
     this.lastSampleWallTime = capturedAt;
-    const { statistics: stats, acceptedPoint } = this.statsAccumulator.pushSample(sample, capturedAt);
+    const { statistics: stats, acceptedPoint } = this.statsAccumulator.pushSample(normalizedSample, capturedAt);
     const checkpoint = applyJourneyStatistics(this.activeMeta, stats);
-    this.capturedSamples.push({ sample, capturedAt, checkpoint });
-    const nextRaw = [...this.state.rawSamples, sample];
+    this.capturedSamples.push({ sample: normalizedSample, capturedAt, checkpoint });
+    const nextRaw = [...this.state.rawSamples, normalizedSample];
     const nextFiltered = acceptedPoint
       ? [...this.state.filteredPoints, acceptedPoint]
       : this.state.filteredPoints;
     this.activeMeta = checkpoint;
     this.emit({
-      latestSample: sample, rawSamples: nextRaw, filteredPoints: nextFiltered,
+      latestSample: normalizedSample, rawSamples: nextRaw, filteredPoints: nextFiltered,
       distanceMeters: stats.distanceMeters, elapsedMs: stats.durationMs,
-      currentSpeedMps: sample.speed, averageSpeedMps: stats.averageSpeedMps,
+      currentSpeedMps: normalizedSample.speed, averageSpeedMps: stats.averageSpeedMps,
       error: null, isSignalLost: false,
     });
     void this.drainWrites().catch(() => {});
@@ -445,7 +486,7 @@ export class TrackingEngine {
       if (this.persistedRevision !== this.capturedSamples.length) throw new StorageConflictError('Persisted sample revision does not match the frozen recording sequence.');
 
       this.finalizationToken ??= makeJourneyId();
-      this.finalizationBoundary ??= Date.now();
+      this.finalizationBoundary ??= this.now();
       const token = this.finalizationToken;
       const boundary = this.finalizationBoundary;
       await this.storage.beginFinalization(this.activeMeta.id, token, this.persistedRevision, boundary);
@@ -491,6 +532,7 @@ export class TrackingEngine {
     this.finalizationBoundary = null;
     this.customFinalName = undefined;
     this.callbackGateOpen = false;
+    this.seenAheadTimestamps.clear();
     this.emit({
       phase: 'idle', activeJourneyId: null, activeJourneyName: null, startedAt: null,
       elapsedMs: 0, distanceMeters: 0, currentSpeedMps: null, averageSpeedMps: null,
@@ -545,6 +587,7 @@ export class TrackingEngine {
     this.stopWatchFn?.();
     this.stopWatchFn = null;
     this.clearTimers();
+    this.seenAheadTimestamps.clear();
   }
 }
 

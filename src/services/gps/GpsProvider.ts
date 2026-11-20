@@ -11,6 +11,7 @@ import type {
   GpsWatchCallbacks,
   GpsWatchOptions,
 } from '../../types/gps';
+import { clampFutureToleranceSample, LIVE_GPS_FUTURE_TOLERANCE_MS } from '../../utils/liveGpsValidation';
 
 const BackgroundGeolocation = registerPlugin<BackgroundGeolocationPlugin>('BackgroundGeolocation');
 
@@ -28,6 +29,52 @@ export function resolveNativeGpsPermissionStatus(permissions: {
   if (permissions.location === 'denied' && permissions.coarseLocation === 'denied') return 'denied';
   if (permissions.location === 'denied' && !permissions.coarseLocation) return 'denied';
   return 'prompt';
+}
+
+export function createNativeSampleDeliverer(
+  targetIntervalMs: number,
+  callbacks: GpsWatchCallbacks,
+  nowProvider: () => number = () => Date.now()
+): (sample: GpsSample) => void {
+  let lastDeliveredAt = 0;
+  const seenAheadTimestamps = new Set<number>();
+  return (sample: GpsSample) => {
+    const now = nowProvider();
+    if (
+      !Number.isFinite(sample.latitude) ||
+      !Number.isFinite(sample.longitude) ||
+      !Number.isFinite(sample.accuracy) ||
+      sample.accuracy < 0 ||
+      !Number.isFinite(sample.timestamp) ||
+      sample.timestamp <= 0
+    ) {
+      callbacks.onError({
+        code: 'INVALID_SAMPLE',
+        message: 'Android returned an invalid location measurement.',
+        timestamp: now,
+      });
+      return;
+    }
+    if (sample.timestamp <= lastDeliveredAt || seenAheadTimestamps.has(sample.timestamp)) return;
+    if (sample.timestamp > now + LIVE_GPS_FUTURE_TOLERANCE_MS) {
+      // Forward future-dated fixes for downstream validation/signal-loss reporting
+      // without latching lastDeliveredAt, so subsequent real-time fixes are not blocked.
+      callbacks.onSample(sample);
+      return;
+    }
+    // Clamp samples within the permitted +30s future tolerance down to wall-clock `now`
+    // so downstream monotonic checks (TrackingEngine, route filtering) do not drop later real-time fixes.
+    const normalizedSample = clampFutureToleranceSample(sample, now);
+    if (lastDeliveredAt && normalizedSample.timestamp - lastDeliveredAt < Math.max(1000, targetIntervalMs)) return;
+    lastDeliveredAt = normalizedSample.timestamp;
+    if (sample.timestamp > now) {
+      seenAheadTimestamps.add(sample.timestamp);
+    }
+    for (const ts of seenAheadTimestamps) {
+      if (ts <= lastDeliveredAt) seenAheadTimestamps.delete(ts);
+    }
+    callbacks.onSample(normalizedSample);
+  };
 }
 
 
@@ -256,7 +303,7 @@ export class CapacitorNativeGpsProvider implements GpsProvider {
         maximumAge: 0,
         enableLocationFallback: true,
       });
-      return mapNativePosition({
+      const mapped = mapNativePosition({
         latitude: position.coords.latitude,
         longitude: position.coords.longitude,
         accuracy: position.coords.accuracy,
@@ -265,6 +312,7 @@ export class CapacitorNativeGpsProvider implements GpsProvider {
         heading: position.coords.heading,
         time: position.timestamp,
       });
+      return clampFutureToleranceSample(mapped, Date.now());
     } catch (error) {
       throw nativeError(error);
     }
@@ -277,18 +325,10 @@ export class CapacitorNativeGpsProvider implements GpsProvider {
 
     let active = true;
     let watcherId: string | null = null;
-    let lastDeliveredAt = 0;
+    const rawDeliver = createNativeSampleDeliverer(options.targetIntervalMs, callbacks);
     const deliver = (sample: GpsSample) => {
       if (!active) return;
-      if (!Number.isFinite(sample.latitude) || !Number.isFinite(sample.longitude) ||
-          !Number.isFinite(sample.accuracy) || sample.accuracy < 0) {
-        callbacks.onError({ code: 'INVALID_SAMPLE', message: 'Android returned an invalid location measurement.', timestamp: Date.now() });
-        return;
-      }
-      if (sample.timestamp <= lastDeliveredAt) return;
-      if (lastDeliveredAt && sample.timestamp - lastDeliveredAt < Math.max(1000, options.targetIntervalMs)) return;
-      lastDeliveredAt = sample.timestamp;
-      callbacks.onSample(sample);
+      rawDeliver(sample);
     };
 
     void (async () => {
@@ -483,21 +523,27 @@ export class DevTestGpsProvider implements GpsProvider {
   readonly kind = 'dev-test-route' as const;
   readonly supportsReliableBackgroundTracking = false;
 
-  private baseTimestamp = Date.now();
+  private lastEmittedTimestamp = 0;
   private cursor = 0;
+  private readonly tickIntervalMs: number;
+
+  constructor(tickIntervalMs = 1200) {
+    this.tickIntervalMs = tickIntervalMs;
+  }
 
   async checkPermission(): Promise<GpsPermissionStatus> {
     return 'granted';
   }
 
   async requestInitialPosition(): Promise<GpsSample> {
-    this.baseTimestamp = Date.now();
+    const now = Date.now();
+    this.lastEmittedTimestamp = Math.max(now, this.lastEmittedTimestamp + 1);
     this.cursor = 0;
     const wp = DEV_TEST_WAYPOINTS[0];
     return {
       latitude: wp.lat,
       longitude: wp.lng,
-      timestamp: this.baseTimestamp,
+      timestamp: this.lastEmittedTimestamp,
       accuracy: wp.acc,
       altitude: wp.alt,
       speed: wp.speed,
@@ -506,19 +552,16 @@ export class DevTestGpsProvider implements GpsProvider {
   }
 
   startWatching(_options: GpsWatchOptions, callbacks: GpsWatchCallbacks): () => void {
-    // Advance every 1.2s in wall-clock time while emitting 5s-spaced journey timestamps
-    // so developers can rapidly test 5s interval recording, route drawing, playback, and multi-visit inspection.
-    const timer = window.setInterval(() => {
+    // Advance every 1.2s in wall-clock time while keeping sample timestamps synchronized
+    // with Date.now() so simulated runs never drift into the future and trigger freshness rejections.
+    const timer = globalThis.setInterval(() => {
       this.cursor = (this.cursor + 1) % DEV_TEST_WAYPOINTS.length;
       const wp = DEV_TEST_WAYPOINTS[this.cursor];
       const prev =
         DEV_TEST_WAYPOINTS[(this.cursor - 1 + DEV_TEST_WAYPOINTS.length) % DEV_TEST_WAYPOINTS.length];
 
-      const sampleTimestamp =
-        this.baseTimestamp + (this.cursor === 0 ? DEV_TEST_WAYPOINTS.length : this.cursor) * 5000;
-      if (this.cursor === 0) {
-        this.baseTimestamp = sampleTimestamp;
-      }
+      const sampleTimestamp = Math.max(Date.now(), this.lastEmittedTimestamp + 1);
+      this.lastEmittedTimestamp = sampleTimestamp;
 
       const dLat = wp.lat - prev.lat;
       const dLng = wp.lng - prev.lng;
@@ -533,10 +576,10 @@ export class DevTestGpsProvider implements GpsProvider {
         speed: wp.speed,
         heading,
       });
-    }, 1200);
+    }, this.tickIntervalMs);
 
     return () => {
-      window.clearInterval(timer);
+      globalThis.clearInterval(timer);
     };
   }
 }

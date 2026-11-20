@@ -35,3 +35,19 @@ export function validateLiveGpsSample(sample: GpsSample, now = Date.now()): stri
   }
   return null;
 }
+
+/**
+ * Clamps slightly future-dated timestamps within the permitted +30s tolerance
+ * down to wall-clock `now`, preventing them from blocking subsequent real-time
+ * samples while leaving normal (<= now) and invalid (> now + 30s) timestamps untouched.
+ */
+export function clampFutureToleranceSample(sample: GpsSample, now = Date.now()): GpsSample {
+  if (
+    !Number.isFinite(sample.timestamp) ||
+    sample.timestamp <= now ||
+    sample.timestamp > now + LIVE_GPS_FUTURE_TOLERANCE_MS
+  ) {
+    return sample;
+  }
+  return { ...sample, timestamp: now };
+}
