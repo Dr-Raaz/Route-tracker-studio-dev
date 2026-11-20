@@ -128,14 +128,14 @@ export const NavShell: React.FC<NavShellProps> = ({
         </div>
       </header>
 
-      <main className="flex-1 min-h-0 relative overflow-hidden pb-16 md:pb-0">
+      <main className="flex-1 min-h-0 relative overflow-hidden pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:pb-0">
         {children}
       </main>
 
-      {/* Five equal-width, full-height touch targets retain the existing 64px mobile bar. */}
+      {/* Floating glass navigation pill; safe-area spacing keeps it above Android system navigation. */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/78 dark:bg-slate-900/95 backdrop-blur-xl border-t border-white/80 dark:border-slate-800 shadow-[0_-6px_22px_rgba(15,23,42,0.06)] grid grid-cols-5 items-center"
+        className="md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 h-[66px] w-[calc(100%-28px)] max-w-[390px] rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-5 items-center px-1.5"
       >
         {mobileNavItems.map(({ route, label, icon: Icon }) => (
           <button
@@ -144,10 +144,10 @@ export const NavShell: React.FC<NavShellProps> = ({
             onClick={() => onNavigate(route)}
             aria-label={route === 'history' ? `History, ${journeyCount} journeys` : route === 'live' ? 'Live Track' : route === 'friends' ? 'Connect Friends' : route === 'profile' ? 'My Profile' : 'Chat'}
             aria-current={selectedRoute === route ? 'page' : undefined}
-            className={`h-full min-h-[44px] min-w-0 flex flex-col items-center justify-center gap-0.5 transition-colors ${
+            className={`h-[54px] min-h-[44px] min-w-0 mx-0.5 rounded-full flex flex-col items-center justify-center gap-0.5 transition-all ${
               selectedRoute === route
-                ? 'text-blue-600 dark:text-blue-400'
-                : 'text-slate-500 dark:text-slate-400'
+                ? 'text-blue-600 dark:text-blue-300 bg-blue-500/10 dark:bg-blue-400/12'
+                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-500/5'
             }`}
           >
             <span className="relative flex items-center justify-center h-5">
