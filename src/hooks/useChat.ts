@@ -379,6 +379,31 @@ export function useChat(
         await refreshConversations();
         if (generation !== generationRef.current) return null;
 
+        // A conversation previously cleared only for this account is intentionally
+        // omitted from the server list until new activity. Explicitly reopening it
+        // should still open a blank/new-history thread without restoring old messages.
+        setConversations((prev) => {
+          if (prev.some((item) => item.conversationId === summary.conversationId)) return prev;
+          return sortConversationsForList([
+            ...prev,
+            {
+              conversationId: summary.conversationId,
+              peerUserId: summary.peerUserId,
+              peerUsername: summary.peerUsername,
+              peerDisplayName: summary.peerDisplayName,
+              isFriend: summary.isFriend,
+              lastMessageId: null,
+              lastMessageSenderId: null,
+              lastMessageBody: null,
+              lastMessageCreatedAt: null,
+              lastReadAt: null,
+              unreadCount: 0,
+              createdAt: summary.createdAt,
+              mutedUntil: null,
+            },
+          ]);
+        });
+
         await selectConversation(summary.conversationId);
         if (generation !== generationRef.current) return null;
 
