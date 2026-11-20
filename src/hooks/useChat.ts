@@ -306,6 +306,16 @@ export function useChat(
         event.kind !== 'read_updated' &&
         event.conversationId === selectedConversationIdRef.current
       ) {
+        if (event.kind === 'message_deleted' && event.messageId) {
+          setThreadsById((prev) => {
+            const thread = prev[event.conversationId];
+            if (!thread) return prev;
+            return {
+              ...prev,
+              [event.conversationId]: { ...thread, messages: thread.messages.filter((message) => message.id !== event.messageId) },
+            };
+          });
+        }
         const shouldMarkRead = event.kind === 'message_created' && isConversationPaneVisible(activeRouteRef.current);
         void loadLatestMessagesForConversation(event.conversationId, {
           showSpinner: false,
