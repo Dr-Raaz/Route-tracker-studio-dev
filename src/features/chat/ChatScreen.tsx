@@ -254,7 +254,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,360px)_minmax(0,1fr)] gap-3 flex-1 min-h-[420px]">
           <section
             aria-label="Conversations"
-            className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg overflow-hidden flex flex-col"
+            className="rounded-3xl bg-transparent border-0 shadow-none overflow-hidden flex flex-col md:bg-white/75 md:dark:bg-slate-950/70 md:backdrop-blur-2xl md:border md:border-white/70 md:dark:border-white/10 md:shadow-lg"
           >
             <div className="px-3.5 py-2.5 border-b border-white/60 dark:border-white/10 flex items-center justify-between gap-3 shrink-0">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Conversations</h2>
