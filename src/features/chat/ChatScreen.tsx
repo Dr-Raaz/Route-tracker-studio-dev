@@ -166,10 +166,10 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
     <div
       ref={pageScrollRef}
       onScroll={saveScrollPosition}
-      className="h-full w-full overflow-y-auto pt-[10mm] md:pt-0 bg-slate-50 dark:bg-slate-950"
+      className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950"
       data-testid="chat-screen"
     >
-      <div className="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4 h-full flex flex-col">
+      <div className="max-w-6xl mx-auto px-3 sm:px-6 pt-[10mm] pb-4 md:py-7 space-y-4 h-full flex flex-col">
         <div className="shrink-0">
           <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
             Chat
