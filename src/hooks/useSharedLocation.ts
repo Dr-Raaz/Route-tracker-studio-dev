@@ -99,7 +99,6 @@ export function useSharedLocation(
       }
       if (sample.timestamp <= lastPublishedSampleTimestampRef.current) return;
       if (now - lastPublishedAtRef.current < 5000) return;
-      lastPublishedSampleTimestampRef.current = sample.timestamp;
       publishInFlightRef.current = true;
       try {
         await Promise.all(sessionsToPublish.map((activeSession) => publishLiveLocation(supabaseClient!, activeSession.sessionId, {
@@ -112,6 +111,7 @@ export function useSharedLocation(
         })));
         if (active) {
           lastPublishedAtRef.current = now;
+          lastPublishedSampleTimestampRef.current = sample.timestamp;
           setPublishError(null);
         }
       } catch (err) {
