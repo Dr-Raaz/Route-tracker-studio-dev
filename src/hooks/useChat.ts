@@ -466,6 +466,14 @@ export function useChat(
     if (!eligible || !client || !conversationId || !messageId) return false;
     try {
       await deleteChatMessageRpc(client, messageId, forBoth);
+      setThreadsById((prev) => {
+        const thread = prev[conversationId];
+        if (!thread) return prev;
+        return {
+          ...prev,
+          [conversationId]: { ...thread, messages: thread.messages.filter((message) => message.id !== messageId) },
+        };
+      });
       await Promise.all([
         loadLatestMessagesForConversation(conversationId, { showSpinner: false, markRead: false }),
         refreshConversations(),
