@@ -129,14 +129,13 @@ export const NavShell: React.FC<NavShellProps> = ({
         </div>
       </header>
 
-      {/* Mobile spacer: the lower half fades out without blurring the app content. */}
-      <div
-        aria-hidden="true"
-        className="md:hidden relative h-[10mm] min-h-[10mm] w-full shrink-0 bg-[linear-gradient(to_bottom,rgba(51,65,85,0.35)_0%,rgba(51,65,85,0.35)_50%,transparent_100%)] dark:bg-[linear-gradient(to_bottom,rgba(30,41,59,0.45)_0%,rgba(30,41,59,0.45)_50%,transparent_100%)] backdrop-blur-xl shadow-[0_3px_14px_rgba(15,23,42,0.08)]"
-      />
-
       <main className="flex-1 min-h-0 relative overflow-hidden pb-0">
         {children}
+        {/* Fixed glass fade: scrolling content moves underneath and blends through it. */}
+        <div
+          aria-hidden="true"
+          className="md:hidden pointer-events-none absolute top-0 left-0 right-0 z-40 h-[10mm] min-h-[10mm] bg-[linear-gradient(to_bottom,rgba(51,65,85,0.35)_0%,rgba(51,65,85,0.35)_50%,transparent_100%)] dark:bg-[linear-gradient(to_bottom,rgba(30,41,59,0.45)_0%,rgba(30,41,59,0.45)_50%,transparent_100%)] backdrop-blur-xl shadow-[0_3px_14px_rgba(15,23,42,0.08)]"
+        />
       </main>
 
       {/* Floating glass navigation pill; safe-area spacing keeps it above Android system navigation. */}
