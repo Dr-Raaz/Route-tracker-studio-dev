@@ -9,6 +9,7 @@ import {
 } from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import type { ThemeMode } from '../../types/settings';
+import type { GpsPermissionStatus } from '../../types/gps';
 import type { LiveLocation, LocationShareSession } from '../../services/locationSharing/locationSharingService';
 
 setWorkerUrl(maplibreWorkerUrl);
@@ -20,6 +21,7 @@ interface SharedLocationMapProps {
   locations: readonly LiveLocation[];
   isLoading: boolean;
   isPublishing: boolean;
+  permissionStatus?: GpsPermissionStatus;
   error: string | null;
   isEnding?: boolean;
   onEndLocationShare?: (sessionId: string) => Promise<unknown>;
@@ -60,6 +62,7 @@ export function SharedLocationMap({
   locations,
   isLoading,
   isPublishing,
+  permissionStatus = 'unknown',
   error,
   isEnding = false,
   onEndLocationShare,
@@ -374,6 +377,11 @@ export function SharedLocationMap({
 
       <div className="relative flex-1 min-h-0">
         <div ref={mapElementRef} className="absolute inset-0" />
+        {permissionStatus === 'approximate' && (
+          <div role="status" className="absolute top-3 left-3 right-14 z-10 p-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 shadow-md">
+            Approximate location is enabled. Your friend may see a less precise position. Enable Precise location in Android app permissions for better accuracy.
+          </div>
+        )}
         {tilesUnavailable && (
           <div className="absolute top-3 left-3 right-3 z-10 p-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 flex items-center gap-2">
             <WifiOff className="w-4 h-4 shrink-0" /> Map tiles unavailable. Location updates may still work.
