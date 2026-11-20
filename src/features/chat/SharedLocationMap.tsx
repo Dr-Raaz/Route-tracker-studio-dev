@@ -20,6 +20,8 @@ interface SharedLocationMapProps {
   isLoading: boolean;
   isPublishing: boolean;
   error: string | null;
+  isEnding?: boolean;
+  onEndLocationShare?: (sessionId: string) => Promise<unknown>;
   onBack: () => void;
 }
 
@@ -42,6 +44,8 @@ export function SharedLocationMap({
   isLoading,
   isPublishing,
   error,
+  isEnding = false,
+  onEndLocationShare,
   onBack,
 }: SharedLocationMapProps) {
   const mapElementRef = useRef<HTMLDivElement | null>(null);
@@ -177,9 +181,22 @@ export function SharedLocationMap({
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Shared live map</h2>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">You and {peerName}</p>
         </div>
-        <span className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" /> Sharing active
-        </span>
+        <button
+          type="button"
+          disabled={isEnding || !onEndLocationShare}
+          onClick={async () => {
+            if (!onEndLocationShare || isEnding) return;
+            if (!window.confirm('End live location sharing for both you and this friend?')) return;
+            const result = await onEndLocationShare(session.sessionId);
+            if (result) onBack();
+          }}
+          className="shrink-0 min-h-[40px] px-3 rounded-xl bg-gradient-to-br from-rose-100/90 via-rose-200/65 to-white/35 dark:from-rose-500/30 dark:via-rose-600/20 dark:to-white/5 backdrop-blur-2xl border border-rose-300/75 dark:border-rose-300/30 shadow-[0_8px_24px_rgba(225,29,72,0.18),inset_0_1px_0_rgba(255,255,255,0.8)] text-rose-800 dark:text-rose-100 hover:from-rose-200/95 hover:via-rose-300/70 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition-all inline-flex items-center justify-center gap-1.5"
+          aria-label="End location sharing"
+          data-testid="end-location-sharing-btn"
+        >
+          {isEnding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className="w-3.5 h-3.5" />}
+          <span className="text-[11px] font-semibold whitespace-nowrap">{isEnding ? 'Ending…' : 'End sharing'}</span>
+        </button>
       </header>
 
       <div className="relative flex-1 min-h-0">
