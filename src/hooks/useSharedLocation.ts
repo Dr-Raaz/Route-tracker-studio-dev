@@ -8,6 +8,7 @@ import {
   toUserFacingLocationSharingError,
 } from '../services/locationSharing/locationSharingService';
 import { supabaseClient } from '../services/supabase/client';
+import { platformGpsProvider } from '../services/gps/GpsProvider';
 
 export interface SharedLocationState {
   locations: LiveLocation[];
@@ -63,29 +64,24 @@ export function useSharedLocation(
       return;
     }
 
-    if (!navigator.geolocation) {
-      setPublishError('This browser does not support live location sharing.');
-      return;
-    }
-
     const sessionsToPublish = publishableSessions.filter((item) => !pauseStates[`${item.sessionId}:${currentUserId}`]);
     if (sessionsToPublish.length === 0) return;
     let active = true;
     setIsPublishing(true);
 
-    const publish = async (position: GeolocationPosition) => {
+    const publish = async (sample: import('../types/gps').GpsSample) => {
       if (!active || publishInFlightRef.current) return;
       const now = Date.now();
       if (now - lastPublishedAtRef.current < 5000) return;
       publishInFlightRef.current = true;
       try {
         await Promise.all(sessionsToPublish.map((activeSession) => publishLiveLocation(supabaseClient!, activeSession.sessionId, {
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
-          accuracy: Number.isFinite(position.coords.accuracy) ? position.coords.accuracy : null,
-          heading: Number.isFinite(position.coords.heading) ? position.coords.heading : null,
-          speed: Number.isFinite(position.coords.speed) ? position.coords.speed : null,
-          capturedAt: new Date(position.timestamp || now).toISOString(),
+          latitude: sample.latitude,
+          longitude: sample.longitude,
+          accuracy: Number.isFinite(sample.accuracy) ? sample.accuracy : null,
+          heading: sample.heading,
+          speed: sample.speed,
+          capturedAt: new Date(sample.timestamp || now).toISOString(),
         })));
         if (active) {
           lastPublishedAtRef.current = now;
@@ -98,24 +94,26 @@ export function useSharedLocation(
       }
     };
 
-    const watchId = navigator.geolocation.watchPosition(
-      (position) => void publish(position),
-      (geoError) => {
+    const stopWatching = platformGpsProvider.startWatching({
+      targetIntervalMs: 5000,
+      highAccuracy: true,
+      background: platformGpsProvider.supportsReliableBackgroundTracking,
+      backgroundTitle: 'Wayline GPS is sharing your location',
+      backgroundMessage: 'Your live location is being shared with your selected friend. Open Wayline GPS to stop sharing.',
+      distanceFilterMeters: 3,
+    }, {
+      onSample: (sample) => void publish(sample),
+      onError: (gpsError) => {
         if (!active) return;
-        if (geoError.code === geoError.PERMISSION_DENIED) {
-          setPublishError('Location permission is blocked. Allow location access in your browser settings to share your position.');
-        } else if (geoError.code === geoError.POSITION_UNAVAILABLE) {
-          setPublishError('Your current location is temporarily unavailable.');
-        } else {
-          setPublishError('Could not get your location. Check your GPS signal and try again.');
-        }
+        setPublishError(gpsError.code === 'PERMISSION_DENIED'
+          ? 'Location permission is blocked. Allow precise location access in Android settings to share your position.'
+          : gpsError.message || 'Could not get your location. Check GPS signal and try again.');
       },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
-    );
+    });
 
     return () => {
       active = false;
-      navigator.geolocation.clearWatch(watchId);
+      stopWatching();
     };
   }, [currentUserId, publishableSessionIds, ownPausedSessionIds, pauseRevision]);
 
