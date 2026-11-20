@@ -9,6 +9,7 @@ import {
 } from '../services/locationSharing/locationSharingService';
 import { supabaseClient } from '../services/supabase/client';
 import { platformGpsProvider } from '../services/gps/GpsProvider';
+import type { GpsPermissionStatus } from '../types/gps';
 
 export interface SharedLocationState {
   locations: LiveLocation[];
@@ -17,6 +18,7 @@ export interface SharedLocationState {
   error: string | null;
   pauseStates: Record<string, boolean>;
   isOwnLocationPaused: boolean;
+  permissionStatus: GpsPermissionStatus;
   setLocationPaused: (paused: boolean) => Promise<boolean>;
 }
 
@@ -33,6 +35,7 @@ export function useSharedLocation(
   const [readError, setReadError] = useState<string | null>(null);
   const [pauseStates, setPauseStates] = useState<Record<string, boolean>>({});
   const [pauseRevision, setPauseRevision] = useState(0);
+  const [permissionStatus, setPermissionStatus] = useState<GpsPermissionStatus>('unknown');
   const lastPublishedAtRef = useRef(0);
   const publishInFlightRef = useRef(false);
   const hasLoadedLocationsRef = useRef(false);
@@ -53,6 +56,20 @@ export function useSharedLocation(
       return false;
     }
   }, [session?.sessionId, currentUserId]);
+
+  useEffect(() => {
+    let active = true;
+    if (publishableSessions.length > 0 && currentUserId) {
+      void platformGpsProvider.checkPermission().then((status) => {
+        if (active) setPermissionStatus(status);
+      }).catch(() => {
+        if (active) setPermissionStatus('unknown');
+      });
+    } else {
+      setPermissionStatus('unknown');
+    }
+    return () => { active = false; };
+  }, [currentUserId, publishableSessionIds]);
 
   useEffect(() => {
     setIsPublishing(false);
@@ -197,5 +214,5 @@ export function useSharedLocation(
     };
   }, [refreshEnabled, session?.isActive, session?.sessionId, session?.status]);
 
-  return { locations, isPublishing, isLoading, error: publishError ?? readError, pauseStates, isOwnLocationPaused: Boolean(session && currentUserId && pauseStates[`${session.sessionId}:${currentUserId}`]), setLocationPaused };
+  return { locations, isPublishing, isLoading, error: publishError ?? readError, pauseStates, isOwnLocationPaused: Boolean(session && currentUserId && pauseStates[`${session.sessionId}:${currentUserId}`]), permissionStatus, setLocationPaused };
 }
