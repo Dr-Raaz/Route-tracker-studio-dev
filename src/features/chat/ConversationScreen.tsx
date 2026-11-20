@@ -294,6 +294,20 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     }
   };
 
+  const handleCancelLocationShareRequest = async () => {
+    if (
+      !onEndLocationShare ||
+      isSubmittingLocationShare ||
+      shareView.kind !== 'pending_outgoing'
+    ) {
+      return;
+    }
+    const result = await onEndLocationShare(shareView.session.id);
+    if (result) {
+      setIsSharePopupOpen(false);
+    }
+  };
+
   const peerTitle = conversation
     ? conversation.peerDisplayName || `@${conversation.peerUsername}`
     : 'Conversation';
@@ -754,9 +768,31 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             Live location sharing is currently active with {peerTitle}.
                           </p>
                         ) : shareView.kind === 'pending_outgoing' ? (
-                          <p className="text-xs text-center text-amber-700 dark:text-amber-300">
-                            Your location-sharing request is already pending response.
-                          </p>
+                          <>
+                            <p className="text-xs text-center text-amber-700 dark:text-amber-300">
+                              Your location-sharing request is waiting for {peerTitle}.
+                            </p>
+                            <button
+                              type="button"
+                              disabled={isSubmittingLocationShare || !onEndLocationShare}
+                              onClick={() => void handleCancelLocationShareRequest()}
+                              tabIndex={isSharePopupOpen ? 0 : -1}
+                              className="w-full min-h-[42px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-rose-600/20"
+                              data-testid="location-share-cancel-btn"
+                            >
+                              {isSubmittingLocationShare ? (
+                                <>
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  <span>Cancelling…</span>
+                                </>
+                              ) : (
+                                <>
+                                  <X className="w-3.5 h-3.5" />
+                                  <span>Cancel Location Request</span>
+                                </>
+                              )}
+                            </button>
+                          </>
                         ) : shareView.kind === 'pending_incoming' ? (
                           <p className="text-xs text-center text-blue-700 dark:text-blue-300">
                             Respond to the incoming request above to accept or decline.
