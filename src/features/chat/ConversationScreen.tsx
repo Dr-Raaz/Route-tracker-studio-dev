@@ -221,11 +221,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
   const conversationPanel = (
     <section
-      className="min-h-[360px] h-full rounded-3xl bg-transparent flex flex-col gap-2.5 overflow-hidden"
+      className="relative min-h-[360px] h-full rounded-3xl bg-transparent overflow-hidden"
       aria-label="Conversation"
       data-testid="conversation-panel"
     >
-      <div className="min-h-[64px] mx-1 flex items-center gap-2.5 shrink-0">
+      <div className="absolute top-2 left-1 right-1 z-30 min-h-[64px] mx-1 flex items-center gap-2.5">
         {onBack && (
           <button
             type="button"
@@ -262,6 +262,14 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         </div>
       </div>
 
+      <div
+        ref={scrollContainerRef}
+        className="absolute inset-0 min-h-0 overflow-y-auto overscroll-contain px-3 pt-[76px] pb-[84px] sm:px-4 sm:pt-[84px] sm:pb-[88px] flex flex-col gap-2.5"
+        data-testid="conversation-messages-scroll"
+        onPointerDown={(event) => {
+          if (event.target === event.currentTarget) messageInputRef.current?.blur();
+        }}
+      >
       {error && (
         <div
           role="alert"
@@ -421,14 +429,6 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         </div>
       )}
 
-      <div
-        ref={scrollContainerRef}
-        className="flex-1 min-h-[200px] overflow-y-auto px-3 py-3 sm:p-4 flex flex-col gap-2.5"
-        data-testid="conversation-messages-scroll"
-        onPointerDown={(event) => {
-          if (event.target === event.currentTarget) messageInputRef.current?.blur();
-        }}
-      >
         {!conversation ? (
           <div className="flex-1 flex items-center justify-center p-6 text-center">
             <div className="max-w-xs">
@@ -516,7 +516,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         )}
       </div>
 
-      <div className="mx-1 shrink-0">
+      <div className="absolute bottom-2 left-1 right-1 z-30 mx-1">
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && (
             <div ref={sharePopupContainerRef} className="relative shrink-0">
