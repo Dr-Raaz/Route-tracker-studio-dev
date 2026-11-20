@@ -152,11 +152,16 @@ begin
   if pg_catalog.char_length(v_body) not between 1 and 2000 then
     raise exception using errcode = '23514', message = 'Message must be between 1 and 2000 characters.';
   end if;
-  select * into v_conv from public.conversations c where c.id = p_conversation_id for update;
+  select * into v_conv from public.conversations c where c.id = p_conversation_id;
   if not found then raise exception using errcode = 'P0002', message = 'Conversation not found.'; end if;
   if v_conv.user_low <> v_uid and v_conv.user_high <> v_uid then
     raise exception using errcode = '42501', message = 'Not a conversation participant.';
   end if;
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('friend_pair:' || v_conv.user_low::text || ':' || v_conv.user_high::text, 0)
+  );
+  select * into v_conv from public.conversations c where c.id = p_conversation_id for update;
+  if not found then raise exception using errcode = 'P0002', message = 'Conversation not found.'; end if;
   v_peer := case when v_conv.user_low = v_uid then v_conv.user_high else v_conv.user_low end;
   if not exists (select 1 from public.friendships f where f.user_low = v_conv.user_low and f.user_high = v_conv.user_high) then
     raise exception using errcode = '42501', message = 'You can only send messages to active friends.';
@@ -196,6 +201,9 @@ begin
   if v_uid is null
      or not (select public.is_verified_profile_owner())
      or not exists (select 1 from public.profiles p where p.user_id = v_uid) then raise exception using errcode='42501',message='Verified account required.'; end if;
+  select m.* into v_msg from public.messages m where m.id=p_message_id;
+  if not found then return true; end if;
+  perform 1 from public.conversations c where c.id=v_msg.conversation_id for update;
   select m.* into v_msg from public.messages m where m.id=p_message_id;
   if not found then return true; end if;
   if not exists(select 1 from public.conversations c where c.id=v_msg.conversation_id and (c.user_low=v_uid or c.user_high=v_uid)) then
@@ -247,7 +255,7 @@ begin
   if v_uid is null
      or not (select public.is_verified_profile_owner())
      or not exists (select 1 from public.profiles p where p.user_id = v_uid) then raise exception using errcode='42501',message='Verified account required.'; end if;
-  select * into v_conv from public.conversations c where c.id=p_conversation_id;
+  select * into v_conv from public.conversations c where c.id=p_conversation_id for update;
   if not found then return true; end if;
   if v_conv.user_low<>v_uid and v_conv.user_high<>v_uid then raise exception using errcode='42501',message='Not a conversation participant.'; end if;
   v_peer:=case when v_conv.user_low=v_uid then v_conv.user_high else v_conv.user_low end;
