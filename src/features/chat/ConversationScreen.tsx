@@ -697,7 +697,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   return (
     <>
       <div
-        className="h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-200 dark:bg-slate-950"
+        className="h-full w-full overflow-y-auto bg-slate-200 dark:bg-slate-950"
         data-testid="conversation-screen"
       >
         <div className="max-w-4xl mx-auto px-2.5 sm:px-6 pt-2.5 sm:pt-4 pb-3 h-full">
