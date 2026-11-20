@@ -145,6 +145,9 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   const access = getChatAccessState(auth);
   const canUse = access.kind === 'ready';
   const currentUserId = auth.userId ?? null;
+  const incomingLocationRequests = canUse && currentUserId
+    ? locationShareSessions.filter((session) => session.status === 'pending' && session.recipientId === currentUserId && session.canAccept && session.canDecline)
+    : [];
   const activeShareByPeer = getActiveLocationShareSessionByPeer(locationShareSessions);
   const orderedConversations = sortConversationsForList(conversations, {
     activeSessionsByPeer: activeShareByPeer,
@@ -328,6 +331,36 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                   </div>
                 ) : (
                   <>
+                    {incomingLocationRequests.length > 0 && (
+                      <section className="p-3 space-y-2" aria-label="Incoming location requests" data-testid="incoming-location-requests">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-xs font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">Location requests</h3>
+                          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-bold inline-flex items-center justify-center">{incomingLocationRequests.length}</span>
+                        </div>
+                        {incomingLocationRequests.map((session) => {
+                          const requesterName = session.peerDisplayName || `@${session.peerUsername}`;
+                          return (
+                            <article key={session.sessionId} className="p-3 rounded-2xl bg-blue-50/85 dark:bg-blue-950/45 border border-blue-200/80 dark:border-blue-800/70 shadow-sm space-y-2.5" data-testid={`incoming-location-request-${session.sessionId}`}>
+                              <div className="flex items-start gap-2.5">
+                                <div className="w-9 h-9 rounded-xl bg-blue-100 dark:bg-blue-900/70 text-blue-700 dark:text-blue-300 flex items-center justify-center shrink-0"><MapPin className="w-4 h-4" /></div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-semibold text-blue-950 dark:text-blue-100 truncate">{requesterName}</p>
+                                  <p className="mt-0.5 text-[11px] leading-relaxed text-blue-900/80 dark:text-blue-100/80">Wants to share live location with you. No location is shared unless you accept.</p>
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <button type="button" disabled={isOpeningConversation} onClick={() => void (async () => { const opened = await onOpenConversationWithFriend(session.peerUserId); if (opened && !isDesktopLayout()) onOpenConversation(); })()} className="min-h-9 px-3 rounded-xl text-[11px] font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 disabled:opacity-50">Open chat</button>
+                                <div className="flex items-center gap-2">
+                                  <button type="button" disabled={isSubmittingLocationShare} onClick={() => void onDeclineLocationShare?.(session.sessionId)} className="min-h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-800 disabled:opacity-50">Decline</button>
+                                  <button type="button" disabled={isSubmittingLocationShare} onClick={() => void onAcceptLocationShare?.(session.sessionId)} className="min-h-9 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold shadow-sm disabled:opacity-50">Accept</button>
+                                </div>
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </section>
+                    )}
+
                     {orderedConversations.length > 0 && (
                       <ul className="p-2.5 space-y-2" data-testid="conversations-list">
                         {orderedConversations.map((conv) => {
