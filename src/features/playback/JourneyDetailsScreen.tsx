@@ -310,7 +310,7 @@ export const JourneyDetailsScreen: React.FC<JourneyDetailsScreenProps> = ({
 
   return (
     <div
-      className="h-full w-full flex flex-col bg-slate-50 dark:bg-slate-950 overflow-hidden"
+      className="h-full w-full flex flex-col pt-[10mm] md:pt-0 bg-slate-50 dark:bg-slate-950 overflow-hidden"
       data-testid="journey-details-screen"
     >
       {actionError && (
@@ -419,7 +419,7 @@ export const JourneyDetailsScreen: React.FC<JourneyDetailsScreenProps> = ({
         />
 
         {/* Discovery Hint / Inspection Popup */}
-        <div className="absolute top-3 left-3 right-16 sm:right-auto z-20 max-w-sm pointer-events-none">
+        <div className="absolute top-[calc(10mm+12px)] md:top-3 left-3 right-16 sm:right-auto z-20 max-w-sm pointer-events-none">
           {inspection ? (
             <div className="pointer-events-auto">
               <RouteInspectorPopup
