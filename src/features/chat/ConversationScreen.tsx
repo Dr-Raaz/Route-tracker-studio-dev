@@ -640,7 +640,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </div>
           )}
 
-          <div className="min-w-0 flex-1 flex items-center gap-1.5 p-1 rounded-2xl bg-white/70 dark:bg-slate-900/70 border border-white/70 dark:border-white/10">
+          <div className="min-w-0 flex-1">
           <label htmlFor={inputId} className="sr-only">
             Message
           </label>
@@ -660,14 +660,14 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   : `Message @${conversation.peerUsername}`
             }
             autoComplete="off"
-            className="min-w-0 flex-1 min-h-[40px] px-3 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
+            className="w-full min-w-0 min-h-[42px] px-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
           />
           <button
             type="submit"
             onPointerDown={(event) => event.preventDefault()}
             disabled={!canSubmit}
             aria-label="Send message"
-            className="w-10 h-10 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0"
+            className="w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
           >
             {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
           </button>
