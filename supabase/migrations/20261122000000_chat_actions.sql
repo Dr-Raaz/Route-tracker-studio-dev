@@ -58,10 +58,10 @@ begin
     m.reply_to_message_id,
     case when rm.id is not null and not exists (
       select 1 from public.message_user_deletions rd where rd.message_id = rm.id and rd.user_id = v_uid
-    ) then rm.body else null end,
+    ) and (v_hidden_before is null or rm.created_at > v_hidden_before) then rm.body else null end,
     case when rm.id is not null and not exists (
       select 1 from public.message_user_deletions rd where rd.message_id = rm.id and rd.user_id = v_uid
-    ) then rm.sender_id else null end
+    ) and (v_hidden_before is null or rm.created_at > v_hidden_before) then rm.sender_id else null end
   from public.messages m
   left join public.messages rm on rm.id = m.reply_to_message_id and rm.conversation_id = m.conversation_id
   where m.conversation_id = p_conversation_id
