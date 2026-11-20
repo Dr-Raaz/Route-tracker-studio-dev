@@ -344,9 +344,83 @@ export class CapacitorNativeGpsProvider implements GpsProvider {
 }
 
 export const capacitorNativeGpsProvider = new CapacitorNativeGpsProvider();
-export const platformGpsProvider: GpsProvider = Capacitor.isNativePlatform()
+
+/**
+ * Multiplexes route recording and live sharing onto one physical location
+ * watcher. This avoids creating duplicate high-accuracy GPS requests when
+ * both features are active at the same time.
+ */
+class SharedGpsProvider implements GpsProvider {
+  readonly kind: GpsProvider['kind'];
+  readonly supportsReliableBackgroundTracking: boolean;
+  private readonly listeners = new Map<number, { options: GpsWatchOptions; callbacks: GpsWatchCallbacks }>();
+  private nextListenerId = 1;
+  private stopSource: (() => void) | null = null;
+  private activeConfig = '';
+
+  constructor(private readonly source: GpsProvider) {
+    this.kind = source.kind;
+    this.supportsReliableBackgroundTracking = source.supportsReliableBackgroundTracking;
+  }
+
+  checkPermission(): Promise<GpsPermissionStatus> {
+    return this.source.checkPermission();
+  }
+
+  requestInitialPosition(): Promise<GpsSample> {
+    return this.source.requestInitialPosition();
+  }
+
+  startWatching(options: GpsWatchOptions, callbacks: GpsWatchCallbacks): () => void {
+    const id = this.nextListenerId++;
+    this.listeners.set(id, { options, callbacks });
+    this.reconcile();
+
+    return () => {
+      this.listeners.delete(id);
+      this.reconcile();
+    };
+  }
+
+  private reconcile(): void {
+    if (this.listeners.size === 0) {
+      this.stopSource?.();
+      this.stopSource = null;
+      this.activeConfig = '';
+      return;
+    }
+
+    const entries = [...this.listeners.values()];
+    const aggregate: GpsWatchOptions = {
+      targetIntervalMs: Math.min(...entries.map((entry) => entry.options.targetIntervalMs)),
+      highAccuracy: entries.some((entry) => entry.options.highAccuracy),
+      background: entries.some((entry) => entry.options.background),
+      backgroundTitle: entries.find((entry) => entry.options.background)?.options.backgroundTitle,
+      backgroundMessage: entries.find((entry) => entry.options.background)?.options.backgroundMessage,
+      distanceFilterMeters: Math.min(...entries.map((entry) => entry.options.distanceFilterMeters ?? 0)),
+    };
+    const config = JSON.stringify(aggregate);
+    if (config === this.activeConfig) return;
+
+    this.stopSource?.();
+    this.stopSource = null;
+    this.activeConfig = config;
+    this.stopSource = this.source.startWatching(aggregate, {
+      onSample: (sample) => {
+        for (const listener of [...this.listeners.values()]) listener.callbacks.onSample(sample);
+      },
+      onError: (error) => {
+        for (const listener of [...this.listeners.values()]) listener.callbacks.onError(error);
+      },
+    });
+  }
+}
+
+const selectedGpsProvider: GpsProvider = Capacitor.isNativePlatform()
   ? capacitorNativeGpsProvider
   : browserGeolocationProvider;
+
+export const platformGpsProvider: GpsProvider = new SharedGpsProvider(selectedGpsProvider);
 
 /**
  * Predefined coastal out-and-back / loop path in San Francisco (Crissy Field / Marina Green)
