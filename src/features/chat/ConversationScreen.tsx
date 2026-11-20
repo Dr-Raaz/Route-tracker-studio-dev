@@ -50,7 +50,7 @@ export interface ConversationScreenProps {
   onDeleteMessage?: (messageId: string, forBoth: boolean) => Promise<boolean>;
   onDeleteConversation?: (forBoth: boolean) => Promise<boolean>;
   onSetConversationMute?: (mutedUntil: string | null) => Promise<boolean>;
-  onRemoveFriend?: (friendUserId: string) => Promise<unknown>;
+  onRemoveFriend?: (friendUserId: string, username: string) => Promise<boolean>;
   onRequestLocationShare?: () => Promise<unknown>;
   onAcceptLocationShare?: (sessionId: string) => Promise<unknown>;
   onDeclineLocationShare?: (sessionId: string) => Promise<unknown>;
@@ -314,7 +314,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Delete this conversation for you? The other person will keep their chat.')) void handleDeleteConversation(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-4 h-4" />Delete chat for me</button>
               <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Permanently delete this entire conversation for both accounts? This cannot be undone.')) void handleDeleteConversation(true); }} className="w-full px-3 py-2 rounded-xl text-left text-xs text-rose-600 flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-4 h-4" />Delete chat for both</button>
               {conversation.isFriend && (
-                <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Remove this person from your friends?')) void onRemoveFriend?.(conversation.peerUserId); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><UserMinus className="w-4 h-4" />Remove friend</button>
+                <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Remove this person from your friends?')) void onRemoveFriend?.(conversation.peerUserId, conversation.peerUsername); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><UserMinus className="w-4 h-4" />Remove friend</button>
               )}
             </div>
           )}
