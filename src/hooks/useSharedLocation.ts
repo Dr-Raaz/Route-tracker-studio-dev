@@ -199,7 +199,18 @@ export function useSharedLocation(
           );
         });
         if (active) {
-          setLocations(rows);
+          setLocations((current) => {
+            const newestByUser = new Map(current.map((item) => [item.userId, item]));
+            for (const incoming of rows) {
+              const existing = newestByUser.get(incoming.userId);
+              const incomingTime = Date.parse(incoming.capturedAt);
+              const existingTime = existing ? Date.parse(existing.capturedAt) : Number.NEGATIVE_INFINITY;
+              if (!existing || (Number.isFinite(incomingTime) && incomingTime >= existingTime)) {
+                newestByUser.set(incoming.userId, incoming);
+              }
+            }
+            return [...newestByUser.values()];
+          });
           hasLoadedLocationsRef.current = true;
           setReadError(null);
         }
