@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Crosshair, Loader2, MapPin, WifiOff } from 'lucide-react';
+import { ArrowLeft, Crosshair, Loader2, MapPin, WifiOff, Route, MessageCircle, Send, Reply, Trash2, X, Pause, Play } from 'lucide-react';
+import { MESSAGE_MAX_LENGTH, type ChatMessage } from '../../services/chat/chatService';
 import {
   Map as MapLibreMap,
   Marker,
@@ -22,6 +23,14 @@ interface SharedLocationMapProps {
   error: string | null;
   isEnding?: boolean;
   onEndLocationShare?: (sessionId: string) => Promise<unknown>;
+  pauseStates?: Record<string, boolean>;
+  isOwnLocationPaused?: boolean;
+  onSetLocationPaused?: (paused: boolean) => Promise<boolean>;
+  messages?: readonly ChatMessage[];
+  isSending?: boolean;
+  onSendMessage?: (body: string, replyToMessageId?: string | null) => Promise<boolean>;
+  onDeleteMessage?: (messageId: string, forBoth: boolean) => Promise<boolean>;
+  currentConversationId: string;
   onBack: () => void;
 }
 
@@ -46,6 +55,14 @@ export function SharedLocationMap({
   error,
   isEnding = false,
   onEndLocationShare,
+  pauseStates = {},
+  isOwnLocationPaused = false,
+  onSetLocationPaused,
+  messages = [],
+  isSending = false,
+  onSendMessage,
+  onDeleteMessage,
+  currentConversationId,
   onBack,
 }: SharedLocationMapProps) {
   const mapElementRef = useRef<HTMLDivElement | null>(null);
@@ -53,6 +70,16 @@ export function SharedLocationMap({
   const markersRef = useRef<Map<string, Marker>>(new Map());
   const hasInitialFitRef = useRef(false);
   const [tilesUnavailable, setTilesUnavailable] = useState(false);
+  const [showRoute, setShowRoute] = useState(false);
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [routeError, setRouteError] = useState<string | null>(null);
+  const [routeSummary, setRouteSummary] = useState<string | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatDraft, setChatDraft] = useState('');
+  const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
+  const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
+  const routeRequestRef = useRef<AbortController | null>(null);
+  const chatListRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!mapElementRef.current) return;
@@ -154,6 +181,58 @@ export function SharedLocationMap({
     }
   }, [currentUserId, locations, session.peerDisplayName, session.peerUsername]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const installRouteLayer = () => {
+      if (!map.getSource('shared-road-route')) {
+        map.addSource('shared-road-route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        map.addLayer({ id: 'shared-road-route-casing', type: 'line', source: 'shared-road-route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 8, 'line-opacity': 0.85 } });
+        map.addLayer({ id: 'shared-road-route-line', type: 'line', source: 'shared-road-route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#2563eb', 'line-width': 5 } });
+      }
+    };
+    if (map.isStyleLoaded()) installRouteLayer(); else map.once('load', installRouteLayer);
+  }, []);
+
+  useEffect(() => {
+    if (!showRoute || !ownLocation || !peerLocation) {
+      routeRequestRef.current?.abort();
+      setRouteLoading(false);
+      setRouteSummary(null);
+      setRouteError(null);
+      const source = mapRef.current?.getSource('shared-road-route') as import('maplibre-gl').GeoJSONSource | undefined;
+      source?.setData({ type: 'FeatureCollection', features: [] });
+      return;
+    }
+    const controller = new AbortController();
+    routeRequestRef.current?.abort();
+    routeRequestRef.current = controller;
+    setRouteLoading(true);
+    setRouteError(null);
+    const coordinates = `${ownLocation.longitude},${ownLocation.latitude};${peerLocation.longitude},${peerLocation.latitude}`;
+    fetch(`https://router.project-osrm.org/route/v1/driving/${coordinates}?overview=full&geometries=geojson&alternatives=true&steps=false`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Road routing service is unavailable.');
+        return response.json() as Promise<{ code: string; routes?: Array<{ distance: number; duration: number; geometry: { type: 'LineString'; coordinates: [number, number][] } }> }>;
+      })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        if (data.code !== 'Ok' || !data.routes?.length) throw new Error('No drivable road route was found between these locations.');
+        const route = [...data.routes].sort((a, b) => a.distance - b.distance)[0];
+        const source = mapRef.current?.getSource('shared-road-route') as import('maplibre-gl').GeoJSONSource | undefined;
+        source?.setData({ type: 'Feature', properties: {}, geometry: route.geometry });
+        setRouteSummary(`${(route.distance / 1000).toFixed(1)} km road route`);
+        const bounds: LngLatBoundsLike = [
+          [Math.min(...route.geometry.coordinates.map((point) => point[0])), Math.min(...route.geometry.coordinates.map((point) => point[1]))],
+          [Math.max(...route.geometry.coordinates.map((point) => point[0])), Math.max(...route.geometry.coordinates.map((point) => point[1]))],
+        ];
+        mapRef.current?.fitBounds(bounds, { padding: 110, maxZoom: 15, duration: 450 });
+      })
+      .catch((err: unknown) => { if (!controller.signal.aborted) setRouteError(err instanceof Error ? err.message : 'Could not calculate a road route.'); })
+      .finally(() => { if (!controller.signal.aborted) setRouteLoading(false); });
+    return () => controller.abort();
+  }, [showRoute, ownLocation?.latitude, ownLocation?.longitude, peerLocation?.latitude, peerLocation?.longitude]);
+
   const fitAll = () => {
     const map = mapRef.current;
     if (!map || locations.length === 0) return;
@@ -170,6 +249,14 @@ export function SharedLocationMap({
   const ownLocation = locations.find((item) => item.userId === currentUserId);
   const peerLocation = locations.find((item) => item.userId !== currentUserId);
   const peerName = session.peerDisplayName || `@${session.peerUsername}`;
+
+  const submitChat = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const body = chatDraft.trim();
+    if (!body || body.length > MESSAGE_MAX_LENGTH || !onSendMessage || isSending) return;
+    const ok = await onSendMessage(body, replyTarget?.id ?? null);
+    if (ok) { setChatDraft(''); setReplyTarget(null); }
+  };
 
   return (
     <section className="fixed inset-0 z-[120] bg-slate-100 dark:bg-slate-950 flex flex-col" data-testid="shared-location-map">
@@ -219,6 +306,14 @@ export function SharedLocationMap({
       </div>
 
       <footer className="shrink-0 p-3 pb-[max(12px,env(safe-area-inset-bottom))] bg-white/90 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200 dark:border-white/10 space-y-2">
+        <div className="grid grid-cols-3 gap-2">
+          <button type="button" disabled={!ownLocation || !peerLocation || routeLoading} onClick={() => setShowRoute((value) => !value)} className="min-h-11 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/90 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"><Route className="w-4 h-4" />{routeLoading ? 'Routing…' : showRoute ? 'Hide route' : 'Show route'}</button>
+          <button type="button" disabled={!onSetLocationPaused} onClick={() => void onSetLocationPaused?.(!isOwnLocationPaused)} className="min-h-11 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/90 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50">{isOwnLocationPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}{isOwnLocationPaused ? 'Continue' : 'Pause'}</button>
+          <button type="button" onClick={() => setChatOpen(true)} className="min-h-11 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5"><MessageCircle className="w-4 h-4" />Chat</button>
+        </div>
+        {routeError && <p role="status" className="text-[11px] text-rose-600 dark:text-rose-300">{routeError}</p>}
+        {routeSummary && showRoute && <p className="text-[10px] text-slate-500 dark:text-slate-400">{routeSummary} · shortest among returned road alternatives</p>}
+        {pauseStates[`${session.sessionId}:${session.peerUserId}`] && <p className="text-[10px] text-amber-700 dark:text-amber-300">{peerName} paused location updates. Their last position remains visible.</p>}
         <div className="grid grid-cols-2 gap-2">
           <div className="rounded-xl p-2.5 bg-blue-50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900/60 min-w-0">
             <p className="text-[11px] font-semibold text-blue-800 dark:text-blue-200 truncate">You</p>
@@ -231,6 +326,23 @@ export function SharedLocationMap({
         </div>
         {error && <p role="status" className="text-[11px] text-rose-600 dark:text-rose-300">{error}</p>}
       </footer>
+      {chatOpen && <div className="fixed inset-0 z-[140] bg-slate-950/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-2" onMouseDown={(event) => { if (event.target === event.currentTarget) setChatOpen(false); }}>
+        <section className="w-full max-w-lg max-h-[78dvh] rounded-3xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 shadow-2xl flex flex-col">
+          <header className="px-4 py-3 border-b border-slate-200 dark:border-white/10 flex items-center gap-2"><MessageCircle className="w-4 h-4 text-blue-500"/><strong className="text-sm flex-1">Chat · {peerName}</strong><button type="button" onClick={() => setChatOpen(false)} aria-label="Close chat"><X className="w-5 h-5"/></button></header>
+          <div ref={chatListRef} className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
+            {messages.filter((message) => message.conversationId === currentConversationId).map((message) => <div key={message.id} className={`flex flex-col ${message.senderId === currentUserId ? 'items-end' : 'items-start'}`}>
+              {message.replyBody && <div className="max-w-[85%] text-[10px] px-2 py-1 mb-1 rounded-lg bg-slate-100 dark:bg-slate-800 border-l-2 border-blue-400">{message.replyBody}</div>}
+              <button type="button" onClick={() => setActiveMessageId(activeMessageId === message.id ? null : message.id)} className={`max-w-[85%] text-left whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-sm ${message.senderId === currentUserId ? 'bg-blue-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'}`}>{message.body}</button>
+              {activeMessageId === message.id && <div className="flex gap-1 mt-1"><button type="button" onClick={() => { setReplyTarget(message); setActiveMessageId(null); }} className="text-[10px] px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800"><Reply className="inline w-3 h-3"/> Reply</button><button type="button" onClick={() => { if (window.confirm('Delete this message for you only?')) void onDeleteMessage?.(message.id, false); setActiveMessageId(null); }} className="text-[10px] px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800">Delete for me</button><button type="button" onClick={() => { if (window.confirm('Delete this message for both people?')) void onDeleteMessage?.(message.id, true); setActiveMessageId(null); }} className="text-[10px] px-2 py-1 rounded-lg bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">Delete for both</button></div>}
+              <time className="text-[9px] text-slate-400 mt-0.5">{new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
+            </div>)}
+          </div>
+          <form onSubmit={(event) => void submitChat(event)} className="p-3 border-t border-slate-200 dark:border-white/10 space-y-2">
+            {replyTarget && <div className="flex items-center gap-2 text-[11px] text-blue-600"><Reply className="w-3 h-3"/><span className="truncate flex-1">Replying: {replyTarget.body}</span><button type="button" onClick={() => setReplyTarget(null)}><X className="w-3.5 h-3.5"/></button></div>}
+            <div className="flex gap-2"><input value={chatDraft} onChange={(event) => setChatDraft(event.target.value)} maxLength={MESSAGE_MAX_LENGTH} placeholder={`Message ${peerName}`} className="flex-1 min-w-0 rounded-full px-4 py-2 text-sm bg-slate-100 dark:bg-slate-800 outline-none"/><button type="submit" disabled={!chatDraft.trim() || isSending} className="w-10 h-10 rounded-full bg-blue-600 text-white flex items-center justify-center disabled:opacity-50"><Send className="w-4 h-4"/></button></div>
+          </form>
+        </section>
+      </div>}
     </section>
   );
 }
