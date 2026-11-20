@@ -514,9 +514,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       </div>
 
       <div className="mx-1 px-3 py-2 rounded-2xl bg-white/85 dark:bg-slate-900/80 backdrop-blur-2xl border border-white/90 dark:border-white/10 shadow-[0_-2px_20px_rgba(15,23,42,0.07)] shrink-0">
-        <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
+        <form onSubmit={(event) => void handleSubmit(event)} className="flex flex-col gap-2">
           {canShowLocationShareButton && (
-            <div ref={sharePopupContainerRef} className="relative shrink-0">
+            <div className="flex items-center">
+              <div ref={sharePopupContainerRef} className="relative shrink-0">
               {typeof document !== 'undefined' &&
                 createPortal(
                   <div
@@ -637,6 +638,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </div>
           )}
 
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-white/70 dark:bg-slate-900/70 border border-white/70 dark:border-white/10">
           <label htmlFor={inputId} className="sr-only">
             Message
           </label>
@@ -656,17 +662,18 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   : `Message @${conversation.peerUsername}`
             }
             autoComplete="off"
-            className="min-w-0 flex-1 min-h-[42px] px-3 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur-xl border border-white/70 dark:border-white/10 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:opacity-60 disabled:cursor-not-allowed"
+            className="min-w-0 flex-1 min-h-[40px] px-3 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
           />
           <button
             type="submit"
             onPointerDown={(event) => event.preventDefault()}
             disabled={!canSubmit}
             aria-label="Send message"
-            className="w-10 h-10 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0"
+            className="w-10 h-10 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0"
           >
             {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
           </button>
+          </div>
         </form>
       </div>
     </section>
