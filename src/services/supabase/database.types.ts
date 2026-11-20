@@ -380,6 +380,33 @@ export interface Database {
           created_at: string;
         }>;
       };
+      list_conversations_v2: {
+        Args: Record<string, never>;
+        Returns: Array<{
+          conversation_id: string; peer_user_id: string; peer_username: string;
+          peer_display_name: string | null; is_friend: boolean; last_message_id: string | null;
+          last_message_sender_id: string | null; last_message_body: string | null;
+          last_message_created_at: string | null; last_read_at: string | null;
+          unread_count: number; created_at: string; muted_until: string | null;
+        }>;
+      };
+      list_messages_v2: {
+        Args: { p_conversation_id: string; p_before_created_at?: string | null; p_before_id?: string | null; p_limit?: number };
+        Returns: Array<{
+          id: string; conversation_id: string; sender_id: string; body: string; created_at: string;
+          reply_to_message_id: string | null; reply_body: string | null; reply_sender_id: string | null;
+        }>;
+      };
+      send_message_v2: {
+        Args: { p_conversation_id: string; p_body: string; p_reply_to_message_id?: string | null };
+        Returns: Array<{
+          id: string; conversation_id: string; sender_id: string; body: string; created_at: string;
+          reply_to_message_id: string | null; reply_body: string | null; reply_sender_id: string | null;
+        }>;
+      };
+      chat_delete_message: { Args: { p_message_id: string; p_for_both: boolean }; Returns: boolean };
+      chat_delete_conversation: { Args: { p_conversation_id: string; p_for_both: boolean }; Returns: boolean };
+      chat_set_mute: { Args: { p_conversation_id: string; p_muted_until: string | null }; Returns: string | null };
       mark_conversation_read: {
         Args: {
           p_conversation_id: string;
