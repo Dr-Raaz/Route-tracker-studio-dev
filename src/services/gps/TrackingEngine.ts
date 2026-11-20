@@ -327,7 +327,20 @@ export class TrackingEngine {
       this.emit({ error: { code: 'INVALID_SAMPLE', message: invalid, timestamp: Date.now() } });
       return;
     }
-    const capturedAt = Date.now();
+    const now = Date.now();
+    if (sample.timestamp > now + 30_000 || now - sample.timestamp > 120_000) {
+      this.emit({
+        isSignalLost: true,
+        error: {
+          code: 'STALE_SAMPLE',
+          message: 'GPS returned an old or future-dated measurement. Waiting for a fresh position.',
+          timestamp: now,
+        },
+      });
+      return;
+    }
+    if (this.state.latestSample && sample.timestamp <= this.state.latestSample.timestamp) return;
+    const capturedAt = now;
     this.lastSampleWallTime = capturedAt;
     const { statistics: stats, acceptedPoint } = this.statsAccumulator.pushSample(sample, capturedAt);
     const checkpoint = applyJourneyStatistics(this.activeMeta, stats);
