@@ -219,7 +219,12 @@ export class CapacitorNativeGpsProvider implements GpsProvider {
 
   async requestInitialPosition(): Promise<GpsSample> {
     if (!Capacitor.isNativePlatform()) return browserGeolocationProvider.requestInitialPosition();
-    const permission = await this.ensurePermission();
+    let permission: GpsPermissionStatus;
+    try {
+      permission = await this.ensurePermission();
+    } catch (error) {
+      throw nativeError(error);
+    }
     if (permission !== 'granted') {
       throw { code: 'PERMISSION_DENIED', message: 'Allow location access to use GPS tracking.', timestamp: Date.now() } satisfies GpsError;
     }
