@@ -516,7 +516,7 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
                           type="button"
                           disabled={anyActionBusy || isOpeningChat}
                           onClick={() => void onMessageFriend(friend.friendUserId)}
-                          className="min-h-[38px] px-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors flex items-center gap-1"
+                          className="w-[88px] min-h-[38px] px-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors flex items-center justify-center gap-1"
                           data-testid={`message-friend-${friend.friendUserId}`}
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
@@ -527,11 +527,11 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
                         type="button"
                         disabled={anyActionBusy}
                         onClick={() => setFriendToRemove(friend)}
-                        className="min-h-[38px] px-2.5 rounded-xl bg-slate-200/80 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/60 hover:text-rose-700 dark:hover:text-rose-300 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors flex items-center gap-1"
+                        className="w-[88px] min-h-[38px] px-2 rounded-xl bg-slate-200/80 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/60 hover:text-rose-700 dark:hover:text-rose-300 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors flex items-center justify-center gap-1"
                       >
                         <UserMinus className="w-3.5 h-3.5" />
                         <span>
-                          {busyActionKey === `remove:${friend.friendUserId}` ? 'Removing…' : 'Remove Friend'}
+                          {busyActionKey === `remove:${friend.friendUserId}` ? <>Removing…</> : <><span className="block leading-[12px]">Remove</span><span className="block leading-[12px]">Friends</span></>}
                         </span>
                       </button>
                     </div>
