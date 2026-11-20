@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { AppRoute } from '../components/NavShell';
 import type { AuthState } from '../services/auth/authState';
 import type { ConversationListItem } from '../services/chat/chatService';
+import type { LocationShareSession } from '../services/locationSharing/locationSharingService';
 import type { FriendRequestItem } from '../services/friends/friendsService';
 import {
   playNotificationSound,
@@ -46,6 +47,7 @@ export interface UseNotificationsParams {
   activeRoute: AppRoute;
   chat: {
     conversations: readonly ConversationListItem[];
+    locationShareSessions: readonly LocationShareSession[];
     selectedConversationId: string | null;
     hasLoadedConversations: boolean;
     handleChatInvalidation: (event: ChatInvalidationEvent) => void;
@@ -62,6 +64,7 @@ export interface UseNotificationsParams {
 export interface NotificationIndicatorState {
   hasUnreadChat: boolean;
   hasPendingFriendRequests: boolean;
+  pendingLocationRequestCount: number;
 }
 
 export function useNotifications({
@@ -189,5 +192,13 @@ export function useNotifications({
     hasUnreadChat: Boolean(activeUserId) && hasUnreadIncomingMessages(chat.conversations),
     hasPendingFriendRequests:
       Boolean(activeUserId) && hasPendingIncomingFriendRequests(friends.requests),
+    pendingLocationRequestCount: activeUserId
+      ? chat.locationShareSessions.filter((session) =>
+          session.status === 'pending' &&
+          session.recipientId === activeUserId &&
+          session.canAccept &&
+          session.canDecline
+        ).length
+      : 0,
   };
 }
