@@ -83,12 +83,49 @@ export function SharedLocationMap({
   const [routeError, setRouteError] = useState<string | null>(null);
   const [routeSummary, setRouteSummary] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [chatDraft, setChatDraft] = useState('');
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
   const routeRequestRef = useRef<AbortController | null>(null);
   const lastRouteRequestRef = useRef<{ ownLat: number; ownLng: number; peerLat: number; peerLng: number; at: number } | null>(null);
   const chatListRef = useRef<HTMLDivElement | null>(null);
+  const hasSeededChatMessagesRef = useRef(false);
+  const seenChatMessageIdsRef = useRef(new Set<string>());
+  const conversationMessages = messages
+    .filter((message) => message.conversationId === currentConversationId)
+    .slice()
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
+  useEffect(() => {
+    if (!hasSeededChatMessagesRef.current) {
+      conversationMessages.forEach((message) => seenChatMessageIdsRef.current.add(message.id));
+      hasSeededChatMessagesRef.current = true;
+      return;
+    }
+
+    const incomingMessages = conversationMessages.filter(
+      (message) => message.senderId !== currentUserId && !seenChatMessageIdsRef.current.has(message.id)
+    );
+    conversationMessages.forEach((message) => seenChatMessageIdsRef.current.add(message.id));
+
+    if (chatOpen) {
+      setUnreadChatCount(0);
+    } else if (incomingMessages.length > 0) {
+      setUnreadChatCount((count) => count + incomingMessages.length);
+    }
+  }, [conversationMessages, chatOpen, currentUserId]);
+
+  useEffect(() => {
+    if (!chatOpen || !chatListRef.current) return;
+    chatListRef.current.scrollTo({ top: chatListRef.current.scrollHeight, behavior: 'smooth' });
+  }, [chatOpen, conversationMessages.length]);
+
+  const openMapChat = () => {
+    conversationMessages.forEach((message) => seenChatMessageIdsRef.current.add(message.id));
+    setUnreadChatCount(0);
+    setChatOpen(true);
+  };
 
   useEffect(() => {
     if (!mapElementRef.current) return;
@@ -302,13 +339,14 @@ export function SharedLocationMap({
 
   return (
     <section className="fixed inset-0 z-[120] bg-slate-100 dark:bg-slate-950 flex flex-col" data-testid="shared-location-map">
-      <header className="relative z-20 shrink-0 px-3 py-3 bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border-b border-slate-200 dark:border-white/10 flex items-center gap-3">
-        <button type="button" onClick={onBack} aria-label="Back to conversation" className="w-10 h-10 rounded-xl flex items-center justify-center hover:bg-slate-100 dark:hover:bg-white/10">
+      <div aria-hidden="true" className="pointer-events-none absolute top-0 left-0 right-0 z-30 h-[10mm] min-h-[10mm] bg-[linear-gradient(to_bottom,rgba(51,65,85,0.35)_0%,rgba(51,65,85,0.35)_50%,transparent_100%)] dark:bg-[linear-gradient(to_bottom,rgba(30,41,59,0.45)_0%,rgba(30,41,59,0.45)_50%,transparent_100%)] backdrop-blur-xl shadow-[0_3px_14px_rgba(15,23,42,0.08)]" />
+      <header className="relative z-20 shrink-0 px-3 pt-[calc(10mm+8px)] pb-2 flex items-center gap-2">
+        <button type="button" onClick={onBack} aria-label="Back to conversation" className="w-11 h-11 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white/90 dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0">
           <ArrowLeft className="w-5 h-5" />
         </button>
-        <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Shared live map</h2>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">You and {peerName}</p>
+        <div className="min-w-0 min-h-[46px] flex-1 px-3.5 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex flex-col justify-center">
+          <h2 className="text-[13px] font-semibold text-slate-900 dark:text-white leading-tight">Shared live map</h2>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">You and {peerName}</p>
         </div>
         <button
           type="button"
@@ -319,7 +357,7 @@ export function SharedLocationMap({
             const result = await onEndLocationShare(session.sessionId);
             if (result) onBack();
           }}
-          className="shrink-0 min-h-[40px] px-3 rounded-xl bg-gradient-to-br from-rose-100/90 via-rose-200/65 to-white/35 dark:from-rose-500/30 dark:via-rose-600/20 dark:to-white/5 backdrop-blur-2xl border border-rose-300/75 dark:border-rose-300/30 shadow-[0_8px_24px_rgba(225,29,72,0.18),inset_0_1px_0_rgba(255,255,255,0.8)] text-rose-800 dark:text-rose-100 hover:from-rose-200/95 hover:via-rose-300/70 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition-all inline-flex items-center justify-center gap-1.5"
+          className="shrink-0 min-h-[42px] px-3.5 rounded-full bg-gradient-to-br from-rose-100/90 via-rose-200/65 to-white/35 dark:from-rose-500/30 dark:via-rose-600/20 dark:to-white/5 backdrop-blur-2xl border border-rose-300/75 dark:border-rose-300/30 shadow-[0_8px_24px_rgba(225,29,72,0.18),inset_0_1px_0_rgba(255,255,255,0.8)] text-rose-800 dark:text-rose-100 hover:from-rose-200/95 hover:via-rose-300/70 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition-all inline-flex items-center justify-center gap-1.5"
           aria-label="End location sharing"
           data-testid="end-location-sharing-btn"
         >
@@ -351,7 +389,7 @@ export function SharedLocationMap({
         <div className="grid grid-cols-3 gap-2">
           <button type="button" disabled={!ownLocation || !peerLocation} onClick={() => setShowRoute((value) => !value)} className="min-h-11 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/90 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"><Route className="w-4 h-4" />{routeLoading ? 'Routing…' : showRoute ? 'Hide route' : 'Show route'}</button>
           <button type="button" disabled={!onSetLocationPaused} onClick={() => void onSetLocationPaused?.(!isOwnLocationPaused)} className="min-h-11 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/90 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50">{isOwnLocationPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}{isOwnLocationPaused ? 'Continue' : 'Pause'}</button>
-          <button type="button" onClick={() => setChatOpen(true)} className="min-h-11 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5"><MessageCircle className="w-4 h-4" />Chat</button>
+          <button type="button" onClick={openMapChat} className="relative min-h-11 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5"><MessageCircle className="w-4 h-4" />Chat{unreadChatCount > 0 && <span className="absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-rose-600 text-white text-[10px] leading-5 text-center shadow-md">{unreadChatCount > 99 ? '99+' : unreadChatCount}</span>}</button>
         </div>
         {routeError && <p role="status" className="text-[11px] text-rose-600 dark:text-rose-300">{routeError}</p>}
         {routeSummary && showRoute && <p className="text-[10px] text-slate-500 dark:text-slate-400">{routeSummary} · shortest among returned road alternatives</p>}
@@ -368,11 +406,11 @@ export function SharedLocationMap({
         </div>
         {error && <p role="status" className="text-[11px] text-rose-600 dark:text-rose-300">{error}</p>}
       </footer>
-      {chatOpen && <div className="fixed inset-0 z-[140] bg-slate-950/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-2" onMouseDown={(event) => { if (event.target === event.currentTarget) setChatOpen(false); }}>
-        <section className="w-full max-w-lg max-h-[78dvh] rounded-3xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 shadow-2xl flex flex-col">
+      <div aria-hidden={!chatOpen} className={`fixed inset-0 z-[140] bg-slate-950/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-2 transition-opacity duration-250 ease-out ${chatOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`} onMouseDown={(event) => { if (event.target === event.currentTarget) setChatOpen(false); }}>
+        <section className={`w-full max-w-lg max-h-[78dvh] rounded-3xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 shadow-2xl flex flex-col origin-bottom sm:origin-center transition-[opacity,transform] duration-300 ease-out ${chatOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-5 scale-[0.97]'}`}>
           <header className="px-4 py-3 border-b border-slate-200 dark:border-white/10 flex items-center gap-2"><MessageCircle className="w-4 h-4 text-blue-500"/><strong className="text-sm flex-1">Chat · {peerName}</strong><button type="button" onClick={() => setChatOpen(false)} aria-label="Close chat"><X className="w-5 h-5"/></button></header>
           <div ref={chatListRef} className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
-            {messages.filter((message) => message.conversationId === currentConversationId).map((message) => <div key={message.id} className={`flex flex-col ${message.senderId === currentUserId ? 'items-end' : 'items-start'}`}>
+            {conversationMessages.map((message) => <div key={message.id} className={`flex flex-col ${message.senderId === currentUserId ? 'items-end' : 'items-start'}`}>
               {message.replyBody && <div className="max-w-[85%] text-[10px] px-2 py-1 mb-1 rounded-lg bg-slate-100 dark:bg-slate-800 border-l-2 border-blue-400">{message.replyBody}</div>}
               <button type="button" onClick={() => setActiveMessageId(activeMessageId === message.id ? null : message.id)} className={`max-w-[85%] text-left whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-sm ${message.senderId === currentUserId ? 'bg-blue-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'}`}>{message.body}</button>
               {activeMessageId === message.id && <div className="flex gap-1 mt-1"><button type="button" onClick={() => { setReplyTarget(message); setActiveMessageId(null); }} className="text-[10px] px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800"><Reply className="inline w-3 h-3"/> Reply</button><button type="button" onClick={() => { if (window.confirm('Delete this message for you only?')) void onDeleteMessage?.(message.id, false); setActiveMessageId(null); }} className="text-[10px] px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800">Delete for me</button><button type="button" onClick={() => { if (window.confirm('Delete this message for both people?')) void onDeleteMessage?.(message.id, true); setActiveMessageId(null); }} className="text-[10px] px-2 py-1 rounded-lg bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">Delete for both</button></div>}
@@ -384,7 +422,7 @@ export function SharedLocationMap({
             <div className="flex gap-2"><input value={chatDraft} onChange={(event) => setChatDraft(event.target.value)} maxLength={MESSAGE_MAX_LENGTH} placeholder={`Message ${peerName}`} className="flex-1 min-w-0 rounded-full px-4 py-2 text-sm bg-slate-100 dark:bg-slate-800 outline-none"/><button type="submit" disabled={!chatDraft.trim() || isSending} className="w-10 h-10 rounded-full bg-blue-600 text-white flex items-center justify-center disabled:opacity-50"><Send className="w-4 h-4"/></button></div>
           </form>
         </section>
-      </div>}
+      </div>
     </section>
   );
 }
