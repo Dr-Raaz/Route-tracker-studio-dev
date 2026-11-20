@@ -47,6 +47,7 @@ export interface ChatScreenProps {
   onRequestLocationShare?: () => Promise<unknown>;
   onAcceptLocationShare?: (sessionId: string) => Promise<unknown>;
   onDeclineLocationShare?: (sessionId: string) => Promise<unknown>;
+  onEndLocationShare?: (sessionId: string) => Promise<unknown>;
   onClearError?: () => void;
   onClearLocationShareError?: () => void;
   onOpenConversation: () => void;
@@ -115,6 +116,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   onRequestLocationShare,
   onAcceptLocationShare,
   onDeclineLocationShare,
+  onEndLocationShare,
   onClearError,
   onClearLocationShareError,
   onOpenConversation,
@@ -468,6 +470,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
               onRequestLocationShare={onRequestLocationShare}
               onAcceptLocationShare={onAcceptLocationShare}
               onDeclineLocationShare={onDeclineLocationShare}
+              onEndLocationShare={onEndLocationShare}
               onClearLocationShareError={onClearLocationShareError}
             />
           </div>
