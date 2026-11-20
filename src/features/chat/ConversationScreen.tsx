@@ -700,7 +700,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         className="h-full w-full overflow-y-auto bg-slate-200 dark:bg-slate-950"
         data-testid="conversation-screen"
       >
-        <div className="max-w-4xl mx-auto px-2.5 sm:px-6 pt-2.5 sm:pt-4 pb-3 h-full">
+        <div className="max-w-4xl mx-auto px-2.5 sm:px-6 pt-[10mm] md:pt-4 pb-3 h-full">
           {conversationPanel}
         </div>
       </div>
