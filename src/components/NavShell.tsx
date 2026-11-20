@@ -141,7 +141,7 @@ export const NavShell: React.FC<NavShellProps> = ({
       {/* Floating glass navigation pill; safe-area spacing keeps it above Android system navigation. */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 h-[66px] w-[calc(100%-28px)] max-w-[390px] rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-5 items-center px-1.5"
+        className="md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 h-[66px] w-[calc(100%-28px)] max-w-[390px] rounded-full border border-white/70 dark:border-white/10 bg-white/62 dark:bg-slate-900/62 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-5 items-center px-1.5"
       >
         {mobileNavItems.map(({ route, label, icon: Icon }) => (
           <button
