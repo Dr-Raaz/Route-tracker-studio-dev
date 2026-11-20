@@ -306,7 +306,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                 onScroll={saveScrollPosition}
                 className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800"
               >
-                {conversations.length === 0 && startableFriends.length === 0 ? (
+                {conversations.length === 0 && startableFriends.length === 0 && incomingLocationRequests.length === 0 ? (
                   <div className="h-full flex items-center justify-center p-6 text-center" data-testid="chat-empty-state">
                     <div className="max-w-xs">
                       <div className="w-10 h-10 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center mx-auto">
