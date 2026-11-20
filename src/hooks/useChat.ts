@@ -294,11 +294,19 @@ export function useChat(
     (event: ChatInvalidationEvent) => {
       if (!eligible || !supabaseClient || !activeUserId) return;
       void refreshConversations().catch(() => undefined);
-      if (
-        event.kind === 'message_created' &&
+      if (event.kind === 'conversation_deleted' && event.conversationId === selectedConversationIdRef.current) {
+        selectedConversationIdRef.current = null;
+        setSelectedConversationId(null);
+        setThreadsById((prev) => {
+          const next = { ...prev };
+          delete next[event.conversationId];
+          return next;
+        });
+      } else if (
+        event.kind !== 'read_updated' &&
         event.conversationId === selectedConversationIdRef.current
       ) {
-        const shouldMarkRead = isConversationPaneVisible(activeRouteRef.current);
+        const shouldMarkRead = event.kind === 'message_created' && isConversationPaneVisible(activeRouteRef.current);
         void loadLatestMessagesForConversation(event.conversationId, {
           showSpinner: false,
           markRead: shouldMarkRead,
