@@ -667,7 +667,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             onPointerDown={(event) => event.preventDefault()}
             disabled={!canSubmit}
             aria-label="Send message"
-            className="w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
+            className="w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-100 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
           >
             {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
           </button>
