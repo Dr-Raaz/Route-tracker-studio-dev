@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
 import { BackgroundGeolocation } from '@capacitor-community/background-geolocation';
+import { LocalNotifications } from '@capacitor/local-notifications';
 import type {
   GpsError,
   GpsErrorCode,
@@ -182,19 +183,35 @@ export class CapacitorNativeGpsProvider implements GpsProvider {
   readonly kind = 'capacitor-native' as const;
   readonly supportsReliableBackgroundTracking = Capacitor.getPlatform() === 'android';
 
-  private async ensurePermission(): Promise<GpsPermissionStatus> {
-    let permissions = await Geolocation.checkPermissions();
-    if (permissions.location !== 'granted' && permissions.coarseLocation !== 'granted') {
-      permissions = await Geolocation.requestPermissions({ permissions: ['location'] });
-    }
+  private async readPermission(): Promise<GpsPermissionStatus> {
+    const permissions = await Geolocation.checkPermissions();
     if (permissions.location === 'granted' || permissions.coarseLocation === 'granted') return 'granted';
     return permissions.location === 'denied' || permissions.coarseLocation === 'denied' ? 'denied' : 'prompt';
+  }
+
+  private async ensurePermission(): Promise<GpsPermissionStatus> {
+    let permission = await this.readPermission();
+    if (permission === 'prompt') {
+      await Geolocation.requestPermissions({ permissions: ['location'] });
+      permission = await this.readPermission();
+    }
+    return permission;
+  }
+
+  private async requestBackgroundNotificationPermission(): Promise<void> {
+    try {
+      const permission = await LocalNotifications.checkPermissions();
+      if (permission.display !== 'granted') await LocalNotifications.requestPermissions();
+    } catch {
+      // Android can still run a location foreground service when notification
+      // drawer permission is denied; the system exposes it in its task manager.
+    }
   }
 
   async checkPermission(): Promise<GpsPermissionStatus> {
     if (!Capacitor.isNativePlatform()) return browserGeolocationProvider.checkPermission();
     try {
-      return await this.ensurePermission();
+      return await this.readPermission();
     } catch {
       return 'unknown';
     }
@@ -257,6 +274,8 @@ export class CapacitorNativeGpsProvider implements GpsProvider {
         if (!active) return;
 
         if (Capacitor.getPlatform() === 'android' && options.background) {
+          await this.requestBackgroundNotificationPermission();
+          if (!active) return;
           watcherId = await BackgroundGeolocation.addWatcher({
             requestPermissions: false,
             stale: false,
