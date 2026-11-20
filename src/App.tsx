@@ -252,6 +252,7 @@ export default function App() {
           onRequestLocationShare={chat.requestLocationShare}
           onAcceptLocationShare={chat.acceptLocationShare}
           onDeclineLocationShare={chat.declineLocationShare}
+          onEndLocationShare={chat.endLocationShare}
           onClearError={chat.clearError}
           onClearLocationShareError={chat.clearLocationShareError}
           scrollPosition={chatScrollPositionRef.current}
@@ -288,6 +289,7 @@ export default function App() {
           onRequestLocationShare={chat.requestLocationShare}
           onAcceptLocationShare={chat.acceptLocationShare}
           onDeclineLocationShare={chat.declineLocationShare}
+          onEndLocationShare={chat.endLocationShare}
           onClearError={chat.clearError}
           onClearLocationShareError={chat.clearLocationShareError}
           onBack={handleBackFromConversation}
