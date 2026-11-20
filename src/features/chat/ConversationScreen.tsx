@@ -227,6 +227,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     }
   };
 
+  const handleDeleteConversation = async (forBoth: boolean) => {
+    const deleted = await onDeleteConversation?.(forBoth);
+    if (deleted) onBack?.();
+  };
+
   const handleRequestLocationShare = async () => {
     if (!onRequestLocationShare || isSubmittingLocationShare || !shareView.canRequest) {
       return;
@@ -306,8 +311,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 </>
               )}
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
-              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Delete this conversation for you? The other person will keep their chat.')) void onDeleteConversation?.(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-4 h-4" />Delete chat for me</button>
-              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Permanently delete this entire conversation for both accounts? This cannot be undone.')) void onDeleteConversation?.(true); }} className="w-full px-3 py-2 rounded-xl text-left text-xs text-rose-600 flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-4 h-4" />Delete chat for both</button>
+              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Delete this conversation for you? The other person will keep their chat.')) void handleDeleteConversation(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-4 h-4" />Delete chat for me</button>
+              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Permanently delete this entire conversation for both accounts? This cannot be undone.')) void handleDeleteConversation(true); }} className="w-full px-3 py-2 rounded-xl text-left text-xs text-rose-600 flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-4 h-4" />Delete chat for both</button>
               {conversation.isFriend && (
                 <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Remove this person from your friends?')) void onRemoveFriend?.(conversation.peerUserId); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><UserMinus className="w-4 h-4" />Remove friend</button>
               )}
