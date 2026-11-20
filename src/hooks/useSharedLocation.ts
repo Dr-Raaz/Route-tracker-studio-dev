@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LocationShareSession, LiveLocation } from '../services/locationSharing/locationSharingService';
 import {
   getLiveLocations,
+  getLocationSharePauseStates,
+  setLocationSharePaused,
   publishLiveLocation,
   toUserFacingLocationSharingError,
 } from '../services/locationSharing/locationSharingService';
@@ -12,6 +14,9 @@ export interface SharedLocationState {
   isPublishing: boolean;
   isLoading: boolean;
   error: string | null;
+  pauseStates: Record<string, boolean>;
+  isOwnLocationPaused: boolean;
+  setLocationPaused: (paused: boolean) => Promise<boolean>;
 }
 
 export function useSharedLocation(
@@ -25,12 +30,28 @@ export function useSharedLocation(
   const [isLoading, setIsLoading] = useState(false);
   const [publishError, setPublishError] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
+  const [pauseStates, setPauseStates] = useState<Record<string, boolean>>({});
+  const [pauseRevision, setPauseRevision] = useState(0);
   const lastPublishedAtRef = useRef(0);
   const publishInFlightRef = useRef(false);
   const hasLoadedLocationsRef = useRef(false);
 
   const publishableSessions = activeSessions.filter((item) => item.isActive && item.status === 'active');
   const publishableSessionIds = publishableSessions.map((item) => item.sessionId).sort().join('|');
+  const ownPausedSessionIds = publishableSessions.filter((item) => pauseStates[`${item.sessionId}:${currentUserId}`]).map((item) => item.sessionId).sort().join('|');
+
+  const setLocationPaused = useCallback(async (paused: boolean): Promise<boolean> => {
+    if (!session?.sessionId || !supabaseClient) return false;
+    try {
+      await setLocationSharePaused(supabaseClient, session.sessionId, paused);
+      setPauseStates((current) => ({ ...current, [`${session.sessionId}:${currentUserId}`]: paused }));
+      setPauseRevision((value) => value + 1);
+      return true;
+    } catch (err) {
+      setPublishError(toUserFacingLocationSharingError(err));
+      return false;
+    }
+  }, [session?.sessionId, currentUserId]);
 
   useEffect(() => {
     setIsPublishing(false);
@@ -47,6 +68,8 @@ export function useSharedLocation(
       return;
     }
 
+    const sessionsToPublish = publishableSessions.filter((item) => !pauseStates[`${item.sessionId}:${currentUserId}`]);
+    if (sessionsToPublish.length === 0) return;
     let active = true;
     setIsPublishing(true);
 
@@ -56,7 +79,7 @@ export function useSharedLocation(
       if (now - lastPublishedAtRef.current < 5000) return;
       publishInFlightRef.current = true;
       try {
-        await Promise.all(publishableSessions.map((activeSession) => publishLiveLocation(supabaseClient!, activeSession.sessionId, {
+        await Promise.all(sessionsToPublish.map((activeSession) => publishLiveLocation(supabaseClient!, activeSession.sessionId, {
           latitude: position.coords.latitude,
           longitude: position.coords.longitude,
           accuracy: Number.isFinite(position.coords.accuracy) ? position.coords.accuracy : null,
@@ -94,7 +117,23 @@ export function useSharedLocation(
       active = false;
       navigator.geolocation.clearWatch(watchId);
     };
-  }, [currentUserId, publishableSessionIds]);
+  }, [currentUserId, publishableSessionIds, ownPausedSessionIds, pauseRevision]);
+
+  useEffect(() => {
+    if (!refreshEnabled || !session?.isActive || session.status !== 'active' || !supabaseClient) return;
+    let active = true;
+    const refreshPauseStates = async () => {
+      try {
+        const rows = await getLocationSharePauseStates(supabaseClient!, session.sessionId);
+        if (active) setPauseStates((current) => ({ ...current, ...Object.fromEntries(rows.map((row) => [`${session.sessionId}:${row.userId}`, row.isPaused])) }));
+      } catch (err) {
+        if (active) setReadError(toUserFacingLocationSharingError(err));
+      }
+    };
+    void refreshPauseStates();
+    const interval = window.setInterval(() => void refreshPauseStates(), 4000);
+    return () => { active = false; window.clearInterval(interval); };
+  }, [refreshEnabled, session?.isActive, session?.sessionId, session?.status, pauseRevision]);
 
   useEffect(() => {
     setLocations([]);
@@ -149,5 +188,5 @@ export function useSharedLocation(
     };
   }, [refreshEnabled, session?.isActive, session?.sessionId, session?.status]);
 
-  return { locations, isPublishing, isLoading, error: publishError ?? readError };
+  return { locations, isPublishing, isLoading, error: publishError ?? readError, pauseStates, isOwnLocationPaused: Boolean(session && currentUserId && pauseStates[`${session.sessionId}:${currentUserId}`]), setLocationPaused };
 }
