@@ -18,6 +18,7 @@ export interface ConversationListItem {
   lastReadAt: string | null;
   unreadCount: number;
   createdAt: string;
+  mutedUntil: string | null;
 }
 
 export interface ConversationSummary {
@@ -36,6 +37,9 @@ export interface ChatMessage {
   senderId: string;
   body: string;
   createdAt: string;
+  replyToMessageId: string | null;
+  replyBody: string | null;
+  replySenderId: string | null;
 }
 
 export interface MessagePageCursor {
@@ -188,7 +192,7 @@ export function getNextMessageCursor(messages: readonly ChatMessage[]): MessageP
 export async function listConversations(
   client: SupabaseClient<Database>
 ): Promise<ConversationListItem[]> {
-  const { data, error, status } = await client.rpc('list_conversations');
+  const { data, error, status } = await client.rpc('list_conversations_v2');
   if (error) {
     throw withStatus(error, status);
   }
@@ -206,6 +210,7 @@ export async function listConversations(
     lastReadAt: row.last_read_at ?? null,
     unreadCount: Number(row.unread_count ?? 0),
     createdAt: row.created_at,
+    mutedUntil: row.muted_until ?? null,
   }));
 }
 
@@ -256,7 +261,7 @@ export async function listMessages(
   const safeLimit = Math.max(1, Math.min(100, Math.floor(pageSize)));
   const requestLimit = Math.min(100, safeLimit + 1);
 
-  const { data, error, status } = await client.rpc('list_messages', {
+  const { data, error, status } = await client.rpc('list_messages_v2', {
     p_conversation_id: conversationId,
     p_before_created_at: cursor ? cursor.beforeCreatedAt : null,
     p_before_id: cursor ? cursor.beforeId : null,
@@ -272,6 +277,9 @@ export async function listMessages(
     senderId: row.sender_id,
     body: row.body,
     createdAt: row.created_at,
+    replyToMessageId: row.reply_to_message_id ?? null,
+    replyBody: row.reply_body ?? null,
+    replySenderId: row.reply_sender_id ?? null,
   }));
 
   const hasMore = rows.length > safeLimit;
@@ -288,7 +296,8 @@ export async function listMessages(
 export async function sendMessage(
   client: SupabaseClient<Database>,
   conversationId: string,
-  rawBody: string
+  rawBody: string,
+  replyToMessageId: string | null = null
 ): Promise<ChatMessage> {
   if (!conversationId.trim()) {
     throw new UserFacingChatError('Select a conversation first.');
@@ -299,9 +308,10 @@ export async function sendMessage(
     throw new UserFacingChatError(validation.error ?? 'Enter a valid message.');
   }
 
-  const { data, error, status } = await client.rpc('send_message', {
+  const { data, error, status } = await client.rpc('send_message_v2', {
     p_conversation_id: conversationId,
     p_body: validation.normalized,
+    p_reply_to_message_id: replyToMessageId,
   });
   if (error) {
     if (safeErrorMetadata(error).code?.toUpperCase() === '42501') {
@@ -321,7 +331,25 @@ export async function sendMessage(
     senderId: row.sender_id,
     body: row.body,
     createdAt: row.created_at,
+    replyToMessageId: row.reply_to_message_id ?? null,
+    replyBody: row.reply_body ?? null,
+    replySenderId: row.reply_sender_id ?? null,
   };
+}
+
+export async function deleteChatMessage(client: SupabaseClient<Database>, messageId: string, forBoth: boolean): Promise<void> {
+  const { error, status } = await client.rpc('chat_delete_message', { p_message_id: messageId, p_for_both: forBoth });
+  if (error) throw withStatus(error, status);
+}
+
+export async function deleteChatConversation(client: SupabaseClient<Database>, conversationId: string, forBoth: boolean): Promise<void> {
+  const { error, status } = await client.rpc('chat_delete_conversation', { p_conversation_id: conversationId, p_for_both: forBoth });
+  if (error) throw withStatus(error, status);
+}
+
+export async function setChatMute(client: SupabaseClient<Database>, conversationId: string, mutedUntil: string | null): Promise<void> {
+  const { error, status } = await client.rpc('chat_set_mute', { p_conversation_id: conversationId, p_muted_until: mutedUntil });
+  if (error) throw withStatus(error, status);
 }
 
 export async function markConversationRead(
