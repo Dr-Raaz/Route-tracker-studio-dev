@@ -28,6 +28,7 @@ interface NavShellProps {
   journeyCount: number;
   hasUnreadChat?: boolean;
   hasPendingFriendRequests?: boolean;
+  pendingLocationRequestCount?: number;
   theme: ThemeMode;
   onNavigate: (route: MainRoute) => void;
   onToggleTheme: () => void;
@@ -53,6 +54,7 @@ export const NavShell: React.FC<NavShellProps> = ({
   journeyCount,
   hasUnreadChat = false,
   hasPendingFriendRequests = false,
+  pendingLocationRequestCount = 0,
   theme,
   onNavigate,
   onToggleTheme,
