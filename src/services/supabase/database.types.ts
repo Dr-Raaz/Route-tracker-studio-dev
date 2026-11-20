@@ -522,6 +522,8 @@ export interface Database {
           is_active: boolean;
         }>;
       };
+      set_location_share_paused: { Args: { session_id: string; paused: boolean }; Returns: boolean };
+      get_location_share_pause_states: { Args: { session_id: string }; Returns: Array<{ user_id: string; is_paused: boolean; updated_at: string }> };
       get_live_locations: {
         Args: {
           session_id: string;
