@@ -142,12 +142,12 @@ export const NavShell: React.FC<NavShellProps> = ({
       {/* Floating glass navigation pill; safe-area spacing keeps it above Android system navigation. */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 h-[66px] w-[calc(100%-28px)] max-w-[390px] rounded-full border border-white/70 dark:border-white/10 bg-white/62 dark:bg-slate-900/62 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-5 items-center px-1.5"
+        className="md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 isolate h-[66px] w-[calc(100%-28px)] max-w-[390px] rounded-full border border-white/70 dark:border-white/10 bg-white/62 dark:bg-slate-900/62 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-5 items-center px-1.5"
       >
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute left-1.5 top-1/2 z-0 h-[54px] w-[calc((100%-12px)/5)] -translate-y-1/2 rounded-full border border-white/65 dark:border-white/10 bg-gradient-to-br from-white/80 to-blue-50/70 dark:from-white/16 dark:to-blue-400/10 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.75),0_3px_12px_rgba(59,130,246,0.10)] transition-transform duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
-          style={{ transform: `translateX(${Math.max(0, mobileSelectedIndex) * 100}%) translateY(-50%)` }}
+          className="pointer-events-none absolute left-1.5 top-1.5 z-0 h-[54px] w-[calc((100%_-_12px)_/_5)] rounded-full border border-slate-300/80 dark:border-white/10 bg-gradient-to-br from-slate-200/95 to-blue-100/90 dark:from-white/16 dark:to-blue-400/10 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_3px_12px_rgba(59,130,246,0.16)] transition-transform duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+          style={{ transform: `translateX(${Math.max(0, mobileSelectedIndex) * 100}%)` }}
         />
         {mobileNavItems.map(({ route, label, icon: Icon }) => (
           <button
