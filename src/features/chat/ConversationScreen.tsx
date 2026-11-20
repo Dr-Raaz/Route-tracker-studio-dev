@@ -872,6 +872,14 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         error={locationShareError ?? sharedLocation.error}
         isEnding={isSubmittingLocationShare}
         onEndLocationShare={onEndLocationShare}
+        pauseStates={sharedLocation.pauseStates}
+        isOwnLocationPaused={sharedLocation.isOwnLocationPaused}
+        onSetLocationPaused={sharedLocation.setLocationPaused}
+        messages={messages}
+        isSending={isSending}
+        onSendMessage={onSendMessage}
+        onDeleteMessage={onDeleteMessage}
+        currentConversationId={conversationId ?? ''}
         onBack={closeSharedMap}
       />
     </Suspense>
