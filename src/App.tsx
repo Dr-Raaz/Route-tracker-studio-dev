@@ -20,6 +20,8 @@ import { useNotifications } from './hooks/useNotifications';
 import { useSettings } from './hooks/useSettings';
 import { useTracking } from './hooks/useTracking';
 import { useSharedLocation } from './hooks/useSharedLocation';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 
 export default function App() {
   const auth = useAuth();
@@ -118,6 +120,37 @@ export default function App() {
     }
     setActiveRoute('chat');
   }, []);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    let listener: { remove: () => Promise<void> } | null = null;
+    let cancelled = false;
+
+    void CapacitorApp.addListener('backButton', ({ canGoBack }) => {
+      if (activeRouteRef.current === 'conversation') {
+        handleBackFromConversation();
+        return;
+      }
+
+      if (canGoBack) {
+        window.history.back();
+      } else {
+        void CapacitorApp.exitApp();
+      }
+    }).then((handle) => {
+      if (cancelled) {
+        void handle.remove();
+      } else {
+        listener = handle;
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      if (listener) void listener.remove();
+    };
+  }, [handleBackFromConversation]);
 
   const handleOpenJourney = useCallback((id: string) => {
     setSelectedJourneyId(id);
