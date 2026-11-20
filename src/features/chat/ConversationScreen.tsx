@@ -8,7 +8,6 @@ import {
   MapPin,
   MessageCircle,
   Send,
-  ShieldCheck,
   X,
 } from 'lucide-react';
 import {
@@ -514,14 +513,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         )}
       </div>
 
-      <div className="mx-1 px-3 py-2.5 rounded-2xl bg-white/85 dark:bg-slate-900/80 backdrop-blur-2xl border border-white/90 dark:border-white/10 shadow-[0_-2px_20px_rgba(15,23,42,0.07)] space-y-2 shrink-0">
-        <div
-          role="status"
-          className="flex items-start gap-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400"
-        >
-          <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
-          <span>Location sharing is separate from messaging and will always require explicit consent.</span>
-        </div>
+      <div className="mx-1 px-3 py-2 rounded-2xl bg-white/85 dark:bg-slate-900/80 backdrop-blur-2xl border border-white/90 dark:border-white/10 shadow-[0_-2px_20px_rgba(15,23,42,0.07)] shrink-0">
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && (
             <div ref={sharePopupContainerRef} className="relative shrink-0">
