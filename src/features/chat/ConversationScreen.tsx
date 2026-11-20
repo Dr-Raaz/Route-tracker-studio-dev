@@ -635,7 +635,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 }`}
                 data-testid="location-share-trigger-btn"
               >
-                <span className={`text-[21px] leading-none transition-transform duration-300 ${shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
+                <span className={`text-[36px] leading-none transition-transform duration-300 ${shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
               </button>
             </div>
           )}
