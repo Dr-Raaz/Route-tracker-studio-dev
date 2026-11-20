@@ -213,6 +213,10 @@ test('ChatScreen pins active conversations, shows animated indicator only while 
       onOpenConversationWithFriend: async () => null,
       onLoadOlderMessages: async () => undefined,
       onSendMessage: async () => true,
+      onDeleteMessage: async () => true,
+      onDeleteConversation: async () => true,
+      onSetConversationMute: async () => true,
+      onRemoveFriend: async () => true,
       onOpenConversation: () => undefined,
     })
   );
@@ -258,6 +262,10 @@ test('ChatScreen pins active conversations, shows animated indicator only while 
       onOpenConversationWithFriend: async () => null,
       onLoadOlderMessages: async () => undefined,
       onSendMessage: async () => true,
+      onDeleteMessage: async () => true,
+      onDeleteConversation: async () => true,
+      onSetConversationMute: async () => true,
+      onRemoveFriend: async () => true,
       onOpenConversation: () => undefined,
     })
   );
