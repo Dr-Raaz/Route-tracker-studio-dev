@@ -197,7 +197,7 @@ export const NavShell: React.FC<NavShellProps> = ({
                     </span>
                   )}
                   {pendingLocationRequestCount > 0 && (
-                    <span className="min-w-[19px] h-[19px] px-1 rounded-full bg-rose-600 text-white border-2 border-white dark:border-slate-900 shadow-md inline-flex items-center justify-center gap-0.5" title="Pending location requests" aria-label={`${pendingLocationRequestCount} pending location requests`} data-testid="nav-chat-location-badge">
+                    <span className="min-w-[19px] h-[19px] px-1 rounded-full bg-rose-600 text-white border-2 border-white dark:border-slate-900 shadow-md inline-flex items-center justify-center gap-0.5 translate-x-[10px]" title="Pending location requests" aria-label={`${pendingLocationRequestCount} pending location requests`} data-testid="nav-chat-location-badge">
                       <MapPin className="w-3 h-3" />
                       <span className="text-[9px] font-bold leading-none">{pendingLocationRequestCount > 99 ? '99+' : pendingLocationRequestCount}</span>
                     </span>
