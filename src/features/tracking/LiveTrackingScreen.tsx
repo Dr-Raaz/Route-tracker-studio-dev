@@ -286,7 +286,7 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
       </div>
 
       {/* Bottom Floating Live Telemetry & Control Panel */}
-      <div className="absolute bottom-3 left-3 right-3 z-20 flex justify-center pointer-events-none">
+      <div className="absolute bottom-[calc(66px+24px+env(safe-area-inset-bottom,0px))] md:bottom-3 left-3 right-3 z-20 flex justify-center pointer-events-none">
         <div className="pointer-events-auto w-full max-w-xl rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-xl p-3">
           {/* Live Telemetry Readout */}
           <div className="grid grid-cols-4 gap-2 pb-2.5 border-b border-slate-200/80 dark:border-slate-800">
