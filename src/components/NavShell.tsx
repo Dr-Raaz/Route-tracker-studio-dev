@@ -61,6 +61,7 @@ export const NavShell: React.FC<NavShellProps> = ({
     : activeRoute === 'conversation'
       ? 'chat'
       : activeRoute;
+  const mobileSelectedIndex = mobileNavItems.findIndex(({ route }) => route === selectedRoute);
   const navButtonClass = (route: MainRoute) =>
     `relative min-h-[40px] px-1 text-xs lg:text-sm font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
       selectedRoute === route
@@ -143,6 +144,11 @@ export const NavShell: React.FC<NavShellProps> = ({
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 h-[66px] w-[calc(100%-28px)] max-w-[390px] rounded-full border border-white/70 dark:border-white/10 bg-white/62 dark:bg-slate-900/62 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-5 items-center px-1.5"
       >
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute left-1.5 top-1/2 z-0 h-[54px] w-[calc((100%-12px)/5)] -translate-y-1/2 rounded-full border border-white/65 dark:border-white/10 bg-gradient-to-br from-white/80 to-blue-50/70 dark:from-white/16 dark:to-blue-400/10 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.75),0_3px_12px_rgba(59,130,246,0.10)] transition-transform duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+          style={{ transform: `translateX(${Math.max(0, mobileSelectedIndex) * 100}%) translateY(-50%)` }}
+        />
         {mobileNavItems.map(({ route, label, icon: Icon }) => (
           <button
             key={route}
@@ -150,10 +156,10 @@ export const NavShell: React.FC<NavShellProps> = ({
             onClick={() => onNavigate(route)}
             aria-label={route === 'history' ? `History, ${journeyCount} journeys` : route === 'live' ? 'Live Track' : route === 'friends' ? 'Connect Friends' : route === 'profile' ? 'My Profile' : 'Chat'}
             aria-current={selectedRoute === route ? 'page' : undefined}
-            className={`h-[54px] min-h-[44px] min-w-0 mx-0.5 rounded-full flex flex-col items-center justify-center gap-0.5 transition-all ${
+            className={`relative z-10 h-[54px] min-h-[44px] min-w-0 mx-0.5 rounded-full flex flex-col items-center justify-center gap-0.5 transition-colors duration-300 ${
               selectedRoute === route
-                ? 'text-blue-600 dark:text-blue-300 bg-blue-500/10 dark:bg-blue-400/12'
-                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-500/5'
+                ? 'text-blue-700 dark:text-blue-200'
+                : 'text-slate-500 dark:text-slate-400'
             }`}
           >
             <span className="relative flex items-center justify-center h-5">
