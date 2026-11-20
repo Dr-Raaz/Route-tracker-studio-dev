@@ -245,6 +245,10 @@ export default function App() {
           onOpenConversationWithFriend={chat.openConversationWithFriend}
           onLoadOlderMessages={chat.loadOlderMessages}
           onSendMessage={chat.sendMessage}
+          onDeleteMessage={chat.deleteMessage}
+          onDeleteConversation={chat.deleteConversation}
+          onSetConversationMute={chat.setConversationMute}
+          onRemoveFriend={friends.removeFriend}
           onRequestLocationShare={chat.requestLocationShare}
           onAcceptLocationShare={chat.acceptLocationShare}
           onDeclineLocationShare={chat.declineLocationShare}
@@ -277,6 +281,10 @@ export default function App() {
           locationShareError={chat.locationShareError}
           onLoadOlder={chat.loadOlderMessages}
           onSendMessage={chat.sendMessage}
+          onDeleteMessage={chat.deleteMessage}
+          onDeleteConversation={chat.deleteConversation}
+          onSetConversationMute={chat.setConversationMute}
+          onRemoveFriend={friends.removeFriend}
           onRequestLocationShare={chat.requestLocationShare}
           onAcceptLocationShare={chat.acceptLocationShare}
           onDeclineLocationShare={chat.declineLocationShare}
