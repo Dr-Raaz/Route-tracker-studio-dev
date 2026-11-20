@@ -208,9 +208,10 @@ export function SharedLocationMap({
 
   const latestLocationsRef = useRef<{ own: LiveLocation | undefined; peer: LiveLocation | undefined }>({ own: ownLocation, peer: peerLocation });
   latestLocationsRef.current = { own: ownLocation, peer: peerLocation };
+  const hasBothLocations = Boolean(ownLocation && peerLocation);
 
   useEffect(() => {
-    if (!showRoute || !ownLocation || !peerLocation) {
+    if (!showRoute || !hasBothLocations) {
       routeRequestRef.current?.abort();
       lastRouteRequestRef.current = null;
       setRouteLoading(false);
@@ -274,7 +275,7 @@ export function SharedLocationMap({
       window.clearInterval(intervalId);
       routeRequestRef.current?.abort();
     };
-  }, [showRoute, Boolean(ownLocation), Boolean(peerLocation)]);
+  }, [showRoute, hasBothLocations]);
 
   const fitAll = () => {
     const map = mapRef.current;
