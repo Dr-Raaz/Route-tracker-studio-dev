@@ -82,6 +82,7 @@ export function reconcileConversationNotifications(
 
     if (alreadySeen) continue;
     if (conv.unreadCount <= 0) continue;
+    if (conv.mutedUntil && Date.parse(conv.mutedUntil) > Date.now()) continue;
     if (context.currentUserId && conv.lastMessageSenderId === context.currentUserId) continue;
 
     const activelyReadingConversation =
