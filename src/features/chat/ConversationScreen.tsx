@@ -517,10 +517,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       </div>
 
       <div className="mx-1 px-3 py-2 rounded-2xl bg-white/85 dark:bg-slate-900/80 backdrop-blur-2xl border border-white/90 dark:border-white/10 shadow-[0_-2px_20px_rgba(15,23,42,0.07)] shrink-0">
-        <form onSubmit={(event) => void handleSubmit(event)} className="flex flex-col gap-2">
+        <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && (
-            <div className="flex items-center">
-              <div ref={sharePopupContainerRef} className="relative shrink-0">
+            <div ref={sharePopupContainerRef} className="relative shrink-0">
               {typeof document !== 'undefined' &&
                 createPortal(
                   <div
@@ -627,7 +626,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 aria-label="Location sharing"
                 aria-expanded={isSharePopupOpen}
                 title="Location sharing"
-                className={`w-10 h-10 rounded-2xl border flex items-center justify-center transition-all duration-300 active:scale-90 ${
+                className={`w-10 h-10 rounded-full border flex items-center justify-center transition-all duration-300 active:scale-90 shrink-0 ${
                   shareView.kind === 'active'
                     ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
                     : shareView.kind === 'pending_outgoing' || shareView.kind === 'pending_incoming'
@@ -638,11 +637,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               >
                 <span className={`text-[21px] leading-none transition-transform duration-300 ${shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
               </button>
-              </div>
             </div>
           )}
 
-          <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-white/70 dark:bg-slate-900/70 border border-white/70 dark:border-white/10">
+          <div className="min-w-0 flex-1 flex items-center gap-1.5 p-1 rounded-2xl bg-white/70 dark:bg-slate-900/70 border border-white/70 dark:border-white/10">
           <label htmlFor={inputId} className="sr-only">
             Message
           </label>
