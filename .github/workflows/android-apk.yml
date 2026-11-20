@@ -3,16 +3,6 @@ name: Build Android debug APK
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - android-apk-test
-    paths:
-      - 'src/**'
-      - 'index.html'
-      - 'package.json'
-      - 'capacitor.config.json'
-      - 'scripts/**'
-      - '.github/workflows/android-apk.yml'
 
 permissions:
   contents: read
