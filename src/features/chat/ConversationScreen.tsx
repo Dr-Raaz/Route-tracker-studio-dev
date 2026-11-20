@@ -257,7 +257,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
   const canShowLocationShareButton = Boolean(conversation) && Boolean(conversation?.isFriend);
   const activeLocationSession = locationShareSession?.isActive && locationShareSession.status === 'active' ? locationShareSession : null;
-  const sharedLocation = sharedLocationState ?? { locations: [], isPublishing: false, isLoading: false, error: null, pauseStates: {}, isOwnLocationPaused: false, setLocationPaused: async () => false };
+  const sharedLocation = sharedLocationState ?? { locations: [], isPublishing: false, isLoading: false, error: null, pauseStates: {}, isOwnLocationPaused: false, permissionStatus: 'unknown' as const, setLocationPaused: async () => false };
   const shareView = getConversationLocationShareViewState(
     locationShareSession,
     currentUserId,
