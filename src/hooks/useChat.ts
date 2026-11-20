@@ -140,7 +140,12 @@ export function useChat(
       }
 
       try {
-        const page = await listMessages(client, conversationId, null, DEFAULT_MESSAGE_PAGE_SIZE);
+        const [page, readAt] = await Promise.all([
+          listMessages(client, conversationId, null, DEFAULT_MESSAGE_PAGE_SIZE),
+          options.markRead
+            ? markConversationRead(client, conversationId).catch(() => undefined)
+            : Promise.resolve(undefined),
+        ]);
         if (generation !== generationRef.current) return;
 
         setThreadsById((prev) => ({
@@ -149,8 +154,6 @@ export function useChat(
         }));
 
         if (options.markRead) {
-          const readAt = await markConversationRead(client, conversationId).catch(() => undefined);
-          if (generation !== generationRef.current) return;
           setConversations((prev) => markConversationUnreadCleared(prev, conversationId, readAt));
         }
       } finally {
@@ -381,11 +384,8 @@ export function useChat(
         const summary = await getOrCreateConversation(client, friendUserId);
         if (generation !== generationRef.current) return null;
 
-        await refreshConversations();
-        if (generation !== generationRef.current) return null;
-
-        // A locally cleared chat stays out of the list, but can still be opened
-        // explicitly with its old history remaining hidden by the server cutoff.
+        // Show the conversation as soon as its ID is known. Refresh the list
+        // separately so it does not delay opening the chat.
         setOpenedConversationFallback({
           conversationId: summary.conversationId,
           peerUserId: summary.peerUserId,
@@ -402,8 +402,8 @@ export function useChat(
           mutedUntil: null,
         });
 
-        await selectConversation(summary.conversationId);
-        if (generation !== generationRef.current) return null;
+        void refreshConversations().catch(() => undefined);
+        void selectConversation(summary.conversationId);
 
         return summary.conversationId;
       } catch (err) {
@@ -468,18 +468,50 @@ export function useChat(
       setError(null);
       const generation = generationRef.current;
 
+      const optimisticId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const optimisticMessage: ChatMessage = {
+        id: optimisticId,
+        conversationId,
+        senderId: activeUserId ?? '',
+        body: rawBody.trim(),
+        createdAt: new Date().toISOString(),
+        replyToMessageId,
+      };
+      setThreadsById((prev) => ({
+        ...prev,
+        [conversationId]: applySentMessageToThread(prev[conversationId], optimisticMessage),
+      }));
+
       try {
         const sent = await sendChatMessage(client, conversationId, rawBody, replyToMessageId);
         if (generation !== generationRef.current) return false;
 
-        setThreadsById((prev) => ({
-          ...prev,
-          [conversationId]: applySentMessageToThread(prev[conversationId], sent),
-        }));
+        setThreadsById((prev) => {
+          const thread = prev[conversationId];
+          if (!thread) return prev;
+          return {
+            ...prev,
+            [conversationId]: applySentMessageToThread(
+              { ...thread, messages: thread.messages.filter((message) => message.id !== optimisticId) },
+              sent
+            ),
+          };
+        });
         setConversations((prev) => applySentMessageToConversations(prev, sent));
         return true;
       } catch (err) {
         if (generation !== generationRef.current) return false;
+        setThreadsById((prev) => {
+          const thread = prev[conversationId];
+          if (!thread) return prev;
+          return {
+            ...prev,
+            [conversationId]: {
+              ...thread,
+              messages: thread.messages.filter((message) => message.id !== optimisticId),
+            },
+          };
+        });
         setError(toUserFacingChatError(err));
         void refreshConversations().catch(() => undefined);
         return false;
