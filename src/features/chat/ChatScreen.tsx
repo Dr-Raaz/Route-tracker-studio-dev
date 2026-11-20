@@ -43,7 +43,7 @@ export interface ChatScreenProps {
   onDeleteMessage: (messageId: string, forBoth: boolean) => Promise<boolean>;
   onDeleteConversation: (forBoth: boolean) => Promise<boolean>;
   onSetConversationMute: (mutedUntil: string | null) => Promise<boolean>;
-  onRemoveFriend: (friendUserId: string) => Promise<unknown>;
+  onRemoveFriend: (friendUserId: string, username: string) => Promise<boolean>;
   onRequestLocationShare?: () => Promise<unknown>;
   onAcceptLocationShare?: (sessionId: string) => Promise<unknown>;
   onDeclineLocationShare?: (sessionId: string) => Promise<unknown>;
