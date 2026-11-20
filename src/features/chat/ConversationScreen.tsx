@@ -465,14 +465,6 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               Location sharing is active with {peerTitle}.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={openSharedMap}
-            className="shrink-0 min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold shadow-sm transition-colors"
-            data-testid="open-shared-map-btn"
-          >
-            View map
-          </button>
         </div>
       )}
 
@@ -709,7 +701,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         )}
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && (
-            <div ref={sharePopupContainerRef} className="relative shrink-0">
+            <div ref={sharePopupContainerRef} className="relative shrink-0 flex flex-col items-center gap-0.5">
               {typeof document !== 'undefined' &&
                 createPortal(
                   <div
@@ -801,6 +793,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   document.body
                 )}
 
+              {shareView.kind === 'active' && (
+                <span className="text-[10px] font-semibold leading-none text-emerald-700 dark:text-emerald-300 whitespace-nowrap" data-testid="view-shared-map-hint">
+                  View map ↓
+                </span>
+              )}
               <button
                 ref={earthTriggerRef}
                 type="button"
