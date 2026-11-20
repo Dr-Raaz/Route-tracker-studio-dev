@@ -71,6 +71,7 @@ export function useChat(
 
   const [conversations, setConversations] = useState<ConversationListItem[]>([]);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
+  const [openedConversationFallback, setOpenedConversationFallback] = useState<ConversationListItem | null>(null);
   const [threadsById, setThreadsById] = useState<Record<string, ConversationThreadState>>({});
   const [locationShareSessions, setLocationShareSessions] = useState<LocationShareSession[]>([]);
 
@@ -173,6 +174,7 @@ export function useChat(
     setLocationShareSessions([]);
     setLoadedConversationsForUserId(null);
     setSelectedConversationId(null);
+    setOpenedConversationFallback(null);
     setThreadsById({});
     setIsLoadingMessages(false);
     setIsLoadingOlder(false);
@@ -297,6 +299,7 @@ export function useChat(
       if (event.kind === 'conversation_deleted' && event.conversationId === selectedConversationIdRef.current) {
         selectedConversationIdRef.current = null;
         setSelectedConversationId(null);
+        setOpenedConversationFallback(null);
         setThreadsById((prev) => {
           const next = { ...prev };
           delete next[event.conversationId];
@@ -379,29 +382,22 @@ export function useChat(
         await refreshConversations();
         if (generation !== generationRef.current) return null;
 
-        // A conversation previously cleared only for this account is intentionally
-        // omitted from the server list until new activity. Explicitly reopening it
-        // should still open a blank/new-history thread without restoring old messages.
-        setConversations((prev) => {
-          if (prev.some((item) => item.conversationId === summary.conversationId)) return prev;
-          return sortConversationsForList([
-            ...prev,
-            {
-              conversationId: summary.conversationId,
-              peerUserId: summary.peerUserId,
-              peerUsername: summary.peerUsername,
-              peerDisplayName: summary.peerDisplayName,
-              isFriend: summary.isFriend,
-              lastMessageId: null,
-              lastMessageSenderId: null,
-              lastMessageBody: null,
-              lastMessageCreatedAt: null,
-              lastReadAt: null,
-              unreadCount: 0,
-              createdAt: summary.createdAt,
-              mutedUntil: null,
-            },
-          ]);
+        // A locally cleared chat stays out of the list, but can still be opened
+        // explicitly with its old history remaining hidden by the server cutoff.
+        setOpenedConversationFallback({
+          conversationId: summary.conversationId,
+          peerUserId: summary.peerUserId,
+          peerUsername: summary.peerUsername,
+          peerDisplayName: summary.peerDisplayName,
+          isFriend: summary.isFriend,
+          lastMessageId: null,
+          lastMessageSenderId: null,
+          lastMessageBody: null,
+          lastMessageCreatedAt: null,
+          lastReadAt: null,
+          unreadCount: 0,
+          createdAt: summary.createdAt,
+          mutedUntil: null,
         });
 
         await selectConversation(summary.conversationId);
@@ -528,6 +524,7 @@ export function useChat(
       await deleteChatConversationRpc(client, conversationId, forBoth);
       selectedConversationIdRef.current = null;
       setSelectedConversationId(null);
+      setOpenedConversationFallback(null);
       setThreadsById((prev) => {
         const next = { ...prev };
         delete next[conversationId];
@@ -699,8 +696,9 @@ export function useChat(
 
   const selectedConversation = useMemo(
     () =>
-      orderedConversations.find((item) => item.conversationId === selectedConversationId) ?? null,
-    [orderedConversations, selectedConversationId]
+      orderedConversations.find((item) => item.conversationId === selectedConversationId) ??
+      (openedConversationFallback?.conversationId === selectedConversationId ? openedConversationFallback : null),
+    [openedConversationFallback, orderedConversations, selectedConversationId]
   );
 
   const selectedLocationShareSession = useMemo(
