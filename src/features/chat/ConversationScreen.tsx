@@ -264,7 +264,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
       <div
         ref={scrollContainerRef}
-        className="absolute inset-0 min-h-0 overflow-y-auto overscroll-contain px-3 pt-[76px] pb-[84px] sm:px-4 sm:pt-[84px] sm:pb-[88px] flex flex-col gap-2.5"
+        className="absolute inset-0 min-h-0 overflow-y-auto overscroll-contain px-3 pt-[76px] pb-[144px] sm:px-4 sm:pt-[84px] sm:pb-[148px] flex flex-col gap-2.5"
         data-testid="conversation-messages-scroll"
         onPointerDown={(event) => {
           if (event.target === event.currentTarget) messageInputRef.current?.blur();
@@ -516,7 +516,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         )}
       </div>
 
-      <div className="absolute bottom-2 left-1 right-1 z-30 mx-1">
+      <div className="absolute bottom-[calc(66px+24px+env(safe-area-inset-bottom,0px))] md:bottom-2 left-1 right-1 z-30 mx-1">
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && (
             <div ref={sharePopupContainerRef} className="relative shrink-0">
