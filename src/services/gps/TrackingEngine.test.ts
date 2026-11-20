@@ -58,11 +58,11 @@ class ControllableGpsProvider implements GpsProvider {
   }
 }
 
-function makeSample(index: number, baseTime = 1_760_000_000_000): GpsSample {
+function makeSample(index: number, baseTime = Date.now(), intervalMs = 5000): GpsSample {
   return {
     latitude: 37.8 + index * 0.00005,
     longitude: -122.45 + index * 0.00005,
-    timestamp: baseTime + index * 5000,
+    timestamp: baseTime + index * intervalMs,
     accuracy: 5,
     altitude: 12,
     speed: 2 + (index % 4),
@@ -71,7 +71,9 @@ function makeSample(index: number, baseTime = 1_760_000_000_000): GpsSample {
 }
 
 test('TrackingEngine records a long journey incrementally with exact canonical final statistics', async () => {
-  const baseTime = 1_760_000_000_000;
+  // Keep simulated timestamps recent while preserving strict sample ordering.
+  // A 1 ms interval models a compressed long run without tripping the live freshness guard.
+  const baseTime = Date.now() - 5000;
   const totalSamples = 1200;
   const locks = new TestLockManager();
   const storage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
@@ -85,12 +87,12 @@ test('TrackingEngine records a long journey incrementally with exact canonical f
   for (let i = 1; i < totalSamples; i++) {
     if (i === 400) {
       // Out-of-order timestamp rejected by route filter but preserved in rawSamples
-      provider.emitSample(makeSample(200, baseTime));
+      provider.emitSample(makeSample(200, baseTime, 1));
     } else if (i === 800) {
       // Implausible accuracy jump rejected by route filter
       provider.emitSample({ ...makeSample(i, baseTime), latitude: 38.9, accuracy: 450 });
     } else {
-      provider.emitSample(makeSample(i, baseTime));
+      provider.emitSample(makeSample(i, baseTime, 1));
     }
   }
 
@@ -130,7 +132,8 @@ test('TrackingEngine records a long journey incrementally with exact canonical f
 });
 
 test('TrackingEngine retries failed persistence and lost acknowledgements without duplicating samples', async () => {
-  const baseTime = 1_760_000_000_000;
+  // Keep all retry-test samples within the live 120-second freshness window.
+  const baseTime = Date.now() - 20_000;
   const locks = new TestLockManager();
   const realStorage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
   const ownership = new RecordingOwnership(() => locks);
