@@ -145,10 +145,24 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   const access = getChatAccessState(auth);
   const canUse = access.kind === 'ready';
   const currentUserId = auth.userId ?? null;
+  const incomingLocationRequests = canUse && currentUserId
+    ? locationShareSessions
+        .filter((session) => session.status === 'pending' && session.recipientId === currentUserId && session.canAccept && session.canDecline)
+        .filter((session, index, sessions) =>
+          sessions.findIndex((candidate) => candidate.peerUserId === session.peerUserId) === index
+        )
+    : [];
   const activeShareByPeer = getActiveLocationShareSessionByPeer(locationShareSessions);
   const orderedConversations = sortConversationsForList(conversations, {
     activeSessionsByPeer: activeShareByPeer,
+  }).slice().sort((a, b) => {
+    const aHasRequest = incomingLocationRequests.some((session) => session.peerUserId === a.peerUserId);
+    const bHasRequest = incomingLocationRequests.some((session) => session.peerUserId === b.peerUserId);
+    return Number(bHasRequest) - Number(aHasRequest);
   });
+  const locationRequestsWithoutConversation = incomingLocationRequests.filter(
+    (session) => !orderedConversations.some((conversation) => conversation.peerUserId === session.peerUserId)
+  );
   const startableFriends = canUse ? getStartableFriends(friends, orderedConversations) : [];
   const resolvedSelectedShareSession =
     selectedLocationShareSession !== undefined
@@ -303,7 +317,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                 onScroll={saveScrollPosition}
                 className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800"
               >
-                {conversations.length === 0 && startableFriends.length === 0 ? (
+                {conversations.length === 0 && startableFriends.length === 0 && incomingLocationRequests.length === 0 ? (
                   <div className="h-full flex items-center justify-center p-6 text-center" data-testid="chat-empty-state">
                     <div className="max-w-xs">
                       <div className="w-10 h-10 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center mx-auto">
@@ -328,12 +342,41 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                   </div>
                 ) : (
                   <>
-                    {orderedConversations.length > 0 && (
+{(locationRequestsWithoutConversation.length > 0 || orderedConversations.length > 0) && (
                       <ul className="p-2.5 space-y-2" data-testid="conversations-list">
+                        {locationRequestsWithoutConversation.map((session) => {
+                          const requesterName = session.peerDisplayName || `@${session.peerUsername}`;
+                          return (
+                            <li key={session.sessionId}>
+                              <button
+                                type="button"
+                                disabled={isOpeningConversation}
+                                onClick={() => void (async () => {
+                                  const opened = await onOpenConversationWithFriend(session.peerUserId);
+                                  if (opened && !isDesktopLayout()) onOpenConversation();
+                                })()}
+                                className="w-full text-left p-2.5 rounded-2xl border border-blue-200/90 dark:border-blue-800/70 bg-blue-50/85 dark:bg-blue-950/40 shadow-sm flex items-center justify-between gap-3 disabled:opacity-50"
+                                data-testid={`incoming-location-request-${session.sessionId}`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">{requesterName}</span>
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-bold shrink-0" aria-label="Incoming location request" title="Incoming location request">
+                                      <MapPin className="w-3 h-3" />Request
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">@{session.peerUsername} · Wants to share live location</p>
+                                </div>
+                                <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-300 shrink-0">Open chat</span>
+                              </button>
+                            </li>
+                          );
+                        })}
                         {orderedConversations.map((conv) => {
                           const isSelected = conv.conversationId === selectedConversationId;
                           const hasActiveLocationShare =
                             conv.isFriend && activeShareByPeer.has(conv.peerUserId);
+                          const pendingLocationRequest = incomingLocationRequests.find((session) => session.peerUserId === conv.peerUserId);
                           const timestampLabel = formatConversationTimestamp(
                             conv.lastMessageCreatedAt ?? conv.createdAt
                           );
@@ -341,7 +384,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                             ? conv.lastMessageSenderId === currentUserId
                               ? `You: ${conv.lastMessageBody}`
                               : conv.lastMessageBody
-                            : 'No messages yet';
+                            : pendingLocationRequest ? 'Wants to share live location with you' : 'No messages yet';
 
                           return (
                             <li key={conv.conversationId}>
@@ -362,9 +405,14 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                     <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                                       {conv.peerDisplayName || `@${conv.peerUsername}`}
                                     </span>
+                                    {pendingLocationRequest && (
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-bold shrink-0" aria-label="Incoming location request" title="Incoming location request">
+                                        <MapPin className="w-3 h-3" />Request
+                                      </span>
+                                    )}
                                     {hasActiveLocationShare && (
                                       <span
-                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0"
+                                        className="ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0"
                                         aria-label="Live location sharing active"
                                         title="Live location sharing active"
                                         data-testid="conversation-active-location-indicator"

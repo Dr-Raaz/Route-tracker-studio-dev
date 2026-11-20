@@ -2,6 +2,7 @@ import React, { Suspense, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
+  ArrowUp,
   Bell,
   BellOff,
   Check,
@@ -287,10 +288,22 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     if (!onRequestLocationShare || isSubmittingLocationShare || !shareView.canRequest) {
       return;
     }
-    const result = await onRequestLocationShare();
-    if (result) {
-      setIsSharePopupOpen(false);
+    // Keep the Earth popup expanded; refreshed session state changes the
+    // available action from Request Location to Cancel Location Request.
+    await onRequestLocationShare();
+  };
+
+  const handleCancelLocationShareRequest = async () => {
+    if (
+      !onEndLocationShare ||
+      isSubmittingLocationShare ||
+      shareView.kind !== 'pending_outgoing'
+    ) {
+      return;
     }
+    // LocationShareSession exposes sessionId (not id).
+    // Keep the popup open so the refreshed state restores Request Location.
+    await onEndLocationShare(shareView.session.sessionId);
   };
 
   const peerTitle = conversation
@@ -465,14 +478,6 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               Location sharing is active with {peerTitle}.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={openSharedMap}
-            className="shrink-0 min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold shadow-sm transition-colors"
-            data-testid="open-shared-map-btn"
-          >
-            View map
-          </button>
         </div>
       )}
 
@@ -709,7 +714,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         )}
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && (
-            <div ref={sharePopupContainerRef} className="relative shrink-0">
+            <div ref={sharePopupContainerRef} className="relative shrink-0 flex flex-col items-center gap-0.5">
               {typeof document !== 'undefined' &&
                 createPortal(
                   <div
@@ -761,9 +766,31 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             Live location sharing is currently active with {peerTitle}.
                           </p>
                         ) : shareView.kind === 'pending_outgoing' ? (
-                          <p className="text-xs text-center text-amber-700 dark:text-amber-300">
-                            Your location-sharing request is already pending response.
-                          </p>
+                          <>
+                            <p className="text-xs text-center text-amber-700 dark:text-amber-300">
+                              Your location-sharing request is waiting for {peerTitle}.
+                            </p>
+                            <button
+                              type="button"
+                              disabled={isSubmittingLocationShare || !onEndLocationShare}
+                              onClick={() => void handleCancelLocationShareRequest()}
+                              tabIndex={isSharePopupOpen ? 0 : -1}
+                              className="w-full min-h-[42px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-rose-600/20"
+                              data-testid="location-share-cancel-btn"
+                            >
+                              {isSubmittingLocationShare ? (
+                                <>
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  <span>Cancelling…</span>
+                                </>
+                              ) : (
+                                <>
+                                  <X className="w-3.5 h-3.5" />
+                                  <span>Cancel Location Request</span>
+                                </>
+                              )}
+                            </button>
+                          </>
                         ) : shareView.kind === 'pending_incoming' ? (
                           <p className="text-xs text-center text-blue-700 dark:text-blue-300">
                             Respond to the incoming request above to accept or decline.
@@ -832,6 +859,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               >
                 <span className={`text-[36px] leading-none transition-transform duration-300 ${shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
               </button>
+              {shareView.kind === 'active' && (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold leading-none text-emerald-700 dark:text-emerald-300 whitespace-nowrap" data-testid="view-shared-map-hint">
+                  View map
+                  <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+              )}
             </div>
           )}
 
