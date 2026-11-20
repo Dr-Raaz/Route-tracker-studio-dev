@@ -2,6 +2,8 @@
 name: Build Android debug APK
 
 on:
+  push:
+    branches: [android-apk-test]
   workflow_dispatch:
 
 permissions:
