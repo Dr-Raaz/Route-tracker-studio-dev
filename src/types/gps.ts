@@ -10,6 +10,7 @@ export interface GpsSample {
 
 export type GpsPermissionStatus =
   | 'prompt'
+  | 'approximate'
   | 'granted'
   | 'denied'
   | 'unsupported'
