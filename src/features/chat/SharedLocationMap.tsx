@@ -34,6 +34,14 @@ interface SharedLocationMapProps {
   onBack: () => void;
 }
 
+function distanceMeters(aLat: number, aLng: number, bLat: number, bLng: number): number {
+  const radians = (value: number) => value * Math.PI / 180;
+  const dLat = radians(bLat - aLat);
+  const dLng = radians(bLng - aLng);
+  const value = Math.sin(dLat / 2) ** 2 + Math.cos(radians(aLat)) * Math.cos(radians(bLat)) * Math.sin(dLng / 2) ** 2;
+  return 6371000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+}
+
 function ageLabel(timestamp: string): string {
   const time = Date.parse(timestamp);
   if (!Number.isFinite(time)) return 'Time unavailable';
@@ -79,6 +87,7 @@ export function SharedLocationMap({
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
   const routeRequestRef = useRef<AbortController | null>(null);
+  const lastRouteRequestRef = useRef<{ ownLat: number; ownLng: number; peerLat: number; peerLng: number; at: number } | null>(null);
   const chatListRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -207,6 +216,11 @@ export function SharedLocationMap({
       source?.setData({ type: 'FeatureCollection', features: [] });
       return;
     }
+    const previous = lastRouteRequestRef.current;
+    if (previous && Date.now() - previous.at < 15000 &&
+      distanceMeters(previous.ownLat, previous.ownLng, ownLocation.latitude, ownLocation.longitude) < 75 &&
+      distanceMeters(previous.peerLat, previous.peerLng, peerLocation.latitude, peerLocation.longitude) < 75) return;
+    lastRouteRequestRef.current = { ownLat: ownLocation.latitude, ownLng: ownLocation.longitude, peerLat: peerLocation.latitude, peerLng: peerLocation.longitude, at: Date.now() };
     const controller = new AbortController();
     routeRequestRef.current?.abort();
     routeRequestRef.current = controller;
@@ -222,8 +236,13 @@ export function SharedLocationMap({
         if (controller.signal.aborted) return;
         if (data.code !== 'Ok' || !data.routes?.length) throw new Error('No drivable road route was found between these locations.');
         const route = [...data.routes].sort((a, b) => a.distance - b.distance)[0];
-        const source = mapRef.current?.getSource('shared-road-route') as import('maplibre-gl').GeoJSONSource | undefined;
-        source?.setData({ type: 'Feature', properties: {}, geometry: route.geometry });
+        const map = mapRef.current;
+        const applyRoute = () => {
+          const source = map?.getSource('shared-road-route') as import('maplibre-gl').GeoJSONSource | undefined;
+          source?.setData({ type: 'Feature', properties: {}, geometry: route.geometry });
+        };
+        if (map?.isStyleLoaded() && map.getSource('shared-road-route')) applyRoute();
+        else map?.once('load', applyRoute);
         setRouteSummary(`${(route.distance / 1000).toFixed(1)} km road route`);
         const bounds: LngLatBoundsLike = [
           [Math.min(...route.geometry.coordinates.map((point) => point[0])), Math.min(...route.geometry.coordinates.map((point) => point[1]))],
@@ -318,7 +337,7 @@ export function SharedLocationMap({
         <div className="grid grid-cols-2 gap-2">
           <div className="rounded-xl p-2.5 bg-blue-50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900/60 min-w-0">
             <p className="text-[11px] font-semibold text-blue-800 dark:text-blue-200 truncate">You</p>
-            <p className="text-[10px] text-blue-700/80 dark:text-blue-300/80 truncate">{ownLocation ? ageLabel(ownLocation.capturedAt) : isPublishing ? 'Waiting for GPS…' : 'No location yet'}</p>
+            <p className="text-[10px] text-blue-700/80 dark:text-blue-300/80 truncate">{isOwnLocationPaused ? 'Paused · last position' : ownLocation ? ageLabel(ownLocation.capturedAt) : isPublishing ? 'Waiting for GPS…' : 'No location yet'}</p>
           </div>
           <div className="rounded-xl p-2.5 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-100 dark:border-emerald-900/60 min-w-0">
             <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 truncate">{peerName}</p>
