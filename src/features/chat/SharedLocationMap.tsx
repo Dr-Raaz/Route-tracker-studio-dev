@@ -425,8 +425,8 @@ export function SharedLocationMap({
                   <div className="relative max-w-[85%]">
                     <span
                       aria-hidden="true"
-                      className={`absolute top-1/2 -translate-y-1/2 text-blue-500 transition-opacity duration-150 ${dragOffset > 14 ? 'opacity-100' : 'opacity-0'}`}
-                      style={{ left: '-25px' }}
+                      className={`absolute top-1/2 -translate-y-1/2 text-blue-500 transition-opacity duration-150 ${Math.abs(dragOffset) > 14 ? 'opacity-100' : 'opacity-0'}`}
+                      style={{ left: dragOffset >= 0 ? '-25px' : 'auto', right: dragOffset < 0 ? '-25px' : 'auto' }}
                     >
                       <Reply className="w-4 h-4" />
                     </span>
