@@ -18,7 +18,7 @@ export interface ConversationListItem {
   lastReadAt: string | null;
   unreadCount: number;
   createdAt: string;
-  mutedUntil: string | null;
+  mutedUntil?: string | null;
 }
 
 export interface ConversationSummary {
@@ -37,9 +37,9 @@ export interface ChatMessage {
   senderId: string;
   body: string;
   createdAt: string;
-  replyToMessageId: string | null;
-  replyBody: string | null;
-  replySenderId: string | null;
+  replyToMessageId?: string | null;
+  replyBody?: string | null;
+  replySenderId?: string | null;
 }
 
 export interface MessagePageCursor {
