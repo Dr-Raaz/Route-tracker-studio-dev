@@ -168,6 +168,7 @@ export default function App() {
       hasUnreadChat={notifications.hasUnreadChat}
       hasPendingFriendRequests={notifications.hasPendingFriendRequests}
       pendingLocationRequestCount={notifications.pendingLocationRequestCount}
+      hasActiveLocationSharing={notifications.hasActiveLocationSharing}
       theme={settings.theme}
       onNavigate={handleNavigate}
       onToggleTheme={handleToggleTheme}
