@@ -160,7 +160,7 @@ export const NavShell: React.FC<NavShellProps> = ({
       >
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute left-1.5 top-1.5 z-0 h-[54px] w-[calc((100%_-_12px)_/_5)] rounded-full border border-slate-300/80 dark:border-white/10 bg-gradient-to-br from-slate-200/95 to-blue-100/90 dark:from-white/16 dark:to-blue-400/10 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_3px_12px_rgba(59,130,246,0.16)] transition-transform duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+          className="pointer-events-none absolute left-1.5 top-1.5 z-0 h-[54px] w-[calc((100%_-_12px)_/_6)] rounded-full border border-slate-300/80 dark:border-white/10 bg-gradient-to-br from-slate-200/95 to-blue-100/90 dark:from-white/16 dark:to-blue-400/10 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_3px_12px_rgba(59,130,246,0.16)] transition-transform duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
           style={{ transform: `translateX(${Math.max(0, mobileSelectedIndex) * 100}%)` }}
         />
         {mobileNavItems.map(({ id, route, label, icon: Icon }) => (
@@ -171,7 +171,7 @@ export const NavShell: React.FC<NavShellProps> = ({
             aria-label={id === 'history' ? `History, ${journeyCount} journeys` : id === 'live' ? 'Live Track' : id === 'friends' ? 'Connect Friends' : id === 'profile' ? 'My Profile' : id === 'location' ? `Location, ${pendingLocationRequestCount} pending requests` : 'Chat'}
             aria-current={selectedRoute === route ? 'page' : undefined}
             className={`relative z-10 h-[54px] min-h-[44px] min-w-0 mx-0.5 rounded-full flex flex-col items-center justify-center gap-0.5 transition-colors duration-300 ${
-              id !== 'location' && selectedRoute === route
+              selectedRoute === route
                 ? 'text-blue-700 dark:text-blue-200'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
