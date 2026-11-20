@@ -96,10 +96,10 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
 
   return (
     <div
-      className="h-full w-full overflow-y-auto pt-[10mm] md:pt-0 pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950"
+      className="h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950"
       data-testid="history-screen"
     >
-      <div className="max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4">
+      <div className="max-w-5xl mx-auto px-3 sm:px-6 pt-[10mm] pb-4 md:py-7 space-y-4">
         {/* Page Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
