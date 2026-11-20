@@ -142,6 +142,7 @@ export interface Database {
           sender_id: string;
           body: string;
           created_at: string;
+          reply_to_message_id: string | null;
         };
         Insert: {
           id?: string;
@@ -149,6 +150,7 @@ export interface Database {
           sender_id: string;
           body: string;
           created_at?: string;
+          reply_to_message_id?: string | null;
         };
         Update: {
           id?: string;
@@ -156,7 +158,20 @@ export interface Database {
           sender_id?: string;
           body?: string;
           created_at?: string;
+          reply_to_message_id?: string | null;
         };
+        Relationships: [];
+      };
+      conversation_user_state: {
+        Row: { conversation_id: string; user_id: string; hidden_before: string | null; muted_until: string | null; updated_at: string };
+        Insert: { conversation_id: string; user_id: string; hidden_before?: string | null; muted_until?: string | null; updated_at?: string };
+        Update: { conversation_id?: string; user_id?: string; hidden_before?: string | null; muted_until?: string | null; updated_at?: string };
+        Relationships: [];
+      };
+      message_user_deletions: {
+        Row: { message_id: string; user_id: string; deleted_at: string };
+        Insert: { message_id: string; user_id: string; deleted_at?: string };
+        Update: { message_id?: string; user_id?: string; deleted_at?: string };
         Relationships: [];
       };
       location_share_sessions: {
