@@ -170,7 +170,7 @@ begin
       last_read_message_id=excluded.last_read_message_id,updated_at=excluded.updated_at;
   insert into public.conversation_user_state(conversation_id,user_id,hidden_before)
     values(p_conversation_id,v_uid,null)
-    on conflict(conversation_id,user_id) do update set hidden_before=null,updated_at=pg_catalog.now();
+    on conflict(conversation_id,user_id) do nothing;
   perform realtime.send(payload:=pg_catalog.jsonb_build_object('kind','message_created','conversation_id',p_conversation_id::text,'message_id',v_msg.id::text),event:='chat_invalidation',topic:='user:'||v_peer::text,private:=true);
   perform realtime.send(payload:=pg_catalog.jsonb_build_object('kind','message_created','conversation_id',p_conversation_id::text,'message_id',v_msg.id::text),event:='chat_invalidation',topic:='user:'||v_uid::text,private:=true);
   return query select v_msg.id,v_msg.conversation_id,v_msg.sender_id,v_msg.body,v_msg.created_at,
