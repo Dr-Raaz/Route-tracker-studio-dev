@@ -128,6 +128,12 @@ export const NavShell: React.FC<NavShellProps> = ({
         </div>
       </header>
 
+      {/* Mobile-only spacer beneath the native status bar, creating a clear visual separation. */}
+      <div
+        aria-hidden="true"
+        className="md:hidden h-[10mm] min-h-[10mm] w-full shrink-0 bg-slate-700/35 dark:bg-slate-800/45 backdrop-blur-xl border-b border-white/10 shadow-[0_3px_14px_rgba(15,23,42,0.10)]"
+      />
+
       <main className="flex-1 min-h-0 relative overflow-hidden pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:pb-0">
         {children}
       </main>
