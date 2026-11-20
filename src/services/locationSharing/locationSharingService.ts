@@ -322,6 +322,19 @@ export async function endLocationShare(
   };
 }
 
+export interface LocationSharePauseState { userId: string; isPaused: boolean; updatedAt: string; }
+
+export async function setLocationSharePaused(client: SupabaseClient<Database>, sessionId: string, paused: boolean): Promise<void> {
+  const { error, status } = await client.rpc('set_location_share_paused', { session_id: sessionId, paused });
+  if (error) throw withStatus(error, status);
+}
+
+export async function getLocationSharePauseStates(client: SupabaseClient<Database>, sessionId: string): Promise<LocationSharePauseState[]> {
+  const { data, error, status } = await client.rpc('get_location_share_pause_states', { session_id: sessionId });
+  if (error) throw withStatus(error, status);
+  return (data ?? []).map((row) => ({ userId: row.user_id, isPaused: row.is_paused, updatedAt: row.updated_at }));
+}
+
 export interface LiveLocation {
   userId: string;
   latitude: number;
