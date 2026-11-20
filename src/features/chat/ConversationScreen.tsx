@@ -2,7 +2,13 @@ import React, { Suspense, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
+  Bell,
+  BellOff,
   Check,
+  MoreVertical,
+  Reply,
+  Trash2,
+  UserMinus,
   Clock,
   Loader2,
   MapPin,
@@ -40,7 +46,11 @@ export interface ConversationScreenProps {
   isSubmittingLocationShare?: boolean;
   locationShareError?: string | null;
   onLoadOlder?: () => Promise<void>;
-  onSendMessage?: (body: string) => Promise<boolean>;
+  onSendMessage?: (body: string, replyToMessageId?: string | null) => Promise<boolean>;
+  onDeleteMessage?: (messageId: string, forBoth: boolean) => Promise<boolean>;
+  onDeleteConversation?: (forBoth: boolean) => Promise<boolean>;
+  onSetConversationMute?: (mutedUntil: string | null) => Promise<boolean>;
+  onRemoveFriend?: (friendUserId: string) => Promise<unknown>;
   onRequestLocationShare?: () => Promise<unknown>;
   onAcceptLocationShare?: (sessionId: string) => Promise<unknown>;
   onDeclineLocationShare?: (sessionId: string) => Promise<unknown>;
@@ -82,6 +92,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   locationShareError = null,
   onLoadOlder,
   onSendMessage,
+  onDeleteMessage,
+  onDeleteConversation,
+  onSetConversationMute,
+  onRemoveFriend,
   onRequestLocationShare,
   onAcceptLocationShare,
   onDeclineLocationShare,
@@ -93,6 +107,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const [isSharePopupOpen, setIsSharePopupOpen] = useState(false);
   const [isSharedMapOpen, setIsSharedMapOpen] = useState(false);
   const [earthOrigin, setEarthOrigin] = useState({ x: 0, y: 0 });
+  const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
+  const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
+  const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
+  const messageGestureRef = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
   const inputId = useId();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const messageInputRef = useRef<HTMLInputElement | null>(null);
@@ -108,6 +126,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   useEffect(() => {
     setDraft('');
     setIsSharePopupOpen(false);
+    setIsChatMenuOpen(false);
+    setActiveMessageId(null);
+    setReplyTarget(null);
   }, [conversationId]);
 
   useEffect(() => {
@@ -198,9 +219,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     event.preventDefault();
     if (!canSubmit || !onSendMessage) return;
 
-    const ok = await onSendMessage(draft);
+    const ok = await onSendMessage(draft, replyTarget?.id ?? null);
     if (ok) {
       setDraft('');
+      setReplyTarget(null);
       requestAnimationFrame(() => messageInputRef.current?.focus({ preventScroll: true }));
     }
   };
@@ -259,6 +281,38 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 : 'Choose a friend or conversation to begin'}
             </p>
           </div>
+        </div>
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            aria-label="Conversation options"
+            aria-expanded={isChatMenuOpen}
+            onClick={() => setIsChatMenuOpen((open) => !open)}
+            className="w-10 h-10 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-sm flex items-center justify-center text-slate-600 dark:text-slate-300"
+            data-testid="conversation-options-btn"
+          >
+            <MoreVertical className="w-5 h-5" />
+          </button>
+          {isChatMenuOpen && conversation && (
+            <div className="absolute right-0 top-12 z-50 w-56 p-1.5 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200 dark:border-slate-700 shadow-xl space-y-0.5" role="menu">
+              <p className="px-3 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Notifications</p>
+              {conversation.mutedUntil && Date.parse(conversation.mutedUntil) > Date.now() ? (
+                <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.(null); setIsChatMenuOpen(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Bell className="w-4 h-4" />Unmute notifications</button>
+              ) : (
+                <>
+                  <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.(new Date(Date.now()+8*60*60*1000).toISOString()); setIsChatMenuOpen(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><BellOff className="w-4 h-4" />Mute for 8 hours</button>
+                  <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.(new Date(Date.now()+7*24*60*60*1000).toISOString()); setIsChatMenuOpen(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><BellOff className="w-4 h-4" />Mute for 1 week</button>
+                  <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.('2099-12-31T23:59:59.000Z'); setIsChatMenuOpen(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><BellOff className="w-4 h-4" />Mute always</button>
+                </>
+              )}
+              <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Delete this conversation for you? The other person will keep their chat.')) void onDeleteConversation?.(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-4 h-4" />Delete chat for me</button>
+              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Permanently delete this entire conversation for both accounts? This cannot be undone.')) void onDeleteConversation?.(true); }} className="w-full px-3 py-2 rounded-xl text-left text-xs text-rose-600 flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-4 h-4" />Delete chat for both</button>
+              {conversation.isFriend && (
+                <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Remove this person from your friends?')) void onRemoveFriend?.(conversation.peerUserId); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><UserMinus className="w-4 h-4" />Remove friend</button>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -488,9 +542,43 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   return (
                     <li
                       key={message.id}
-                      className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}
+                      className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'} touch-pan-y`}
                       data-testid={isOwn ? 'message-bubble-own' : 'message-bubble-peer'}
+                      onPointerDown={(event) => {
+                        const startX = event.clientX, startY = event.clientY;
+                        const timer = setTimeout(() => setActiveMessageId(message.id), 550);
+                        messageGestureRef.current = { x: startX, y: startY, timer };
+                      }}
+                      onPointerUp={(event) => {
+                        const gesture = messageGestureRef.current;
+                        if (!gesture) return;
+                        if (gesture.timer) clearTimeout(gesture.timer);
+                        const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
+                        if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+                          setReplyTarget(message);
+                          setActiveMessageId(null);
+                        }
+                        messageGestureRef.current = null;
+                      }}
+                      onPointerMove={(event) => {
+                        const gesture = messageGestureRef.current;
+                        if (gesture && (Math.abs(event.clientX-gesture.x) > 12 || Math.abs(event.clientY-gesture.y) > 12) && gesture.timer) {
+                          clearTimeout(gesture.timer);
+                          gesture.timer = null;
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        if (messageGestureRef.current?.timer) clearTimeout(messageGestureRef.current.timer);
+                        messageGestureRef.current = null;
+                      }}
+                      onContextMenu={(event) => { event.preventDefault(); setActiveMessageId(message.id); }}
                     >
+                      {message.replyBody && (
+                        <div className={`max-w-[82%] sm:max-w-[75%] mb-1 px-3 py-1.5 rounded-xl text-[11px] border-l-2 border-blue-400 bg-slate-100/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 ${isOwn ? 'self-end' : 'self-start'}`}>
+                          <span className="font-semibold block">{message.replySenderId === currentUserId ? 'You' : peerTitle}</span>
+                          <span className="line-clamp-2">{message.replyBody}</span>
+                        </div>
+                      )}
                       <div
                         className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
                           isOwn
@@ -500,6 +588,13 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       >
                         {message.body}
                       </div>
+                      {activeMessageId === message.id && (
+                        <div className="mt-1 flex items-center gap-1 p-1 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-lg" data-testid="message-actions">
+                          <button type="button" onClick={() => { setReplyTarget(message); setActiveMessageId(null); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
+                          <button type="button" onClick={() => { setActiveMessageId(null); if (window.confirm('Delete this message for you only?')) void onDeleteMessage?.(message.id,false); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
+                          <button type="button" onClick={() => { setActiveMessageId(null); if (window.confirm('Permanently delete this message for both accounts?')) void onDeleteMessage?.(message.id,true); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
+                        </div>
+                      )}
                       <time
                         dateTime={message.createdAt}
                         title={formatMessageTimestampLabel(message.createdAt)}
@@ -517,6 +612,13 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       </div>
 
       <div className="absolute bottom-[calc(66px+24px+env(safe-area-inset-bottom,0px))] md:bottom-2 left-1 right-1 z-30 mx-1">
+        {replyTarget && (
+          <div className="mb-2 px-3 py-2 rounded-2xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200 dark:border-blue-900 flex items-center gap-2">
+            <Reply className="w-4 h-4 text-blue-500 shrink-0" />
+            <div className="min-w-0 flex-1"><p className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">Replying to {replyTarget.senderId === currentUserId ? 'yourself' : peerTitle}</p><p className="text-xs truncate text-slate-600 dark:text-slate-300">{replyTarget.body}</p></div>
+            <button type="button" aria-label="Cancel reply" onClick={() => setReplyTarget(null)} className="p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800"><X className="w-4 h-4" /></button>
+          </div>
+        )}
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && (
             <div ref={sharePopupContainerRef} className="relative shrink-0">
