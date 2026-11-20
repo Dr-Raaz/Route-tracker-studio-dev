@@ -91,6 +91,7 @@ export function SharedLocationMap({
   const lastRouteRequestRef = useRef<{ ownLat: number; ownLng: number; peerLat: number; peerLng: number; at: number } | null>(null);
   const chatListRef = useRef<HTMLDivElement | null>(null);
   const messageSwipeStartRef = useRef<{ messageId: string; x: number; y: number } | null>(null);
+  const swipedMessageIdRef = useRef<string | null>(null);
   const hasSeededChatMessagesRef = useRef(false);
   const seenChatMessageIdsRef = useRef(new Set<string>());
   const conversationMessages = useMemo(
@@ -431,12 +432,19 @@ export function SharedLocationMap({
                   const deltaY = touch.clientY - start.y;
                   if (Math.abs(deltaX) >= 58 && Math.abs(deltaX) > Math.abs(deltaY) * 1.25) {
                     event.preventDefault();
+                    swipedMessageIdRef.current = message.id;
                     setReplyTarget(message);
                     setActiveMessageId(null);
                   }
                 }}
                 onTouchCancel={() => { messageSwipeStartRef.current = null; }}
-                onClick={() => setActiveMessageId(activeMessageId === message.id ? null : message.id)}
+                onClick={() => {
+                  if (swipedMessageIdRef.current === message.id) {
+                    swipedMessageIdRef.current = null;
+                    return;
+                  }
+                  setActiveMessageId(activeMessageId === message.id ? null : message.id);
+                }}
                 aria-label={`Message: ${message.body}. Swipe horizontally to reply or tap for message actions.`}
                 className={`max-w-[85%] touch-pan-y text-left whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-sm ${message.senderId === currentUserId ? 'bg-blue-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'}`}
               >{message.body}</button>
