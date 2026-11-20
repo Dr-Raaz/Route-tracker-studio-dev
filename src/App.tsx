@@ -4,8 +4,6 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Capacitor } from '@capacitor/core';
-import { StatusBar, Style } from '@capacitor/status-bar';
 import { NavShell, type AppRoute } from './components/NavShell';
 import { ChatScreen } from './features/chat/ChatScreen';
 import { ConversationScreen } from './features/chat/ConversationScreen';
@@ -71,17 +69,6 @@ export default function App() {
   const isRecording =
     tracking.activeJourneyId !== null || tracking.phase === 'requesting-permission';
 
-  // Keep Android's native status bar visible and reserve its space above app content.
-  useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return;
-
-    void StatusBar.setOverlaysWebView({ overlay: false }).catch(() => undefined);
-    void StatusBar.show().catch(() => undefined);
-    void StatusBar.setStyle({
-      style: settings.theme === 'dark' ? Style.Light : Style.Dark,
-    }).catch(() => undefined);
-  }, [settings.theme]);
-
   useEffect(() => {
     const handlePopState = (event: PopStateEvent) => {
       const routeState = event.state as { __waylineRoute?: string } | null;
@@ -126,8 +113,8 @@ export default function App() {
 
   const handleBackFromConversation = useCallback(() => {
     if (conversationHistoryEntryRef.current) {
-      window.history.back();
-      return;
+      window.history.replaceState(previousHistoryStateRef.current ?? null, '');
+      conversationHistoryEntryRef.current = false;
     }
     setActiveRoute('chat');
   }, []);
@@ -258,9 +245,14 @@ export default function App() {
           onOpenConversationWithFriend={chat.openConversationWithFriend}
           onLoadOlderMessages={chat.loadOlderMessages}
           onSendMessage={chat.sendMessage}
+          onDeleteMessage={chat.deleteMessage}
+          onDeleteConversation={chat.deleteConversation}
+          onSetConversationMute={chat.setConversationMute}
+          onRemoveFriend={friends.removeFriend}
           onRequestLocationShare={chat.requestLocationShare}
           onAcceptLocationShare={chat.acceptLocationShare}
           onDeclineLocationShare={chat.declineLocationShare}
+          onEndLocationShare={chat.endLocationShare}
           onClearError={chat.clearError}
           onClearLocationShareError={chat.clearLocationShareError}
           scrollPosition={chatScrollPositionRef.current}
@@ -290,9 +282,14 @@ export default function App() {
           locationShareError={chat.locationShareError}
           onLoadOlder={chat.loadOlderMessages}
           onSendMessage={chat.sendMessage}
+          onDeleteMessage={chat.deleteMessage}
+          onDeleteConversation={chat.deleteConversation}
+          onSetConversationMute={chat.setConversationMute}
+          onRemoveFriend={friends.removeFriend}
           onRequestLocationShare={chat.requestLocationShare}
           onAcceptLocationShare={chat.acceptLocationShare}
           onDeclineLocationShare={chat.declineLocationShare}
+          onEndLocationShare={chat.endLocationShare}
           onClearError={chat.clearError}
           onClearLocationShareError={chat.clearLocationShareError}
           onBack={handleBackFromConversation}

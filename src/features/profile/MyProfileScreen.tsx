@@ -89,8 +89,8 @@ function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpda
   const soundsEnabled = !settings.muteNotificationSounds;
 
   return (
-    <div className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950" data-testid={`profile-${section}-screen`}>
-      <div className="max-w-3xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4">
+    <div className="h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950" data-testid={`profile-${section}-screen`}>
+      <div className="max-w-3xl mx-auto px-3 sm:px-6 pt-[10mm] pb-4 md:py-7 space-y-4">
         <div>
           <button type="button" onClick={onBack} className="mb-2 min-h-[36px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors">
             <ArrowLeft className="w-4 h-4" />
@@ -208,8 +208,8 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
   };
 
   return (
-    <div className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950" data-testid="my-profile-screen">
-      <div className="max-w-3xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4">
+    <div className="h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950" data-testid="my-profile-screen">
+      <div className="max-w-3xl mx-auto px-3 sm:px-6 pt-[10mm] pb-4 md:py-7 space-y-4">
         <div>
           <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">My Profile</h1>
           <p className="mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">Your account and app preferences.</p>

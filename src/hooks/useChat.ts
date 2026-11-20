@@ -9,6 +9,9 @@ import {
   listMessages,
   markConversationRead,
   sendMessage as sendChatMessage,
+  deleteChatMessage as deleteChatMessageRpc,
+  deleteChatConversation as deleteChatConversationRpc,
+  setChatMute as setChatMuteRpc,
   toUserFacingChatError,
   type ChatMessage,
   type ConversationListItem,
@@ -17,11 +20,13 @@ import type { FriendListItem } from '../services/friends/friendsService';
 import {
   acceptLocationShare as acceptLocationShareRpc,
   declineLocationShare as declineLocationShareRpc,
+  endLocationShare as endLocationShareRpc,
   getLocationShareSessions,
   requestLocationShare as requestLocationShareRpc,
   toUserFacingLocationSharingError,
   type AcceptLocationShareResult,
   type DeclineLocationShareResult,
+  type EndLocationShareResult,
   type LocationShareSession,
   type RequestLocationShareResult,
 } from '../services/locationSharing/locationSharingService';
@@ -68,6 +73,7 @@ export function useChat(
 
   const [conversations, setConversations] = useState<ConversationListItem[]>([]);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
+  const [openedConversationFallback, setOpenedConversationFallback] = useState<ConversationListItem | null>(null);
   const [threadsById, setThreadsById] = useState<Record<string, ConversationThreadState>>({});
   const [locationShareSessions, setLocationShareSessions] = useState<LocationShareSession[]>([]);
 
@@ -170,6 +176,7 @@ export function useChat(
     setLocationShareSessions([]);
     setLoadedConversationsForUserId(null);
     setSelectedConversationId(null);
+    setOpenedConversationFallback(null);
     setThreadsById({});
     setIsLoadingMessages(false);
     setIsLoadingOlder(false);
@@ -291,11 +298,30 @@ export function useChat(
     (event: ChatInvalidationEvent) => {
       if (!eligible || !supabaseClient || !activeUserId) return;
       void refreshConversations().catch(() => undefined);
-      if (
-        event.kind === 'message_created' &&
+      if (event.kind === 'conversation_deleted' && event.conversationId === selectedConversationIdRef.current) {
+        selectedConversationIdRef.current = null;
+        setSelectedConversationId(null);
+        setOpenedConversationFallback(null);
+        setThreadsById((prev) => {
+          const next = { ...prev };
+          delete next[event.conversationId];
+          return next;
+        });
+      } else if (
+        event.kind !== 'read_updated' &&
         event.conversationId === selectedConversationIdRef.current
       ) {
-        const shouldMarkRead = isConversationPaneVisible(activeRouteRef.current);
+        if (event.kind === 'message_deleted' && event.messageId) {
+          setThreadsById((prev) => {
+            const thread = prev[event.conversationId];
+            if (!thread) return prev;
+            return {
+              ...prev,
+              [event.conversationId]: { ...thread, messages: thread.messages.filter((message) => message.id !== event.messageId) },
+            };
+          });
+        }
+        const shouldMarkRead = event.kind === 'message_created' && isConversationPaneVisible(activeRouteRef.current);
         void loadLatestMessagesForConversation(event.conversationId, {
           showSpinner: false,
           markRead: shouldMarkRead,
@@ -358,6 +384,24 @@ export function useChat(
         await refreshConversations();
         if (generation !== generationRef.current) return null;
 
+        // A locally cleared chat stays out of the list, but can still be opened
+        // explicitly with its old history remaining hidden by the server cutoff.
+        setOpenedConversationFallback({
+          conversationId: summary.conversationId,
+          peerUserId: summary.peerUserId,
+          peerUsername: summary.peerUsername,
+          peerDisplayName: summary.peerDisplayName,
+          isFriend: summary.isFriend,
+          lastMessageId: null,
+          lastMessageSenderId: null,
+          lastMessageBody: null,
+          lastMessageCreatedAt: null,
+          lastReadAt: null,
+          unreadCount: 0,
+          createdAt: summary.createdAt,
+          mutedUntil: null,
+        });
+
         await selectConversation(summary.conversationId);
         if (generation !== generationRef.current) return null;
 
@@ -414,7 +458,7 @@ export function useChat(
   }, [eligible]);
 
   const sendMessage = useCallback(
-    async (rawBody: string): Promise<boolean> => {
+    async (rawBody: string, replyToMessageId: string | null = null): Promise<boolean> => {
       const client = supabaseClient;
       const conversationId = selectedConversationIdRef.current;
       if (!eligible || !client || !conversationId || sendInFlightRef.current) return false;
@@ -425,7 +469,7 @@ export function useChat(
       const generation = generationRef.current;
 
       try {
-        const sent = await sendChatMessage(client, conversationId, rawBody);
+        const sent = await sendChatMessage(client, conversationId, rawBody, replyToMessageId);
         if (generation !== generationRef.current) return false;
 
         setThreadsById((prev) => ({
@@ -448,6 +492,67 @@ export function useChat(
     },
     [eligible, refreshConversations]
   );
+
+  const deleteMessage = useCallback(async (messageId: string, forBoth: boolean): Promise<boolean> => {
+    const client = supabaseClient;
+    const conversationId = selectedConversationIdRef.current;
+    if (!eligible || !client || !conversationId || !messageId) return false;
+    try {
+      await deleteChatMessageRpc(client, messageId, forBoth);
+      setThreadsById((prev) => {
+        const thread = prev[conversationId];
+        if (!thread) return prev;
+        return {
+          ...prev,
+          [conversationId]: { ...thread, messages: thread.messages.filter((message) => message.id !== messageId) },
+        };
+      });
+      await Promise.all([
+        loadLatestMessagesForConversation(conversationId, { showSpinner: false, markRead: false }),
+        refreshConversations(),
+      ]);
+      return true;
+    } catch (err) {
+      setError(toUserFacingChatError(err));
+      return false;
+    }
+  }, [eligible, loadLatestMessagesForConversation, refreshConversations]);
+
+  const deleteConversation = useCallback(async (forBoth: boolean): Promise<boolean> => {
+    const client = supabaseClient;
+    const conversationId = selectedConversationIdRef.current;
+    if (!eligible || !client || !conversationId) return false;
+    try {
+      await deleteChatConversationRpc(client, conversationId, forBoth);
+      selectedConversationIdRef.current = null;
+      setSelectedConversationId(null);
+      setOpenedConversationFallback(null);
+      setThreadsById((prev) => {
+        const next = { ...prev };
+        delete next[conversationId];
+        return next;
+      });
+      await refreshConversations();
+      return true;
+    } catch (err) {
+      setError(toUserFacingChatError(err));
+      return false;
+    }
+  }, [eligible, refreshConversations]);
+
+  const setConversationMute = useCallback(async (mutedUntil: string | null): Promise<boolean> => {
+    const client = supabaseClient;
+    const conversationId = selectedConversationIdRef.current;
+    if (!eligible || !client || !conversationId) return false;
+    try {
+      await setChatMuteRpc(client, conversationId, mutedUntil);
+      await refreshConversations();
+      return true;
+    } catch (err) {
+      setError(toUserFacingChatError(err));
+      return false;
+    }
+  }, [eligible, refreshConversations]);
 
   const requestLocationShare = useCallback(async (): Promise<RequestLocationShareResult | null> => {
     const client = supabaseClient;
@@ -570,6 +675,44 @@ export function useChat(
     [eligible, refreshConversations, refreshLocationShareSessions]
   );
 
+  const endLocationShare = useCallback(
+    async (sessionId: string): Promise<EndLocationShareResult | null> => {
+      const client = supabaseClient;
+      if (!eligible || !client || !sessionId || locationShareInFlightRef.current) {
+        return null;
+      }
+
+      locationShareInFlightRef.current = true;
+      setIsSubmittingLocationShare(true);
+      setLocationShareError(null);
+      const generation = generationRef.current;
+
+      try {
+        const result = await endLocationShareRpc(client, sessionId);
+        if (generation !== generationRef.current) return null;
+
+        await Promise.all([
+          refreshLocationShareSessions(),
+          refreshConversations().catch(() => undefined),
+        ]);
+        if (generation !== generationRef.current) return null;
+
+        return result;
+      } catch (err) {
+        if (generation !== generationRef.current) return null;
+        setLocationShareError(toUserFacingLocationSharingError(err));
+        void refreshLocationShareSessions().catch(() => undefined);
+        return null;
+      } finally {
+        locationShareInFlightRef.current = false;
+        if (generation === generationRef.current) {
+          setIsSubmittingLocationShare(false);
+        }
+      }
+    },
+    [eligible, refreshConversations, refreshLocationShareSessions]
+  );
+
   const clearError = useCallback(() => {
     setError(null);
   }, []);
@@ -593,8 +736,9 @@ export function useChat(
 
   const selectedConversation = useMemo(
     () =>
-      orderedConversations.find((item) => item.conversationId === selectedConversationId) ?? null,
-    [orderedConversations, selectedConversationId]
+      orderedConversations.find((item) => item.conversationId === selectedConversationId) ??
+      (openedConversationFallback?.conversationId === selectedConversationId ? openedConversationFallback : null),
+    [openedConversationFallback, orderedConversations, selectedConversationId]
   );
 
   const selectedLocationShareSession = useMemo(
@@ -637,9 +781,13 @@ export function useChat(
     openConversationWithFriend,
     loadOlderMessages,
     sendMessage,
+    deleteMessage,
+    deleteConversation,
+    setConversationMute,
     requestLocationShare,
     acceptLocationShare,
     declineLocationShare,
+    endLocationShare,
     handleChatInvalidation,
     handleLocationShareInvalidation,
     reconcileActiveState,

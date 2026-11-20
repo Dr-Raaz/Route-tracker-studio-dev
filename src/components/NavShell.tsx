@@ -61,6 +61,7 @@ export const NavShell: React.FC<NavShellProps> = ({
     : activeRoute === 'conversation'
       ? 'chat'
       : activeRoute;
+  const mobileSelectedIndex = mobileNavItems.findIndex(({ route }) => route === selectedRoute);
   const navButtonClass = (route: MainRoute) =>
     `relative min-h-[40px] px-1 text-xs lg:text-sm font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
       selectedRoute === route
@@ -128,21 +129,25 @@ export const NavShell: React.FC<NavShellProps> = ({
         </div>
       </header>
 
-      {/* Mobile-only spacer beneath the native status bar, creating a clear visual separation. */}
-      <div
-        aria-hidden="true"
-        className="md:hidden h-[10mm] min-h-[10mm] w-full shrink-0 bg-slate-700/35 dark:bg-slate-800/45 backdrop-blur-xl border-b border-white/10 shadow-[0_3px_14px_rgba(15,23,42,0.10)]"
-      />
-
-      <main className="flex-1 min-h-0 relative overflow-hidden pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:pb-0">
+      <main className="flex-1 min-h-0 relative overflow-hidden pb-0">
         {children}
+        {/* Fixed glass fade: scrolling content moves underneath and blends through it. */}
+        <div
+          aria-hidden="true"
+          className="md:hidden pointer-events-none absolute top-0 left-0 right-0 z-40 h-[10mm] min-h-[10mm] bg-[linear-gradient(to_bottom,rgba(51,65,85,0.35)_0%,rgba(51,65,85,0.35)_50%,transparent_100%)] dark:bg-[linear-gradient(to_bottom,rgba(30,41,59,0.45)_0%,rgba(30,41,59,0.45)_50%,transparent_100%)] backdrop-blur-xl shadow-[0_3px_14px_rgba(15,23,42,0.08)]"
+        />
       </main>
 
       {/* Floating glass navigation pill; safe-area spacing keeps it above Android system navigation. */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 h-[66px] w-[calc(100%-28px)] max-w-[390px] rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-5 items-center px-1.5"
+        className="md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 isolate h-[66px] w-[calc(100%-28px)] max-w-[390px] rounded-full border border-white/70 dark:border-white/10 bg-white/62 dark:bg-slate-900/62 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-5 items-center px-1.5"
       >
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute left-1.5 top-1.5 z-0 h-[54px] w-[calc((100%_-_12px)_/_5)] rounded-full border border-slate-300/80 dark:border-white/10 bg-gradient-to-br from-slate-200/95 to-blue-100/90 dark:from-white/16 dark:to-blue-400/10 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_3px_12px_rgba(59,130,246,0.16)] transition-transform duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+          style={{ transform: `translateX(${Math.max(0, mobileSelectedIndex) * 100}%)` }}
+        />
         {mobileNavItems.map(({ route, label, icon: Icon }) => (
           <button
             key={route}
@@ -150,10 +155,10 @@ export const NavShell: React.FC<NavShellProps> = ({
             onClick={() => onNavigate(route)}
             aria-label={route === 'history' ? `History, ${journeyCount} journeys` : route === 'live' ? 'Live Track' : route === 'friends' ? 'Connect Friends' : route === 'profile' ? 'My Profile' : 'Chat'}
             aria-current={selectedRoute === route ? 'page' : undefined}
-            className={`h-[54px] min-h-[44px] min-w-0 mx-0.5 rounded-full flex flex-col items-center justify-center gap-0.5 transition-all ${
+            className={`relative z-10 h-[54px] min-h-[44px] min-w-0 mx-0.5 rounded-full flex flex-col items-center justify-center gap-0.5 transition-colors duration-300 ${
               selectedRoute === route
-                ? 'text-blue-600 dark:text-blue-300 bg-blue-500/10 dark:bg-blue-400/12'
-                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-500/5'
+                ? 'text-blue-700 dark:text-blue-200'
+                : 'text-slate-500 dark:text-slate-400'
             }`}
           >
             <span className="relative flex items-center justify-center h-5">

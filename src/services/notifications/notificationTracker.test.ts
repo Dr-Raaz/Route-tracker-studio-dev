@@ -263,3 +263,32 @@ test('new incoming friend request plays sound once, ignores outgoing requests, a
   assert.equal(nextAccountInitial.hasPendingFriendRequests, true);
   assert.equal(nextAccountInitial.shouldPlayFriendRequestSound, false);
 });
+
+
+test('muted conversations keep the unread indicator but suppress chat sounds', () => {
+  const tracker = createNotificationTrackerState();
+  reconcileConversationNotifications(tracker, [], {
+    currentUserId: 'me',
+    activeConversationId: null,
+    isConversationVisible: false,
+  });
+
+  const outcome = reconcileConversationNotifications(
+    tracker,
+    [makeConversation({
+      lastMessageId: 'muted-message',
+      lastMessageSenderId: 'friend-1',
+      unreadCount: 1,
+      mutedUntil: '2099-12-31T23:59:59.000Z',
+    })],
+    {
+      currentUserId: 'me',
+      activeConversationId: null,
+      isConversationVisible: false,
+    }
+  );
+
+  assert.equal(outcome.hasUnreadChat, true);
+  assert.equal(outcome.shouldPlayChatSound, false);
+  assert.deepEqual(outcome.triggeredMessageIds, []);
+});

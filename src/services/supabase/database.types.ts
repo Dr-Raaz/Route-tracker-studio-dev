@@ -142,6 +142,7 @@ export interface Database {
           sender_id: string;
           body: string;
           created_at: string;
+          reply_to_message_id: string | null;
         };
         Insert: {
           id?: string;
@@ -149,6 +150,7 @@ export interface Database {
           sender_id: string;
           body: string;
           created_at?: string;
+          reply_to_message_id?: string | null;
         };
         Update: {
           id?: string;
@@ -156,7 +158,20 @@ export interface Database {
           sender_id?: string;
           body?: string;
           created_at?: string;
+          reply_to_message_id?: string | null;
         };
+        Relationships: [];
+      };
+      conversation_user_state: {
+        Row: { conversation_id: string; user_id: string; hidden_before: string | null; muted_until: string | null; updated_at: string };
+        Insert: { conversation_id: string; user_id: string; hidden_before?: string | null; muted_until?: string | null; updated_at?: string };
+        Update: { conversation_id?: string; user_id?: string; hidden_before?: string | null; muted_until?: string | null; updated_at?: string };
+        Relationships: [];
+      };
+      message_user_deletions: {
+        Row: { message_id: string; user_id: string; deleted_at: string };
+        Insert: { message_id: string; user_id: string; deleted_at?: string };
+        Update: { message_id?: string; user_id?: string; deleted_at?: string };
         Relationships: [];
       };
       location_share_sessions: {
@@ -380,6 +395,33 @@ export interface Database {
           created_at: string;
         }>;
       };
+      list_conversations_v2: {
+        Args: Record<string, never>;
+        Returns: Array<{
+          conversation_id: string; peer_user_id: string; peer_username: string;
+          peer_display_name: string | null; is_friend: boolean; last_message_id: string | null;
+          last_message_sender_id: string | null; last_message_body: string | null;
+          last_message_created_at: string | null; last_read_at: string | null;
+          unread_count: number; created_at: string; muted_until: string | null;
+        }>;
+      };
+      list_messages_v2: {
+        Args: { p_conversation_id: string; p_before_created_at?: string | null; p_before_id?: string | null; p_limit?: number };
+        Returns: Array<{
+          id: string; conversation_id: string; sender_id: string; body: string; created_at: string;
+          reply_to_message_id: string | null; reply_body: string | null; reply_sender_id: string | null;
+        }>;
+      };
+      send_message_v2: {
+        Args: { p_conversation_id: string; p_body: string; p_reply_to_message_id?: string | null };
+        Returns: Array<{
+          id: string; conversation_id: string; sender_id: string; body: string; created_at: string;
+          reply_to_message_id: string | null; reply_body: string | null; reply_sender_id: string | null;
+        }>;
+      };
+      chat_delete_message: { Args: { p_message_id: string; p_for_both: boolean }; Returns: boolean };
+      chat_delete_conversation: { Args: { p_conversation_id: string; p_for_both: boolean }; Returns: boolean };
+      chat_set_mute: { Args: { p_conversation_id: string; p_muted_until: string | null }; Returns: string | null };
       mark_conversation_read: {
         Args: {
           p_conversation_id: string;
@@ -480,6 +522,8 @@ export interface Database {
           is_active: boolean;
         }>;
       };
+      set_location_share_paused: { Args: { session_id: string; paused: boolean }; Returns: boolean };
+      get_location_share_pause_states: { Args: { session_id: string }; Returns: Array<{ user_id: string; is_paused: boolean; updated_at: string }> };
       get_live_locations: {
         Args: {
           session_id: string;

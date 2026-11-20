@@ -96,8 +96,8 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
     : null;
 
   return (
-    <div className="h-full w-full overflow-y-auto bg-gradient-to-br from-slate-100 via-slate-50 to-blue-50 dark:from-slate-950 dark:via-slate-950 dark:to-blue-950/30" data-testid="connect-friends-screen">
-      <div className="max-w-5xl mx-auto px-3 sm:px-6 py-3 sm:py-8 space-y-3 sm:space-y-6">
+    <div className="h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-gradient-to-br from-slate-100 via-slate-50 to-blue-50 dark:from-slate-950 dark:via-slate-950 dark:to-blue-950/30" data-testid="connect-friends-screen">
+      <div className="max-w-5xl mx-auto px-3 sm:px-6 pt-[10mm] pb-3 md:py-8 space-y-3 sm:space-y-6">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
             Connect Friends
@@ -320,10 +320,15 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
         </section>
 
         <div className="space-y-3">
-          <div className="grid grid-cols-3 gap-1 rounded-2xl border border-white/70 dark:border-white/10 bg-white/55 dark:bg-white/[0.06] backdrop-blur-2xl p-1 shadow-lg shadow-slate-900/5" role="tablist" aria-label="Friend sections">
-            <button type="button" role="tab" aria-selected={activeTab === 'friends'} onClick={() => setActiveTab('friends')} className={`min-h-[40px] rounded-xl px-2 text-xs sm:text-sm font-semibold transition-all ${activeTab === 'friends' ? 'bg-white dark:bg-white/15 text-blue-700 dark:text-white shadow-md shadow-slate-900/10 ring-1 ring-black/5 dark:ring-white/10' : 'text-slate-600 dark:text-slate-300 hover:bg-white/50 dark:hover:bg-white/5'}`}><span className="block">Friends</span><span className="text-[10px] opacity-70">{friends.length}</span></button>
-            <button type="button" role="tab" aria-selected={activeTab === 'requests'} onClick={() => setActiveTab('requests')} className={`min-h-[40px] rounded-xl px-2 text-xs sm:text-sm font-semibold transition-all relative ${activeTab === 'requests' ? 'bg-white dark:bg-white/15 text-blue-700 dark:text-white shadow-md shadow-slate-900/10 ring-1 ring-black/5 dark:ring-white/10' : 'text-slate-600 dark:text-slate-300 hover:bg-white/50 dark:hover:bg-white/5'}`}><span className="block">Requests</span><span className="text-[10px] opacity-70">{incomingRequests.length}</span>{incomingRequests.length > 0 && <span className="absolute top-1.5 right-2 w-1.5 h-1.5 rounded-full bg-blue-500" />}</button>
-            <button type="button" role="tab" aria-selected={activeTab === 'sent'} onClick={() => setActiveTab('sent')} className={`min-h-[46px] rounded-xl px-2 text-xs sm:text-sm font-semibold transition-all ${activeTab === 'sent' ? 'bg-white dark:bg-white/15 text-blue-700 dark:text-white shadow-md shadow-slate-900/10 ring-1 ring-black/5 dark:ring-white/10' : 'text-slate-600 dark:text-slate-300 hover:bg-white/50 dark:hover:bg-white/5'}`}><span className="block">Sent</span><span className="text-[10px] opacity-70">{outgoingRequests.length}</span></button>
+          <div className="relative isolate grid grid-cols-3 gap-1 rounded-2xl border border-white/70 dark:border-white/10 bg-white/55 dark:bg-white/[0.06] backdrop-blur-2xl p-1 shadow-lg shadow-slate-900/5" role="tablist" aria-label="Friend sections">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-1 top-1 bottom-1 z-0 w-[calc((100%-16px)/3)] rounded-xl border border-slate-300/80 dark:border-white/10 bg-gradient-to-br from-slate-200/95 to-blue-100/90 dark:from-white/16 dark:to-blue-400/10 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_3px_12px_rgba(59,130,246,0.16)] transition-transform duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+              style={{ transform: `translateX(${activeTab === 'friends' ? 0 : activeTab === 'requests' ? 100 : 200}%)` }}
+            />
+            <button type="button" role="tab" aria-selected={activeTab === 'friends'} onClick={() => setActiveTab('friends')} className={`relative z-10 min-h-[40px] rounded-xl px-2 text-xs sm:text-sm font-semibold transition-colors duration-300 ${activeTab === 'friends' ? 'text-blue-700 dark:text-white' : 'text-slate-600 dark:text-slate-300'}`}><span className="block">Friends</span><span className="text-[10px] opacity-70">{friends.length}</span></button>
+            <button type="button" role="tab" aria-selected={activeTab === 'requests'} onClick={() => setActiveTab('requests')} className={`relative z-10 min-h-[40px] rounded-xl px-2 text-xs sm:text-sm font-semibold transition-colors duration-300 ${activeTab === 'requests' ? 'text-blue-700 dark:text-white' : 'text-slate-600 dark:text-slate-300'}`}><span className="block">Requests</span><span className="text-[10px] opacity-70">{incomingRequests.length}</span>{incomingRequests.length > 0 && <span className="absolute top-1.5 right-2 w-1.5 h-1.5 rounded-full bg-blue-500" />}</button>
+            <button type="button" role="tab" aria-selected={activeTab === 'sent'} onClick={() => setActiveTab('sent')} className={`relative z-10 min-h-[46px] rounded-xl px-2 text-xs sm:text-sm font-semibold transition-colors duration-300 ${activeTab === 'sent' ? 'text-blue-700 dark:text-white' : 'text-slate-600 dark:text-slate-300'}`}><span className="block">Sent</span><span className="text-[10px] opacity-70">{outgoingRequests.length}</span></button>
           </div>
           {/* 2. Friend requests */}
           <section className={`${activeTab === 'requests' || activeTab === 'sent' ? '' : 'hidden'} rounded-2xl bg-white/75 dark:bg-slate-900/65 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-lg shadow-slate-900/5 overflow-hidden flex flex-col`}>
@@ -511,7 +516,7 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
                           type="button"
                           disabled={anyActionBusy || isOpeningChat}
                           onClick={() => void onMessageFriend(friend.friendUserId)}
-                          className="min-h-[38px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors flex items-center gap-1.5"
+                          className="w-[88px] min-h-[38px] px-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors flex items-center justify-center gap-1"
                           data-testid={`message-friend-${friend.friendUserId}`}
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
@@ -522,11 +527,11 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
                         type="button"
                         disabled={anyActionBusy}
                         onClick={() => setFriendToRemove(friend)}
-                        className="min-h-[38px] px-3 rounded-xl bg-slate-200/80 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/60 hover:text-rose-700 dark:hover:text-rose-300 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors flex items-center gap-1.5"
+                        className="w-[88px] min-h-[38px] px-2 rounded-xl bg-slate-200/80 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/60 hover:text-rose-700 dark:hover:text-rose-300 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors flex items-center justify-center gap-1"
                       >
                         <UserMinus className="w-3.5 h-3.5" />
                         <span>
-                          {busyActionKey === `remove:${friend.friendUserId}` ? 'Removing…' : 'Remove Friend'}
+                          {busyActionKey === `remove:${friend.friendUserId}` ? <>Removing…</> : <><span className="block leading-[12px]">Remove</span><span className="block leading-[12px]">Friends</span></>}
                         </span>
                       </button>
                     </div>

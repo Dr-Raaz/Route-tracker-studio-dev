@@ -1,14 +1,19 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
+  Bell,
+  BellOff,
   Check,
+  MoreVertical,
+  Reply,
+  Trash2,
+  UserMinus,
   Clock,
   Loader2,
   MapPin,
   MessageCircle,
   Send,
-  ShieldCheck,
   X,
 } from 'lucide-react';
 import {
@@ -19,9 +24,12 @@ import {
 import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
 import type { ThemeMode } from '../../types/settings';
 import type { SharedLocationState } from '../../hooks/useSharedLocation';
-import { SharedLocationMap } from './SharedLocationMap';
 import { formatDateShort } from '../../utils/format';
 import { getConversationLocationShareViewState } from './chatViewModel';
+
+const SharedLocationMap = React.lazy(() =>
+  import('./SharedLocationMap').then((mod) => ({ default: mod.SharedLocationMap }))
+);
 
 export interface ConversationScreenProps {
   conversation?: ConversationListItem | null;
@@ -38,10 +46,15 @@ export interface ConversationScreenProps {
   isSubmittingLocationShare?: boolean;
   locationShareError?: string | null;
   onLoadOlder?: () => Promise<void>;
-  onSendMessage?: (body: string) => Promise<boolean>;
+  onSendMessage?: (body: string, replyToMessageId?: string | null) => Promise<boolean>;
+  onDeleteMessage?: (messageId: string, forBoth: boolean) => Promise<boolean>;
+  onDeleteConversation?: (forBoth: boolean) => Promise<boolean>;
+  onSetConversationMute?: (mutedUntil: string | null) => Promise<boolean>;
+  onRemoveFriend?: (friendUserId: string, username: string) => Promise<boolean>;
   onRequestLocationShare?: () => Promise<unknown>;
   onAcceptLocationShare?: (sessionId: string) => Promise<unknown>;
   onDeclineLocationShare?: (sessionId: string) => Promise<unknown>;
+  onEndLocationShare?: (sessionId: string) => Promise<unknown>;
   onClearError?: () => void;
   onClearLocationShareError?: () => void;
   onBack?: () => void;
@@ -80,9 +93,14 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   locationShareError = null,
   onLoadOlder,
   onSendMessage,
+  onDeleteMessage,
+  onDeleteConversation,
+  onSetConversationMute,
+  onRemoveFriend,
   onRequestLocationShare,
   onAcceptLocationShare,
   onDeclineLocationShare,
+  onEndLocationShare,
   onClearError,
   onClearLocationShareError,
   onBack,
@@ -91,11 +109,17 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const [isSharePopupOpen, setIsSharePopupOpen] = useState(false);
   const [isSharedMapOpen, setIsSharedMapOpen] = useState(false);
   const [earthOrigin, setEarthOrigin] = useState({ x: 0, y: 0 });
+  const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
+  const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
+  const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
+  const [swipeDrag, setSwipeDrag] = useState<{ messageId: string; offsetX: number } | null>(null);
+  const messageGestureRef = useRef<{ messageId: string; x: number; y: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
   const inputId = useId();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const messageInputRef = useRef<HTMLInputElement | null>(null);
   const sharePopupContainerRef = useRef<HTMLDivElement | null>(null);
   const sharePopupOverlayRef = useRef<HTMLDivElement | null>(null);
+  const chatMenuContainerRef = useRef<HTMLDivElement | null>(null);
   const earthTriggerRef = useRef<HTMLButtonElement | null>(null);
   const lastConversationIdRef = useRef<string | null>(null);
   const lastTailMessageIdRef = useRef<string | null>(null);
@@ -106,7 +130,47 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   useEffect(() => {
     setDraft('');
     setIsSharePopupOpen(false);
+    setIsChatMenuOpen(false);
+    setActiveMessageId(null);
+    setReplyTarget(null);
   }, [conversationId]);
+
+  useEffect(() => {
+    if (!isChatMenuOpen && !activeMessageId) return;
+
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+
+      if (
+        isChatMenuOpen &&
+        !chatMenuContainerRef.current?.contains(target)
+      ) {
+        setIsChatMenuOpen(false);
+      }
+
+      if (
+        activeMessageId &&
+        !target.closest('[data-testid="message-actions"]')
+      ) {
+        setActiveMessageId(null);
+      }
+    };
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsChatMenuOpen(false);
+        setActiveMessageId(null);
+      }
+    };
+
+    document.addEventListener('pointerdown', handleOutsidePointerDown);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointerDown);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isChatMenuOpen, activeMessageId]);
 
   useEffect(() => {
     if (!isSharePopupOpen) return;
@@ -180,6 +244,16 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const canCompose =
     Boolean(conversation) && Boolean(conversation?.isFriend) && Boolean(onSendMessage);
 
+  const handleReply = (message: ChatMessage) => {
+    setReplyTarget(message);
+    setActiveMessageId(null);
+    if (canCompose) {
+      // Focus synchronously inside the user's swipe/tap event so mobile browsers
+      // can open the virtual keyboard without requiring a second tap.
+      messageInputRef.current?.focus({ preventScroll: true });
+    }
+  };
+
   const canShowLocationShareButton = Boolean(conversation) && Boolean(conversation?.isFriend);
   const activeLocationSession = locationShareSession?.isActive && locationShareSession.status === 'active' ? locationShareSession : null;
   const sharedLocation = sharedLocationState ?? { locations: [], isPublishing: false, isLoading: false, error: null };
@@ -196,11 +270,17 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     event.preventDefault();
     if (!canSubmit || !onSendMessage) return;
 
-    const ok = await onSendMessage(draft);
+    const ok = await onSendMessage(draft, replyTarget?.id ?? null);
     if (ok) {
       setDraft('');
+      setReplyTarget(null);
       requestAnimationFrame(() => messageInputRef.current?.focus({ preventScroll: true }));
     }
+  };
+
+  const handleDeleteConversation = async (forBoth: boolean) => {
+    const deleted = await onDeleteConversation?.(forBoth);
+    if (deleted) onBack?.();
   };
 
   const handleRequestLocationShare = async () => {
@@ -219,28 +299,28 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
   const conversationPanel = (
     <section
-      className="min-h-[360px] h-full rounded-3xl bg-transparent flex flex-col gap-2.5 overflow-hidden"
+      className="relative min-h-[360px] h-full rounded-3xl bg-transparent overflow-hidden"
       aria-label="Conversation"
       data-testid="conversation-panel"
     >
-      <div className="min-h-[64px] mx-1 px-3 sm:px-4 rounded-2xl bg-white/85 dark:bg-slate-900/80 backdrop-blur-2xl border border-white/90 dark:border-white/10 shadow-[0_6px_24px_rgba(15,23,42,0.08)] flex items-center justify-between gap-2.5 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          {onBack && (
-            <button
-              type="button"
-              onClick={onBack}
-              aria-label="Back to chats"
-              title="Back to chats"
-              className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-white/10 active:scale-95 transition-all shrink-0"
-              data-testid="conversation-back-btn"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-          )}
+      <div className="absolute top-2 left-1 right-1 z-30 min-h-[64px] mx-1 flex items-center gap-2.5">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back to chats"
+            title="Back to chats"
+            className="w-11 h-11 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white/90 dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0"
+            data-testid="conversation-back-btn"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+        )}
+        <div className="min-w-0 min-h-[54px] flex-1 px-3.5 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-full bg-blue-50/80 dark:bg-blue-950/60 border border-blue-100/80 dark:border-blue-900/60 text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
             <MessageCircle className="w-5 h-5" />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                 {peerTitle}
@@ -258,8 +338,155 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </p>
           </div>
         </div>
+        <div ref={chatMenuContainerRef} className="relative shrink-0">
+          <button
+            type="button"
+            aria-label="Conversation options"
+            aria-expanded={isChatMenuOpen}
+            onClick={() => setIsChatMenuOpen((open) => !open)}
+            className="w-10 h-10 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-sm flex items-center justify-center text-slate-600 dark:text-slate-300"
+            data-testid="conversation-options-btn"
+          >
+            <MoreVertical className="w-5 h-5" />
+          </button>
+          {conversation && (
+            <div
+              className={`absolute right-0 top-12 z-50 w-56 p-1.5 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200 dark:border-slate-700 shadow-xl space-y-0.5 origin-top-right transition-[opacity,transform,visibility] duration-200 ease-out ${isChatMenuOpen ? 'visible opacity-100 translate-y-0 scale-100' : 'invisible opacity-0 -translate-y-1.5 scale-95 pointer-events-none'}`}
+              role="menu"
+              aria-hidden={!isChatMenuOpen}
+              data-testid="conversation-options-menu">
+              <p className="px-3 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Notifications</p>
+              {conversation.mutedUntil && Date.parse(conversation.mutedUntil) > Date.now() ? (
+                <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.(null); setIsChatMenuOpen(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Bell className="w-4 h-4" />Unmute notifications</button>
+              ) : (
+                <>
+                  <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.(new Date(Date.now()+8*60*60*1000).toISOString()); setIsChatMenuOpen(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><BellOff className="w-4 h-4" />Mute for 8 hours</button>
+                  <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.(new Date(Date.now()+7*24*60*60*1000).toISOString()); setIsChatMenuOpen(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><BellOff className="w-4 h-4" />Mute for 1 week</button>
+                  <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.('2099-12-31T23:59:59.000Z'); setIsChatMenuOpen(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><BellOff className="w-4 h-4" />Mute always</button>
+                </>
+              )}
+              <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Delete this conversation for you? The other person will keep their chat.')) void handleDeleteConversation(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-4 h-4" />Delete chat for me</button>
+              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Permanently delete this entire conversation for both accounts? This cannot be undone.')) void handleDeleteConversation(true); }} className="w-full px-3 py-2 rounded-xl text-left text-xs text-rose-600 flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-4 h-4" />Delete chat for both</button>
+              {conversation.isFriend && (
+                <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Remove this person from your friends?')) void onRemoveFriend?.(conversation.peerUserId, conversation.peerUsername); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><UserMinus className="w-4 h-4" />Remove friend</button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
+      {(conversation && (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing' || shareView.kind === 'active')) && (
+        <div
+          className="absolute top-[76px] sm:top-[84px] left-0 right-0 z-20 px-3 sm:px-4 pointer-events-none"
+          data-testid="location-share-fixed-banner"
+        >
+          <div className="pointer-events-auto">
+                  {conversation && shareView.kind === 'pending_incoming' && (
+                    <div
+                      role="region"
+                      aria-label="Incoming location-sharing request"
+                      className="p-3 rounded-2xl bg-blue-50/75 dark:bg-blue-950/55 backdrop-blur-xl border border-blue-200/70 dark:border-blue-800/60 space-y-2 shrink-0"
+                      data-testid="location-share-incoming-card"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <div className="w-8 h-8 rounded-lg bg-blue-100 dark:bg-blue-900/70 text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
+                          <MapPin className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-blue-950 dark:text-blue-100">
+                            {shareView.requesterName}
+                          </p>
+                          <p className="mt-0.5 text-xs text-blue-900/80 dark:text-blue-100/80 leading-relaxed">
+                            {shareView.requesterName} is requesting to share live location with you. No location is shared unless you accept.
+                          </p>
+                        </div>
+                      </div>
+                      {shareView.canAccept && shareView.canDecline && (
+                        <div className="flex items-center gap-2 justify-end">
+                          <button
+                            type="button"
+                            disabled={isSubmittingLocationShare || !onDeclineLocationShare}
+                            onClick={() => void onDeclineLocationShare?.(shareView.session.sessionId)}
+                            className="min-h-[36px] px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+                            data-testid="location-share-decline-btn"
+                          >
+                            Decline
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSubmittingLocationShare || !onAcceptLocationShare}
+                            onClick={() => void onAcceptLocationShare?.(shareView.session.sessionId)}
+                            className="min-h-[36px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white transition-colors inline-flex items-center gap-1.5"
+                            data-testid="location-share-accept-btn"
+                          >
+                            {isSubmittingLocationShare ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5" />
+                            )}
+                            <span>Accept</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+            
+                  {conversation && shareView.kind === 'pending_outgoing' && (
+                    <div
+                      role="status"
+                      className="px-3 py-2 rounded-2xl bg-amber-50/75 dark:bg-amber-950/50 backdrop-blur-xl border border-amber-200/70 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2.5 shrink-0"
+                      data-testid="location-share-pending-card"
+                    >
+                      <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                      <div>
+                        <p className="font-semibold">Location-sharing request pending</p>
+                        <p className="mt-0.5 text-amber-900/80 dark:text-amber-100/80">
+                          Waiting for {peerTitle} to respond. No location is shared until they accept.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+          </div>
+      {conversation && shareView.kind === 'active' && (
+        <div
+          role="region"
+          aria-label="Active location sharing"
+          className="px-3 py-2 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/50 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-xs text-emerald-950 dark:text-emerald-100 flex items-center gap-2.5 shrink-0"
+          data-testid="location-share-active-card"
+        >
+          <span className="relative flex h-2.5 w-2.5 shrink-0">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold">Live location sharing active</p>
+            <p className="text-emerald-900/80 dark:text-emerald-100/80">
+              Location sharing is active with {peerTitle}.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={openSharedMap}
+            className="shrink-0 min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold shadow-sm transition-colors"
+            data-testid="open-shared-map-btn"
+          >
+            View map
+          </button>
+        </div>
+      )}
+
+        </div>
+      )}
+
+      <div
+        ref={scrollContainerRef}
+        className={`absolute inset-0 min-h-0 overflow-y-auto overscroll-contain px-3 ${(shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : shareView.kind === 'active' ? 'pt-[156px] sm:pt-[164px]' : 'pt-[76px] sm:pt-[84px]'} pb-[144px] sm:px-4 sm:pb-[148px] flex flex-col gap-2.5`}
+        data-testid="conversation-messages-scroll"
+        onPointerDown={(event) => {
+          if (event.target === event.currentTarget) messageInputRef.current?.blur();
+        }}
+      >
       {error && (
         <div
           role="alert"
@@ -310,100 +537,6 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         </div>
       )}
 
-      {conversation && shareView.kind === 'pending_incoming' && (
-        <div
-          role="region"
-          aria-label="Incoming location-sharing request"
-          className="mx-3 mt-2.5 p-3 rounded-2xl bg-blue-50/75 dark:bg-blue-950/55 backdrop-blur-xl border border-blue-200/70 dark:border-blue-800/60 space-y-2 shrink-0"
-          data-testid="location-share-incoming-card"
-        >
-          <div className="flex items-start gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-blue-100 dark:bg-blue-900/70 text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
-              <MapPin className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-blue-950 dark:text-blue-100">
-                {shareView.requesterName}
-              </p>
-              <p className="mt-0.5 text-xs text-blue-900/80 dark:text-blue-100/80 leading-relaxed">
-                {shareView.requesterName} is requesting to share live location with you. No location is shared unless you accept.
-              </p>
-            </div>
-          </div>
-          {shareView.canAccept && shareView.canDecline && (
-            <div className="flex items-center gap-2 justify-end">
-              <button
-                type="button"
-                disabled={isSubmittingLocationShare || !onDeclineLocationShare}
-                onClick={() => void onDeclineLocationShare?.(shareView.session.sessionId)}
-                className="min-h-[36px] px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
-                data-testid="location-share-decline-btn"
-              >
-                Decline
-              </button>
-              <button
-                type="button"
-                disabled={isSubmittingLocationShare || !onAcceptLocationShare}
-                onClick={() => void onAcceptLocationShare?.(shareView.session.sessionId)}
-                className="min-h-[36px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white transition-colors inline-flex items-center gap-1.5"
-                data-testid="location-share-accept-btn"
-              >
-                {isSubmittingLocationShare ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Check className="w-3.5 h-3.5" />
-                )}
-                <span>Accept</span>
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {conversation && shareView.kind === 'pending_outgoing' && (
-        <div
-          role="status"
-          className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-amber-50/75 dark:bg-amber-950/50 backdrop-blur-xl border border-amber-200/70 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2.5 shrink-0"
-          data-testid="location-share-pending-card"
-        >
-          <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-          <div>
-            <p className="font-semibold">Location-sharing request pending</p>
-            <p className="mt-0.5 text-amber-900/80 dark:text-amber-100/80">
-              Waiting for {peerTitle} to respond. No location is shared until they accept.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {conversation && shareView.kind === 'active' && (
-        <div
-          role="region"
-          aria-label="Active location sharing"
-          className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/50 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-xs text-emerald-950 dark:text-emerald-100 flex items-center gap-2.5 shrink-0"
-          data-testid="location-share-active-card"
-        >
-          <span className="relative flex h-2.5 w-2.5 shrink-0">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="font-semibold">Live location sharing active</p>
-            <p className="text-emerald-900/80 dark:text-emerald-100/80">
-              Location sharing is active with {peerTitle}.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={openSharedMap}
-            className="shrink-0 min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold shadow-sm transition-colors"
-            data-testid="open-shared-map-btn"
-          >
-            View map
-          </button>
-        </div>
-      )}
-
       {conversation && shareView.kind === 'declined' && (
         <div
           role="status"
@@ -419,14 +552,6 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         </div>
       )}
 
-      <div
-        ref={scrollContainerRef}
-        className="flex-1 min-h-[200px] overflow-y-auto px-3 py-3 sm:p-4 flex flex-col gap-2.5"
-        data-testid="conversation-messages-scroll"
-        onPointerDown={(event) => {
-          if (event.target === event.currentTarget) messageInputRef.current?.blur();
-        }}
-      >
         {!conversation ? (
           <div className="flex-1 flex items-center justify-center p-6 text-center">
             <div className="max-w-xs">
@@ -486,9 +611,54 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   return (
                     <li
                       key={message.id}
-                      className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}
+                      className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'} touch-pan-y`}
+                      style={{
+                        transform: `translateX(${swipeDrag?.messageId === message.id ? swipeDrag.offsetX : 0}px)`,
+                        transition: swipeDrag?.messageId === message.id ? 'none' : 'transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+                      }}
                       data-testid={isOwn ? 'message-bubble-own' : 'message-bubble-peer'}
+                      onPointerDown={(event) => {
+                        const startX = event.clientX, startY = event.clientY;
+                        const timer = setTimeout(() => setActiveMessageId(message.id), 550);
+                        messageGestureRef.current = { messageId: message.id, x: startX, y: startY, timer };
+                      }}
+                      onPointerUp={(event) => {
+                        const gesture = messageGestureRef.current;
+                        if (!gesture || gesture.messageId !== message.id) return;
+                        if (gesture.timer) clearTimeout(gesture.timer);
+                        const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
+                        if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+                          handleReply(message);
+                        }
+                        messageGestureRef.current = null;
+                        setSwipeDrag(null);
+                      }}
+                      onPointerMove={(event) => {
+                        const gesture = messageGestureRef.current;
+                        if (!gesture || gesture.messageId !== message.id) return;
+                        const dx = event.clientX - gesture.x;
+                        const dy = event.clientY - gesture.y;
+                        if ((Math.abs(dx) > 12 || Math.abs(dy) > 12) && gesture.timer) {
+                          clearTimeout(gesture.timer);
+                          gesture.timer = null;
+                        }
+                        if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+                          setSwipeDrag({ messageId: message.id, offsetX: Math.max(-112, Math.min(112, dx)) });
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        if (messageGestureRef.current?.timer) clearTimeout(messageGestureRef.current.timer);
+                        messageGestureRef.current = null;
+                        setSwipeDrag(null);
+                      }}
+                      onContextMenu={(event) => { event.preventDefault(); setActiveMessageId(message.id); }}
                     >
+                      {message.replyBody && (
+                        <div className={`max-w-[82%] sm:max-w-[75%] mb-1 px-3 py-1.5 rounded-xl text-[11px] border-l-2 border-blue-400 bg-slate-100/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 ${isOwn ? 'self-end' : 'self-start'}`}>
+                          <span className="font-semibold block">{message.replySenderId === currentUserId ? 'You' : peerTitle}</span>
+                          <span className="line-clamp-2">{message.replyBody}</span>
+                        </div>
+                      )}
                       <div
                         className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
                           isOwn
@@ -497,6 +667,21 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         }`}
                       >
                         {message.body}
+                      </div>
+                      <div
+                        className={`grid transition-[grid-template-rows,margin] duration-200 ease-out ${activeMessageId === message.id ? 'grid-rows-[1fr] mt-1' : 'grid-rows-[0fr]'}`}
+                        aria-hidden={activeMessageId !== message.id}
+                      >
+                        <div className="min-h-0 overflow-hidden">
+                          <div
+                            className={`flex items-center gap-1 p-1 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-lg origin-top transition-[opacity,transform] duration-200 ease-out ${activeMessageId === message.id ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-95 pointer-events-none'}`}
+                            data-testid="message-actions"
+                          >
+                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => handleReply(message)} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
+                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); if (window.confirm('Delete this message for you only?')) void onDeleteMessage?.(message.id,false); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
+                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); if (window.confirm('Permanently delete this message for both accounts? This cannot be undone.')) void onDeleteMessage?.(message.id,true); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
+                          </div>
+                        </div>
                       </div>
                       <time
                         dateTime={message.createdAt}
@@ -514,14 +699,14 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         )}
       </div>
 
-      <div className="mx-1 px-3 py-2.5 rounded-2xl bg-white/85 dark:bg-slate-900/80 backdrop-blur-2xl border border-white/90 dark:border-white/10 shadow-[0_-2px_20px_rgba(15,23,42,0.07)] space-y-2 shrink-0">
-        <div
-          role="status"
-          className="flex items-start gap-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400"
-        >
-          <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
-          <span>Location sharing is separate from messaging and will always require explicit consent.</span>
-        </div>
+      <div className="absolute bottom-[calc(66px+24px+env(safe-area-inset-bottom,0px))] md:bottom-2 left-1 right-1 z-30 mx-1">
+        {replyTarget && (
+          <div className="mb-2 px-3 py-2 rounded-2xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200 dark:border-blue-900 flex items-center gap-2">
+            <Reply className="w-4 h-4 text-blue-500 shrink-0" />
+            <div className="min-w-0 flex-1"><p className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">Replying to {replyTarget.senderId === currentUserId ? 'yourself' : peerTitle}</p><p className="text-xs truncate text-slate-600 dark:text-slate-300">{replyTarget.body}</p></div>
+            <button type="button" aria-label="Cancel reply" onClick={() => setReplyTarget(null)} className="p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800"><X className="w-4 h-4" /></button>
+          </div>
+        )}
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && (
             <div ref={sharePopupContainerRef} className="relative shrink-0">
@@ -620,6 +805,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 ref={earthTriggerRef}
                 type="button"
                 onClick={() => {
+                  if (shareView.kind === 'active' && activeLocationSession) {
+                    setIsSharePopupOpen(false);
+                    openSharedMap();
+                    return;
+                  }
                   if (isSharePopupOpen) {
                     setIsSharePopupOpen(false);
                     return;
@@ -631,7 +821,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 aria-label="Location sharing"
                 aria-expanded={isSharePopupOpen}
                 title="Location sharing"
-                className={`w-10 h-10 rounded-2xl border flex items-center justify-center transition-all duration-300 active:scale-90 ${
+                className={`w-10 h-10 rounded-full border flex items-center justify-center transition-all duration-300 active:scale-90 shrink-0 ${
                   shareView.kind === 'active'
                     ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
                     : shareView.kind === 'pending_outgoing' || shareView.kind === 'pending_incoming'
@@ -640,11 +830,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 }`}
                 data-testid="location-share-trigger-btn"
               >
-                <span className={`text-[21px] leading-none transition-transform duration-300 ${shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
+                <span className={`text-[36px] leading-none transition-transform duration-300 ${shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
               </button>
             </div>
           )}
 
+          <div className="min-w-0 flex-1 flex items-center gap-2">
           <label htmlFor={inputId} className="sr-only">
             Message
           </label>
@@ -664,33 +855,46 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   : `Message @${conversation.peerUsername}`
             }
             autoComplete="off"
-            className="min-w-0 flex-1 min-h-[42px] px-3 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur-xl border border-white/70 dark:border-white/10 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:opacity-60 disabled:cursor-not-allowed"
+            className="w-full min-w-0 min-h-[42px] px-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
           />
           <button
             type="submit"
             onPointerDown={(event) => event.preventDefault()}
             disabled={!canSubmit}
             aria-label="Send message"
-            className="w-10 h-10 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0"
+            className="w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-100 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
           >
             {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
           </button>
+          </div>
         </form>
       </div>
     </section>
   );
 
   const sharedMapOverlay = isSharedMapOpen && activeLocationSession ? (
-    <SharedLocationMap
-      theme={theme}
-      currentUserId={currentUserId ?? ''}
-      session={activeLocationSession}
-      locations={sharedLocation.locations}
-      isLoading={sharedLocation.isLoading}
-      isPublishing={sharedLocation.isPublishing}
-      error={sharedLocation.error}
-      onBack={closeSharedMap}
-    />
+    <Suspense fallback={null}>
+      <SharedLocationMap
+        theme={theme}
+        currentUserId={currentUserId ?? ''}
+        session={activeLocationSession}
+        locations={sharedLocation.locations}
+        isLoading={sharedLocation.isLoading}
+        isPublishing={sharedLocation.isPublishing}
+        error={locationShareError ?? sharedLocation.error}
+        isEnding={isSubmittingLocationShare}
+        onEndLocationShare={onEndLocationShare}
+        pauseStates={sharedLocation.pauseStates}
+        isOwnLocationPaused={sharedLocation.isOwnLocationPaused}
+        onSetLocationPaused={sharedLocation.setLocationPaused}
+        messages={messages}
+        isSending={isSending}
+        onSendMessage={onSendMessage}
+        onDeleteMessage={onDeleteMessage}
+        currentConversationId={conversationId ?? ''}
+        onBack={closeSharedMap}
+      />
+    </Suspense>
   ) : null;
 
   if (!onBack) return <>{conversationPanel}{sharedMapOverlay}</>;
@@ -701,7 +905,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         className="h-full w-full overflow-y-auto bg-slate-200 dark:bg-slate-950"
         data-testid="conversation-screen"
       >
-        <div className="max-w-4xl mx-auto px-2.5 sm:px-6 pt-2.5 sm:pt-4 pb-3 h-full">
+        <div className="max-w-4xl mx-auto px-2.5 sm:px-6 pt-[10mm] md:pt-4 pb-3 h-full">
           {conversationPanel}
         </div>
       </div>

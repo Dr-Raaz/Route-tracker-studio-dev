@@ -39,10 +39,15 @@ export interface ChatScreenProps {
   onSelectConversation: (conversationId: string) => Promise<void>;
   onOpenConversationWithFriend: (friendUserId: string) => Promise<string | null>;
   onLoadOlderMessages: () => Promise<void>;
-  onSendMessage: (body: string) => Promise<boolean>;
+  onSendMessage: (body: string, replyToMessageId?: string | null) => Promise<boolean>;
+  onDeleteMessage: (messageId: string, forBoth: boolean) => Promise<boolean>;
+  onDeleteConversation: (forBoth: boolean) => Promise<boolean>;
+  onSetConversationMute: (mutedUntil: string | null) => Promise<boolean>;
+  onRemoveFriend: (friendUserId: string, username: string) => Promise<boolean>;
   onRequestLocationShare?: () => Promise<unknown>;
   onAcceptLocationShare?: (sessionId: string) => Promise<unknown>;
   onDeclineLocationShare?: (sessionId: string) => Promise<unknown>;
+  onEndLocationShare?: (sessionId: string) => Promise<unknown>;
   onClearError?: () => void;
   onClearLocationShareError?: () => void;
   onOpenConversation: () => void;
@@ -104,9 +109,14 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   onOpenConversationWithFriend,
   onLoadOlderMessages,
   onSendMessage,
+  onDeleteMessage,
+  onDeleteConversation,
+  onSetConversationMute,
+  onRemoveFriend,
   onRequestLocationShare,
   onAcceptLocationShare,
   onDeclineLocationShare,
+  onEndLocationShare,
   onClearError,
   onClearLocationShareError,
   onOpenConversation,
@@ -169,7 +179,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
       className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950"
       data-testid="chat-screen"
     >
-      <div className="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4 h-full flex flex-col">
+      <div className="max-w-6xl mx-auto px-3 sm:px-6 pt-[10mm] pb-4 md:py-7 space-y-4 h-full flex flex-col">
         <div className="shrink-0">
           <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
             Chat
@@ -254,7 +264,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,360px)_minmax(0,1fr)] gap-3 flex-1 min-h-[420px]">
           <section
             aria-label="Conversations"
-            className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg overflow-hidden flex flex-col"
+            className="rounded-3xl bg-transparent border-0 shadow-none overflow-hidden flex flex-col md:bg-white/75 md:dark:bg-slate-950/70 md:backdrop-blur-2xl md:border md:border-white/70 md:dark:border-white/10 md:shadow-lg"
           >
             <div className="px-3.5 py-2.5 border-b border-white/60 dark:border-white/10 flex items-center justify-between gap-3 shrink-0">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Conversations</h2>
@@ -453,9 +463,14 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
               locationShareError={locationShareError}
               onLoadOlder={onLoadOlderMessages}
               onSendMessage={onSendMessage}
+              onDeleteMessage={onDeleteMessage}
+              onDeleteConversation={onDeleteConversation}
+              onSetConversationMute={onSetConversationMute}
+              onRemoveFriend={onRemoveFriend}
               onRequestLocationShare={onRequestLocationShare}
               onAcceptLocationShare={onAcceptLocationShare}
               onDeclineLocationShare={onDeclineLocationShare}
+              onEndLocationShare={onEndLocationShare}
               onClearLocationShareError={onClearLocationShareError}
             />
           </div>
