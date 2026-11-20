@@ -14,6 +14,24 @@ import type {
 
 const BackgroundGeolocation = registerPlugin<BackgroundGeolocationPlugin>('BackgroundGeolocation');
 
+/**
+ * Converts Capacitor Android's separate fine/coarse permission states into
+ * an explicit app-level precision status. A coarse grant is usable, but it
+ * must never be represented as precise access.
+ */
+export function resolveNativeGpsPermissionStatus(permissions: {
+  location?: string;
+  coarseLocation?: string;
+}): GpsPermissionStatus {
+  if (permissions.location === 'granted') return 'granted';
+  if (permissions.coarseLocation === 'granted') return 'approximate';
+  if (permissions.location === 'denied' && permissions.coarseLocation === 'denied') return 'denied';
+  if (permissions.location === 'denied' && !permissions.coarseLocation) return 'denied';
+  return 'prompt';
+}
+
+
+
 function mapGeolocationPosition(pos: GeolocationPosition): GpsSample {
   return {
     latitude: pos.coords.latitude,
@@ -189,8 +207,7 @@ export class CapacitorNativeGpsProvider implements GpsProvider {
 
   private async readPermission(): Promise<GpsPermissionStatus> {
     const permissions = await Geolocation.checkPermissions();
-    if (permissions.location === 'granted' || permissions.coarseLocation === 'granted') return 'granted';
-    return permissions.location === 'denied' || permissions.coarseLocation === 'denied' ? 'denied' : 'prompt';
+    return resolveNativeGpsPermissionStatus(permissions);
   }
 
   private async ensurePermission(): Promise<GpsPermissionStatus> {
@@ -229,7 +246,7 @@ export class CapacitorNativeGpsProvider implements GpsProvider {
     } catch (error) {
       throw nativeError(error);
     }
-    if (permission !== 'granted') {
+    if (permission !== 'granted' && permission !== 'approximate') {
       throw { code: 'PERMISSION_DENIED', message: 'Allow location access to use GPS tracking.', timestamp: Date.now() } satisfies GpsError;
     }
     try {
@@ -277,7 +294,7 @@ export class CapacitorNativeGpsProvider implements GpsProvider {
     void (async () => {
       try {
         const permission = await this.ensurePermission();
-        if (permission !== 'granted') {
+        if (permission !== 'granted' && permission !== 'approximate') {
           throw { code: 'PERMISSION_DENIED', message: 'Allow location access to continue GPS tracking.', timestamp: Date.now() };
         }
         if (!active) return;
