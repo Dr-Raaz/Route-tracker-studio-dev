@@ -10,6 +10,7 @@ import {
 import { supabaseClient } from '../services/supabase/client';
 import { platformGpsProvider } from '../services/gps/GpsProvider';
 import type { GpsPermissionStatus } from '../types/gps';
+import { validateLiveGpsSample } from '../utils/liveGpsValidation';
 
 export interface SharedLocationState {
   locations: LiveLocation[];
@@ -37,6 +38,7 @@ export function useSharedLocation(
   const [pauseRevision, setPauseRevision] = useState(0);
   const [permissionStatus, setPermissionStatus] = useState<GpsPermissionStatus>('unknown');
   const lastPublishedAtRef = useRef(0);
+  const lastPublishedSampleTimestampRef = useRef(0);
   const publishInFlightRef = useRef(false);
   const hasLoadedLocationsRef = useRef(false);
 
@@ -75,6 +77,7 @@ export function useSharedLocation(
     setIsPublishing(false);
     setPublishError(null);
     lastPublishedAtRef.current = 0;
+    lastPublishedSampleTimestampRef.current = 0;
     publishInFlightRef.current = false;
 
     if (publishableSessions.length === 0 || !currentUserId || !supabaseClient) {
@@ -89,7 +92,14 @@ export function useSharedLocation(
     const publish = async (sample: import('../types/gps').GpsSample) => {
       if (!active || publishInFlightRef.current) return;
       const now = Date.now();
+      const validationError = validateLiveGpsSample(sample, now);
+      if (validationError) {
+        setPublishError(validationError);
+        return;
+      }
+      if (sample.timestamp <= lastPublishedSampleTimestampRef.current) return;
       if (now - lastPublishedAtRef.current < 5000) return;
+      lastPublishedSampleTimestampRef.current = sample.timestamp;
       publishInFlightRef.current = true;
       try {
         await Promise.all(sessionsToPublish.map((activeSession) => publishLiveLocation(supabaseClient!, activeSession.sessionId, {
