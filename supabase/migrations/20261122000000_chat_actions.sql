@@ -203,6 +203,24 @@ begin
   end if;
   select case when user_low=v_uid then user_high else user_low end into v_peer from public.conversations where id=v_msg.conversation_id;
   if p_for_both then
+    update public.conversation_participants cp
+    set last_read_message_id = (
+          select previous_message.id from public.messages previous_message
+          where previous_message.conversation_id = v_msg.conversation_id
+            and previous_message.id <> p_message_id
+          order by previous_message.created_at desc, previous_message.id desc
+          limit 1
+        ),
+        last_read_at = (
+          select previous_message.created_at from public.messages previous_message
+          where previous_message.conversation_id = v_msg.conversation_id
+            and previous_message.id <> p_message_id
+          order by previous_message.created_at desc, previous_message.id desc
+          limit 1
+        ),
+        updated_at = pg_catalog.now()
+    where cp.conversation_id = v_msg.conversation_id
+      and cp.last_read_message_id = p_message_id;
     delete from public.messages where id=p_message_id;
     update public.conversations c set
       last_message_id=(select m.id from public.messages m where m.conversation_id=c.id order by m.created_at desc,m.id desc limit 1),
