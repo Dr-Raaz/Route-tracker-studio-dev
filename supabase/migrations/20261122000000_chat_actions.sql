@@ -265,7 +265,7 @@ begin
   else
     insert into public.conversation_user_state(conversation_id,user_id,hidden_before,updated_at)
       values(p_conversation_id,v_uid,v_now,v_now)
-      on conflict(conversation_id,user_id) do update set hidden_before=excluded.hidden_before,updated_at=excluded.updated_at;
+      on conflict(conversation_id,user_id) do update set hidden_before=excluded.hidden_before,muted_until=null,updated_at=excluded.updated_at;
   end if;
   perform realtime.send(payload:=pg_catalog.jsonb_build_object('kind','conversation_deleted','conversation_id',p_conversation_id::text),event:='chat_invalidation',topic:='user:'||v_uid::text,private:=true);
   return true;
