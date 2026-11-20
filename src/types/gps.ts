@@ -34,6 +34,11 @@ export type GpsProviderKind = 'browser-geolocation' | 'dev-test-route' | 'capaci
 export interface GpsWatchOptions {
   targetIntervalMs: number;
   highAccuracy: boolean;
+  /** Keep Android location updates running through a native foreground service. */
+  background?: boolean;
+  backgroundTitle?: string;
+  backgroundMessage?: string;
+  distanceFilterMeters?: number;
 }
 
 export interface GpsWatchCallbacks {
