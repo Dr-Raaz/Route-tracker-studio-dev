@@ -48,6 +48,7 @@ function ageLabel(timestamp: string): string {
   const time = Date.parse(timestamp);
   if (!Number.isFinite(time)) return 'Time unavailable';
   const seconds = Math.max(0, Math.floor((Date.now() - time) / 1000));
+  if (seconds >= 20) return 'GPS signal lost · last seen ' + (seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm') + ' ago';
   if (seconds < 10) return 'Updated just now';
   if (seconds < 60) return `Updated ${seconds}s ago`;
   const minutes = Math.floor(seconds / 60);
