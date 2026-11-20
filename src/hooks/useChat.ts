@@ -20,11 +20,13 @@ import type { FriendListItem } from '../services/friends/friendsService';
 import {
   acceptLocationShare as acceptLocationShareRpc,
   declineLocationShare as declineLocationShareRpc,
+  endLocationShare as endLocationShareRpc,
   getLocationShareSessions,
   requestLocationShare as requestLocationShareRpc,
   toUserFacingLocationSharingError,
   type AcceptLocationShareResult,
   type DeclineLocationShareResult,
+  type EndLocationShareResult,
   type LocationShareSession,
   type RequestLocationShareResult,
 } from '../services/locationSharing/locationSharingService';
@@ -673,6 +675,44 @@ export function useChat(
     [eligible, refreshConversations, refreshLocationShareSessions]
   );
 
+  const endLocationShare = useCallback(
+    async (sessionId: string): Promise<EndLocationShareResult | null> => {
+      const client = supabaseClient;
+      if (!eligible || !client || !sessionId || locationShareInFlightRef.current) {
+        return null;
+      }
+
+      locationShareInFlightRef.current = true;
+      setIsSubmittingLocationShare(true);
+      setLocationShareError(null);
+      const generation = generationRef.current;
+
+      try {
+        const result = await endLocationShareRpc(client, sessionId);
+        if (generation !== generationRef.current) return null;
+
+        await Promise.all([
+          refreshLocationShareSessions(),
+          refreshConversations().catch(() => undefined),
+        ]);
+        if (generation !== generationRef.current) return null;
+
+        return result;
+      } catch (err) {
+        if (generation !== generationRef.current) return null;
+        setLocationShareError(toUserFacingLocationSharingError(err));
+        void refreshLocationShareSessions().catch(() => undefined);
+        return null;
+      } finally {
+        locationShareInFlightRef.current = false;
+        if (generation === generationRef.current) {
+          setIsSubmittingLocationShare(false);
+        }
+      }
+    },
+    [eligible, refreshConversations, refreshLocationShareSessions]
+  );
+
   const clearError = useCallback(() => {
     setError(null);
   }, []);
@@ -747,6 +787,7 @@ export function useChat(
     requestLocationShare,
     acceptLocationShare,
     declineLocationShare,
+    endLocationShare,
     handleChatInvalidation,
     handleLocationShareInvalidation,
     reconcileActiveState,
