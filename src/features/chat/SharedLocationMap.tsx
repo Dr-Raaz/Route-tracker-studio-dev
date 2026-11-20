@@ -90,6 +90,7 @@ export function SharedLocationMap({
   const routeRequestRef = useRef<AbortController | null>(null);
   const lastRouteRequestRef = useRef<{ ownLat: number; ownLng: number; peerLat: number; peerLng: number; at: number } | null>(null);
   const chatListRef = useRef<HTMLDivElement | null>(null);
+  const messageSwipeStartRef = useRef<{ messageId: string; x: number; y: number } | null>(null);
   const hasSeededChatMessagesRef = useRef(false);
   const seenChatMessageIdsRef = useRef(new Set<string>());
   const conversationMessages = useMemo(
@@ -415,7 +416,30 @@ export function SharedLocationMap({
           <div ref={chatListRef} className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
             {conversationMessages.map((message) => <div key={message.id} className={`flex flex-col ${message.senderId === currentUserId ? 'items-end' : 'items-start'}`}>
               {message.replyBody && <div className="max-w-[85%] text-[10px] px-2 py-1 mb-1 rounded-lg bg-slate-100 dark:bg-slate-800 border-l-2 border-blue-400">{message.replyBody}</div>}
-              <button type="button" onClick={() => setActiveMessageId(activeMessageId === message.id ? null : message.id)} className={`max-w-[85%] text-left whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-sm ${message.senderId === currentUserId ? 'bg-blue-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'}`}>{message.body}</button>
+              <button
+                type="button"
+                onTouchStart={(event) => {
+                  const touch = event.touches[0];
+                  if (touch) messageSwipeStartRef.current = { messageId: message.id, x: touch.clientX, y: touch.clientY };
+                }}
+                onTouchEnd={(event) => {
+                  const start = messageSwipeStartRef.current;
+                  messageSwipeStartRef.current = null;
+                  const touch = event.changedTouches[0];
+                  if (!start || start.messageId !== message.id || !touch) return;
+                  const deltaX = touch.clientX - start.x;
+                  const deltaY = touch.clientY - start.y;
+                  if (Math.abs(deltaX) >= 58 && Math.abs(deltaX) > Math.abs(deltaY) * 1.25) {
+                    event.preventDefault();
+                    setReplyTarget(message);
+                    setActiveMessageId(null);
+                  }
+                }}
+                onTouchCancel={() => { messageSwipeStartRef.current = null; }}
+                onClick={() => setActiveMessageId(activeMessageId === message.id ? null : message.id)}
+                aria-label={`Message: ${message.body}. Swipe horizontally to reply or tap for message actions.`}
+                className={`max-w-[85%] touch-pan-y text-left whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-sm ${message.senderId === currentUserId ? 'bg-blue-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'}`}
+              >{message.body}</button>
               {activeMessageId === message.id && (
                 <div className="flex flex-wrap items-center gap-1 p-1 mt-1 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-lg" data-testid="map-message-actions">
                   <button type="button" onClick={() => { setReplyTarget(message); setActiveMessageId(null); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
