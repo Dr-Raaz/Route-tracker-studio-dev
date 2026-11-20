@@ -39,7 +39,11 @@ export interface ChatScreenProps {
   onSelectConversation: (conversationId: string) => Promise<void>;
   onOpenConversationWithFriend: (friendUserId: string) => Promise<string | null>;
   onLoadOlderMessages: () => Promise<void>;
-  onSendMessage: (body: string) => Promise<boolean>;
+  onSendMessage: (body: string, replyToMessageId?: string | null) => Promise<boolean>;
+  onDeleteMessage: (messageId: string, forBoth: boolean) => Promise<boolean>;
+  onDeleteConversation: (forBoth: boolean) => Promise<boolean>;
+  onSetConversationMute: (mutedUntil: string | null) => Promise<boolean>;
+  onRemoveFriend: (friendUserId: string) => Promise<unknown>;
   onRequestLocationShare?: () => Promise<unknown>;
   onAcceptLocationShare?: (sessionId: string) => Promise<unknown>;
   onDeclineLocationShare?: (sessionId: string) => Promise<unknown>;
@@ -104,6 +108,10 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   onOpenConversationWithFriend,
   onLoadOlderMessages,
   onSendMessage,
+  onDeleteMessage,
+  onDeleteConversation,
+  onSetConversationMute,
+  onRemoveFriend,
   onRequestLocationShare,
   onAcceptLocationShare,
   onDeclineLocationShare,
@@ -453,6 +461,10 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
               locationShareError={locationShareError}
               onLoadOlder={onLoadOlderMessages}
               onSendMessage={onSendMessage}
+              onDeleteMessage={onDeleteMessage}
+              onDeleteConversation={onDeleteConversation}
+              onSetConversationMute={onSetConversationMute}
+              onRemoveFriend={onRemoveFriend}
               onRequestLocationShare={onRequestLocationShare}
               onAcceptLocationShare={onAcceptLocationShare}
               onDeclineLocationShare={onDeclineLocationShare}
