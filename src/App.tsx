@@ -87,7 +87,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const handleNavigate = useCallback((route: 'live' | 'history' | 'chat' | 'location' | 'friends' | 'profile') => {
+  const handleNavigate = useCallback((route: 'live' | 'history' | 'chat' | 'friends' | 'profile') => {
     if (conversationHistoryEntryRef.current) {
       window.history.replaceState(previousHistoryStateRef.current ?? null, '');
       conversationHistoryEntryRef.current = false;
@@ -167,7 +167,6 @@ export default function App() {
       journeyCount={journeys.length}
       hasUnreadChat={notifications.hasUnreadChat}
       hasPendingFriendRequests={notifications.hasPendingFriendRequests}
-      pendingLocationRequestCount={notifications.pendingLocationRequestCount}
       theme={settings.theme}
       onNavigate={handleNavigate}
       onToggleTheme={handleToggleTheme}
@@ -221,7 +220,7 @@ export default function App() {
         />
       )}
 
-      {(activeRoute === 'chat' || activeRoute === 'location') && (
+      {activeRoute === 'chat' && (
         <ChatScreen
           auth={auth.state}
           theme={settings.theme}
@@ -256,7 +255,7 @@ export default function App() {
           onEndLocationShare={chat.endLocationShare}
           onClearError={chat.clearError}
           onClearLocationShareError={chat.clearLocationShareError}
-          scrollPosition={activeRoute === 'location' ? { pageScrollTop: 0, conversationsScrollTop: 0 } : chatScrollPositionRef.current}
+          scrollPosition={chatScrollPositionRef.current}
           onScrollPositionChange={(position) => {
             chatScrollPositionRef.current = position;
           }}
