@@ -215,14 +215,14 @@ begin
     set last_read_message_id = (
           select previous_message.id from public.messages previous_message
           where previous_message.conversation_id = v_msg.conversation_id
-            and previous_message.id <> p_message_id
+            and (previous_message.created_at, previous_message.id) < (v_msg.created_at, v_msg.id)
           order by previous_message.created_at desc, previous_message.id desc
           limit 1
         ),
         last_read_at = (
           select previous_message.created_at from public.messages previous_message
           where previous_message.conversation_id = v_msg.conversation_id
-            and previous_message.id <> p_message_id
+            and (previous_message.created_at, previous_message.id) < (v_msg.created_at, v_msg.id)
           order by previous_message.created_at desc, previous_message.id desc
           limit 1
         ),
