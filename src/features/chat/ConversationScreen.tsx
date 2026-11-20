@@ -2,6 +2,7 @@ import React, { Suspense, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
+  ArrowRight,
   Bell,
   BellOff,
   Check,
@@ -793,11 +794,6 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   document.body
                 )}
 
-              {shareView.kind === 'active' && (
-                <span className="text-[10px] font-semibold leading-none text-emerald-700 dark:text-emerald-300 whitespace-nowrap" data-testid="view-shared-map-hint">
-                  View map ↓
-                </span>
-              )}
               <button
                 ref={earthTriggerRef}
                 type="button"
@@ -829,6 +825,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               >
                 <span className={`text-[36px] leading-none transition-transform duration-300 ${shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
               </button>
+              {shareView.kind === 'active' && (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold leading-none text-emerald-700 dark:text-emerald-300 whitespace-nowrap" data-testid="view-shared-map-hint">
+                  View map
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+              )}
             </div>
           )}
 
