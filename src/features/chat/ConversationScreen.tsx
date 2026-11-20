@@ -54,6 +54,7 @@ export interface ConversationScreenProps {
   onRequestLocationShare?: () => Promise<unknown>;
   onAcceptLocationShare?: (sessionId: string) => Promise<unknown>;
   onDeclineLocationShare?: (sessionId: string) => Promise<unknown>;
+  onEndLocationShare?: (sessionId: string) => Promise<unknown>;
   onClearError?: () => void;
   onClearLocationShareError?: () => void;
   onBack?: () => void;
@@ -99,6 +100,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   onRequestLocationShare,
   onAcceptLocationShare,
   onDeclineLocationShare,
+  onEndLocationShare,
   onClearError,
   onClearLocationShareError,
   onBack,
@@ -867,7 +869,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         locations={sharedLocation.locations}
         isLoading={sharedLocation.isLoading}
         isPublishing={sharedLocation.isPublishing}
-        error={sharedLocation.error}
+        error={locationShareError ?? sharedLocation.error}
+        isEnding={isSubmittingLocationShare}
+        onEndLocationShare={onEndLocationShare}
         onBack={closeSharedMap}
       />
     </Suspense>
