@@ -370,7 +370,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         </div>
       </div>
 
-      {(conversation && (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing')) && (
+      {(conversation && (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing' || shareView.kind === 'active')) && (
         <div
           className="absolute top-[76px] sm:top-[84px] left-0 right-0 z-20 px-3 sm:px-4 pointer-events-none"
           data-testid="location-share-fixed-banner"
@@ -442,12 +442,40 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                     </div>
                   )}
           </div>
+      {conversation && shareView.kind === 'active' && (
+        <div
+          role="region"
+          aria-label="Active location sharing"
+          className="px-3 py-2 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/50 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-xs text-emerald-950 dark:text-emerald-100 flex items-center gap-2.5 shrink-0"
+          data-testid="location-share-active-card"
+        >
+          <span className="relative flex h-2.5 w-2.5 shrink-0">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold">Live location sharing active</p>
+            <p className="text-emerald-900/80 dark:text-emerald-100/80">
+              Location sharing is active with {peerTitle}.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={openSharedMap}
+            className="shrink-0 min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold shadow-sm transition-colors"
+            data-testid="open-shared-map-btn"
+          >
+            View map
+          </button>
+        </div>
+      )}
+
         </div>
       )}
 
       <div
         ref={scrollContainerRef}
-        className={`absolute inset-0 min-h-0 overflow-y-auto overscroll-contain px-3 ${(shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : 'pt-[76px] sm:pt-[84px]'} pb-[144px] sm:px-4 sm:pb-[148px] flex flex-col gap-2.5`}
+        className={`absolute inset-0 min-h-0 overflow-y-auto overscroll-contain px-3 ${(shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : shareView.kind === 'active' ? 'pt-[156px] sm:pt-[164px]' : 'pt-[76px] sm:pt-[84px]'} pb-[144px] sm:px-4 sm:pb-[148px] flex flex-col gap-2.5`}
         data-testid="conversation-messages-scroll"
         onPointerDown={(event) => {
           if (event.target === event.currentTarget) messageInputRef.current?.blur();
@@ -500,34 +528,6 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
           data-testid="conversation-readonly-notice"
         >
           You are no longer friends with @{conversation.peerUsername}. Earlier messages remain readable, and sending new messages is disabled.
-        </div>
-      )}
-
-      {conversation && shareView.kind === 'active' && (
-        <div
-          role="region"
-          aria-label="Active location sharing"
-          className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/50 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-xs text-emerald-950 dark:text-emerald-100 flex items-center gap-2.5 shrink-0"
-          data-testid="location-share-active-card"
-        >
-          <span className="relative flex h-2.5 w-2.5 shrink-0">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="font-semibold">Live location sharing active</p>
-            <p className="text-emerald-900/80 dark:text-emerald-100/80">
-              Location sharing is active with {peerTitle}.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={openSharedMap}
-            className="shrink-0 min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold shadow-sm transition-colors"
-            data-testid="open-shared-map-btn"
-          >
-            View map
-          </button>
         </div>
       )}
 
@@ -791,6 +791,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 ref={earthTriggerRef}
                 type="button"
                 onClick={() => {
+                  if (shareView.kind === 'active' && activeLocationSession) {
+                    setIsSharePopupOpen(false);
+                    openSharedMap();
+                    return;
+                  }
                   if (isSharePopupOpen) {
                     setIsSharePopupOpen(false);
                     return;
