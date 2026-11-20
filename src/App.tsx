@@ -113,8 +113,8 @@ export default function App() {
 
   const handleBackFromConversation = useCallback(() => {
     if (conversationHistoryEntryRef.current) {
-      window.history.back();
-      return;
+      window.history.replaceState(previousHistoryStateRef.current ?? null, '');
+      conversationHistoryEntryRef.current = false;
     }
     setActiveRoute('chat');
   }, []);
