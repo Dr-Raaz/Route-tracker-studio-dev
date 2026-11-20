@@ -131,7 +131,7 @@ test('listMessages handles (created_at, id) keyset pagination and detects hasMor
 
   const page = await listMessages(client, 'conv-1', null, 2);
   assert.deepEqual(calls[0], {
-    fn: 'list_messages',
+    fn: 'list_messages_v2',
     args: {
       p_conversation_id: 'conv-1',
       p_before_created_at: null,
@@ -168,7 +168,7 @@ test('listConversations, getOrCreateConversation, sendMessage, and markConversat
           status: 200,
         };
       }
-      if (fn === 'list_conversations') {
+      if (fn === 'list_conversations_v2') {
         return {
           data: [
             {
@@ -190,8 +190,8 @@ test('listConversations, getOrCreateConversation, sendMessage, and markConversat
           status: 200,
         };
       }
-      if (fn === 'send_message') {
-        assert.deepEqual(args, { p_conversation_id: 'conv-1', p_body: 'Hello Bob' });
+      if (fn === 'send_message_v2') {
+        assert.deepEqual(args, { p_conversation_id: 'conv-1', p_body: 'Hello Bob', p_reply_to_message_id: null });
         return {
           data: [
             {
