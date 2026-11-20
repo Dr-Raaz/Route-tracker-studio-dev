@@ -20,7 +20,7 @@ import {
 import { formatDateShort } from '../../utils/format';
 import { indexedDbService, IndexedDbService, StorageConflictError } from '../storage/IndexedDbService';
 import { recordingOwnership, RecordingOwnership, type RecordingLockLease } from './RecordingOwnership';
-import { browserGeolocationProvider, devTestGpsProvider } from './GpsProvider';
+import { platformGpsProvider, devTestGpsProvider } from './GpsProvider';
 
 export type TrackingPhase = 'idle' | 'requesting-permission' | 'recording' | 'stopping' | 'error';
 
@@ -95,7 +95,7 @@ export class TrackingEngine {
   constructor(deps: TrackingEngineDependencies = {}) {
     this.storage = deps.storage ?? indexedDbService;
     this.ownership = deps.ownership ?? recordingOwnership;
-    this.liveProvider = deps.liveProvider ?? browserGeolocationProvider;
+    this.liveProvider = deps.liveProvider ?? platformGpsProvider;
     this.testProvider = deps.testProvider ?? devTestGpsProvider;
   }
 
@@ -254,7 +254,7 @@ export class TrackingEngine {
       this.activeMeta = checkpoint;
       this.startTimers();
       this.stopWatchFn = provider.startWatching(
-        { targetIntervalMs: TARGET_RECORDING_INTERVAL_MS, highAccuracy: true },
+        {\n          targetIntervalMs: TARGET_RECORDING_INTERVAL_MS,\n          highAccuracy: true,\n          background: provider.supportsReliableBackgroundTracking,\n          backgroundTitle: 'Wayline GPS is recording',\n          backgroundMessage: 'Your journey is being recorded. Open Wayline GPS to stop recording.',\n          distanceFilterMeters: 2,\n        },
         {
           onSample: (sample) => this.handleIncomingSample(sample, generation),
           onError: (error) => this.handleWatchError(error, generation),
