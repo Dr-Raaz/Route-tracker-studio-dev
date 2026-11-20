@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core';
+import { Geolocation } from '@capacitor/geolocation';
+import { BackgroundGeolocation } from '@capacitor-community/background-geolocation';
 import type {
   GpsError,
   GpsErrorCode,
@@ -131,6 +134,200 @@ export class BrowserGeolocationProvider implements GpsProvider {
     };
   }
 }
+
+
+function mapNativePosition(position: {
+  latitude: number;
+  longitude: number;
+  accuracy: number;
+  altitude: number | null;
+  speed: number | null;
+  bearing?: number | null;
+  heading?: number | null;
+  time?: number | null;
+}): GpsSample {
+  return {
+    latitude: position.latitude,
+    longitude: position.longitude,
+    timestamp: Number.isFinite(position.time) && position.time! > 0 ? position.time! : Date.now(),
+    accuracy: Number.isFinite(position.accuracy) && position.accuracy >= 0 ? position.accuracy : 9999,
+    altitude: Number.isFinite(position.altitude) ? position.altitude : null,
+    speed: Number.isFinite(position.speed) && position.speed! >= 0 ? position.speed : null,
+    heading: Number.isFinite(position.bearing) && position.bearing! >= 0
+      ? position.bearing!
+      : Number.isFinite(position.heading) && position.heading! >= 0 ? position.heading! : null,
+  };
+}
+
+function nativeError(error: unknown): GpsError {
+  const record = error && typeof error === 'object' ? error as Record<string, unknown> : {};
+  const message = typeof record.message === 'string' ? record.message : 'Native location service is unavailable.';
+  const normalized = `${String(record.code ?? '')} ${message}`.toLowerCase();
+  const code: GpsErrorCode = /permission|not_authorized|denied/.test(normalized)
+    ? 'PERMISSION_DENIED'
+    : /timeout/.test(normalized)
+      ? 'TIMEOUT'
+      : /disabled|unavailable|location services/.test(normalized)
+        ? 'POSITION_UNAVAILABLE'
+        : 'UNKNOWN';
+  return { code, message, timestamp: Date.now() };
+}
+
+/**
+ * Android uses the Capacitor native Geolocation plugin (Google Play services
+ * fused location provider) in the foreground and the community fused-location
+ * foreground service when background continuity is explicitly requested.
+ */
+export class CapacitorNativeGpsProvider implements GpsProvider {
+  readonly kind = 'capacitor-native' as const;
+  readonly supportsReliableBackgroundTracking = Capacitor.getPlatform() === 'android';
+
+  private async ensurePermission(): Promise<GpsPermissionStatus> {
+    let permissions = await Geolocation.checkPermissions();
+    if (permissions.location !== 'granted' && permissions.coarseLocation !== 'granted') {
+      permissions = await Geolocation.requestPermissions({ permissions: ['location'] });
+    }
+    if (permissions.location === 'granted' || permissions.coarseLocation === 'granted') return 'granted';
+    return permissions.location === 'denied' || permissions.coarseLocation === 'denied' ? 'denied' : 'prompt';
+  }
+
+  async checkPermission(): Promise<GpsPermissionStatus> {
+    if (!Capacitor.isNativePlatform()) return browserGeolocationProvider.checkPermission();
+    try {
+      return await this.ensurePermission();
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  async requestInitialPosition(): Promise<GpsSample> {
+    if (!Capacitor.isNativePlatform()) return browserGeolocationProvider.requestInitialPosition();
+    const permission = await this.ensurePermission();
+    if (permission !== 'granted') {
+      throw { code: 'PERMISSION_DENIED', message: 'Allow location access to use GPS tracking.', timestamp: Date.now() } satisfies GpsError;
+    }
+    try {
+      const position = await Geolocation.getCurrentPosition({
+        enableHighAccuracy: true,
+        timeout: 20000,
+        maximumAge: 0,
+        enableLocationFallback: true,
+      });
+      return mapNativePosition({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy: position.coords.accuracy,
+        altitude: position.coords.altitude,
+        speed: position.coords.speed,
+        heading: position.coords.heading,
+        time: position.timestamp,
+      });
+    } catch (error) {
+      throw nativeError(error);
+    }
+  }
+
+  startWatching(options: GpsWatchOptions, callbacks: GpsWatchCallbacks): () => void {
+    if (!Capacitor.isNativePlatform()) {
+      return browserGeolocationProvider.startWatching(options, callbacks);
+    }
+
+    let active = true;
+    let watcherId: string | null = null;
+    let lastDeliveredAt = 0;
+    const deliver = (sample: GpsSample) => {
+      if (!active) return;
+      if (!Number.isFinite(sample.latitude) || !Number.isFinite(sample.longitude) ||
+          !Number.isFinite(sample.accuracy) || sample.accuracy < 0) {
+        callbacks.onError({ code: 'INVALID_SAMPLE', message: 'Android returned an invalid location measurement.', timestamp: Date.now() });
+        return;
+      }
+      if (sample.timestamp <= lastDeliveredAt) return;
+      if (lastDeliveredAt && sample.timestamp - lastDeliveredAt < Math.max(1000, options.targetIntervalMs)) return;
+      lastDeliveredAt = sample.timestamp;
+      callbacks.onSample(sample);
+    };
+
+    void (async () => {
+      try {
+        const permission = await this.ensurePermission();
+        if (permission !== 'granted') {
+          throw { code: 'PERMISSION_DENIED', message: 'Allow location access to continue GPS tracking.', timestamp: Date.now() };
+        }
+        if (!active) return;
+
+        if (Capacitor.getPlatform() === 'android' && options.background) {
+          watcherId = await BackgroundGeolocation.addWatcher({
+            requestPermissions: false,
+            stale: false,
+            distanceFilter: options.distanceFilterMeters ?? 3,
+            backgroundTitle: options.backgroundTitle ?? 'Wayline GPS is tracking',
+            backgroundMessage: options.backgroundMessage ?? 'Your journey is being recorded. Open Wayline GPS to stop tracking.',
+          }, (position, error) => {
+            if (!active) return;
+            if (error) {
+              callbacks.onError(nativeError(error));
+              return;
+            }
+            if (position) deliver(mapNativePosition(position));
+          });
+          if (!active && watcherId) {
+            await BackgroundGeolocation.removeWatcher({ id: watcherId });
+            watcherId = null;
+          }
+          return;
+        }
+
+        let nativeWatchId: string | null = null;
+        nativeWatchId = await Geolocation.watchPosition({
+          enableHighAccuracy: options.highAccuracy,
+          timeout: Math.max(15000, options.targetIntervalMs * 3),
+          maximumAge: 0,
+          interval: Math.max(2000, options.targetIntervalMs),
+          minimumUpdateInterval: Math.max(1000, options.targetIntervalMs),
+          enableLocationFallback: true,
+        }, (position, error) => {
+          if (!active) return;
+          if (error) {
+            callbacks.onError(nativeError(error));
+            return;
+          }
+          if (position) deliver(mapNativePosition({
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+            accuracy: position.coords.accuracy,
+            altitude: position.coords.altitude,
+            speed: position.coords.speed,
+            heading: position.coords.heading,
+            time: position.timestamp,
+          }));
+        });
+        if (!active && nativeWatchId) await Geolocation.clearWatch({ id: nativeWatchId });
+        // The generic cleanup below owns both native watcher variants.
+        watcherId = nativeWatchId;
+      } catch (error) {
+        if (active) callbacks.onError(nativeError(error));
+      }
+    })();
+
+    return () => {
+      active = false;
+      const id = watcherId;
+      watcherId = null;
+      if (!id) return;
+      if (Capacitor.getPlatform() === 'android' && options.background) {
+        void BackgroundGeolocation.removeWatcher({ id }).catch(() => {});
+      } else {
+        void Geolocation.clearWatch({ id }).catch(() => {});
+      }
+    };
+  }
+}
+
+export const capacitorNativeGpsProvider = new CapacitorNativeGpsProvider();
+export const platformGpsProvider: GpsProvider = Capacitor.isNativePlatform()
+  ? capacitorNativeGpsProvider
+  : browserGeolocationProvider;
 
 /**
  * Predefined coastal out-and-back / loop path in San Francisco (Crissy Field / Marina Green)
