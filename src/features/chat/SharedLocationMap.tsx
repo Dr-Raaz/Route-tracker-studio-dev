@@ -209,6 +209,7 @@ export function SharedLocationMap({
   useEffect(() => {
     if (!showRoute || !ownLocation || !peerLocation) {
       routeRequestRef.current?.abort();
+      lastRouteRequestRef.current = null;
       setRouteLoading(false);
       setRouteSummary(null);
       setRouteError(null);
@@ -242,7 +243,7 @@ export function SharedLocationMap({
           source?.setData({ type: 'Feature', properties: {}, geometry: route.geometry });
         };
         if (map?.isStyleLoaded() && map.getSource('shared-road-route')) applyRoute();
-        else map?.once('load', applyRoute);
+        else map?.once('load', () => { if (!controller.signal.aborted) applyRoute(); });
         setRouteSummary(`${(route.distance / 1000).toFixed(1)} km road route`);
         const bounds: LngLatBoundsLike = [
           [Math.min(...route.geometry.coordinates.map((point) => point[0])), Math.min(...route.geometry.coordinates.map((point) => point[1]))],
@@ -327,7 +328,7 @@ export function SharedLocationMap({
 
       <footer className="shrink-0 p-3 pb-[max(12px,env(safe-area-inset-bottom))] bg-white/90 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200 dark:border-white/10 space-y-2">
         <div className="grid grid-cols-3 gap-2">
-          <button type="button" disabled={!ownLocation || !peerLocation || routeLoading} onClick={() => setShowRoute((value) => !value)} className="min-h-11 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/90 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"><Route className="w-4 h-4" />{routeLoading ? 'Routing…' : showRoute ? 'Hide route' : 'Show route'}</button>
+          <button type="button" disabled={!ownLocation || !peerLocation} onClick={() => setShowRoute((value) => !value)} className="min-h-11 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/90 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"><Route className="w-4 h-4" />{routeLoading ? 'Routing…' : showRoute ? 'Hide route' : 'Show route'}</button>
           <button type="button" disabled={!onSetLocationPaused} onClick={() => void onSetLocationPaused?.(!isOwnLocationPaused)} className="min-h-11 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/90 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50">{isOwnLocationPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}{isOwnLocationPaused ? 'Continue' : 'Pause'}</button>
           <button type="button" onClick={() => setChatOpen(true)} className="min-h-11 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5"><MessageCircle className="w-4 h-4" />Chat</button>
         </div>
