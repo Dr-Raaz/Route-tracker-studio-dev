@@ -110,12 +110,14 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
-  const messageGestureRef = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  const [swipeDrag, setSwipeDrag] = useState<{ messageId: string; offsetX: number } | null>(null);
+  const messageGestureRef = useRef<{ messageId: string; x: number; y: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
   const inputId = useId();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const messageInputRef = useRef<HTMLInputElement | null>(null);
   const sharePopupContainerRef = useRef<HTMLDivElement | null>(null);
   const sharePopupOverlayRef = useRef<HTMLDivElement | null>(null);
+  const chatMenuContainerRef = useRef<HTMLDivElement | null>(null);
   const earthTriggerRef = useRef<HTMLButtonElement | null>(null);
   const lastConversationIdRef = useRef<string | null>(null);
   const lastTailMessageIdRef = useRef<string | null>(null);
@@ -130,6 +132,43 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     setActiveMessageId(null);
     setReplyTarget(null);
   }, [conversationId]);
+
+  useEffect(() => {
+    if (!isChatMenuOpen && !activeMessageId) return;
+
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+
+      if (
+        isChatMenuOpen &&
+        !chatMenuContainerRef.current?.contains(target)
+      ) {
+        setIsChatMenuOpen(false);
+      }
+
+      if (
+        activeMessageId &&
+        !target.closest('[data-testid="message-actions"]')
+      ) {
+        setActiveMessageId(null);
+      }
+    };
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsChatMenuOpen(false);
+        setActiveMessageId(null);
+      }
+    };
+
+    document.addEventListener('pointerdown', handleOutsidePointerDown);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointerDown);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isChatMenuOpen, activeMessageId]);
 
   useEffect(() => {
     if (!isSharePopupOpen) return;
@@ -287,7 +326,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </p>
           </div>
         </div>
-        <div className="relative shrink-0">
+        <div ref={chatMenuContainerRef} className="relative shrink-0">
           <button
             type="button"
             aria-label="Conversation options"
@@ -299,7 +338,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             <MoreVertical className="w-5 h-5" />
           </button>
           {isChatMenuOpen && conversation && (
-            <div className="absolute right-0 top-12 z-50 w-56 p-1.5 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200 dark:border-slate-700 shadow-xl space-y-0.5" role="menu">
+            <div className="absolute right-0 top-12 z-50 w-56 p-1.5 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200 dark:border-slate-700 shadow-xl space-y-0.5" role="menu" data-testid="conversation-options-menu">
               <p className="px-3 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Notifications</p>
               {conversation.mutedUntil && Date.parse(conversation.mutedUntil) > Date.now() ? (
                 <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.(null); setIsChatMenuOpen(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Bell className="w-4 h-4" />Unmute notifications</button>
@@ -548,15 +587,19 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                     <li
                       key={message.id}
                       className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'} touch-pan-y`}
+                      style={{
+                        transform: `translateX(${swipeDrag?.messageId === message.id ? swipeDrag.offsetX : 0}px)`,
+                        transition: swipeDrag?.messageId === message.id ? 'none' : 'transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+                      }}
                       data-testid={isOwn ? 'message-bubble-own' : 'message-bubble-peer'}
                       onPointerDown={(event) => {
                         const startX = event.clientX, startY = event.clientY;
                         const timer = setTimeout(() => setActiveMessageId(message.id), 550);
-                        messageGestureRef.current = { x: startX, y: startY, timer };
+                        messageGestureRef.current = { messageId: message.id, x: startX, y: startY, timer };
                       }}
                       onPointerUp={(event) => {
                         const gesture = messageGestureRef.current;
-                        if (!gesture) return;
+                        if (!gesture || gesture.messageId !== message.id) return;
                         if (gesture.timer) clearTimeout(gesture.timer);
                         const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
                         if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.25) {
@@ -564,17 +607,25 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                           setActiveMessageId(null);
                         }
                         messageGestureRef.current = null;
+                        setSwipeDrag(null);
                       }}
                       onPointerMove={(event) => {
                         const gesture = messageGestureRef.current;
-                        if (gesture && (Math.abs(event.clientX-gesture.x) > 12 || Math.abs(event.clientY-gesture.y) > 12) && gesture.timer) {
+                        if (!gesture || gesture.messageId !== message.id) return;
+                        const dx = event.clientX - gesture.x;
+                        const dy = event.clientY - gesture.y;
+                        if ((Math.abs(dx) > 12 || Math.abs(dy) > 12) && gesture.timer) {
                           clearTimeout(gesture.timer);
                           gesture.timer = null;
+                        }
+                        if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+                          setSwipeDrag({ messageId: message.id, offsetX: Math.max(-112, Math.min(112, dx)) });
                         }
                       }}
                       onPointerCancel={() => {
                         if (messageGestureRef.current?.timer) clearTimeout(messageGestureRef.current.timer);
                         messageGestureRef.current = null;
+                        setSwipeDrag(null);
                       }}
                       onContextMenu={(event) => { event.preventDefault(); setActiveMessageId(message.id); }}
                     >
