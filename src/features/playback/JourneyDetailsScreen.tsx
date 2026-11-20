@@ -440,7 +440,7 @@ export const JourneyDetailsScreen: React.FC<JourneyDetailsScreenProps> = ({
         </div>
 
         {/* Bottom Playback Controls */}
-        <div className="absolute bottom-3 left-3 right-3 z-20 flex justify-center pointer-events-none">
+        <div className="absolute bottom-[calc(66px+24px+env(safe-area-inset-bottom,0px))] md:bottom-3 left-3 right-3 z-20 flex justify-center pointer-events-none">
           <div className="pointer-events-auto w-full max-w-xl">
             <PlaybackControls
               isPlaying={isPlaying}
