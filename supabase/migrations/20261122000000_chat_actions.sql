@@ -38,7 +38,9 @@ declare
   v_conv public.conversations%rowtype;
   v_hidden_before timestamptz;
 begin
-  if v_uid is null or not (select public.is_verified_profile_owner()) then
+  if v_uid is null
+     or not (select public.is_verified_profile_owner())
+     or not exists (select 1 from public.profiles p where p.user_id = v_uid) then
     raise exception using errcode = '42501', message = 'Verified account required.';
   end if;
   if p_conversation_id is null or ((p_before_created_at is null) <> (p_before_id is null)) then
@@ -84,7 +86,9 @@ language plpgsql stable security definer set search_path = ''
 as $$
 declare v_uid uuid := (select auth.uid());
 begin
-  if v_uid is null or not (select public.is_verified_profile_owner()) then
+  if v_uid is null
+     or not (select public.is_verified_profile_owner())
+     or not exists (select 1 from public.profiles p where p.user_id = v_uid) then
     raise exception using errcode = '42501', message = 'Verified account required.';
   end if;
   return query
@@ -139,7 +143,9 @@ declare
   v_body text;
   v_msg public.messages%rowtype;
 begin
-  if v_uid is null or not (select public.is_verified_profile_owner()) then
+  if v_uid is null
+     or not (select public.is_verified_profile_owner())
+     or not exists (select 1 from public.profiles p where p.user_id = v_uid) then
     raise exception using errcode = '42501', message = 'Verified account required.';
   end if;
   v_body := pg_catalog.btrim(coalesce(p_body,''), E' \t\r\n');
@@ -187,7 +193,9 @@ language plpgsql volatile security definer set search_path = ''
 as $$
 declare v_uid uuid := (select auth.uid()); v_msg public.messages%rowtype; v_peer uuid;
 begin
-  if v_uid is null or not (select public.is_verified_profile_owner()) then raise exception using errcode='42501',message='Verified account required.'; end if;
+  if v_uid is null
+     or not (select public.is_verified_profile_owner())
+     or not exists (select 1 from public.profiles p where p.user_id = v_uid) then raise exception using errcode='42501',message='Verified account required.'; end if;
   select m.* into v_msg from public.messages m where m.id=p_message_id;
   if not found then return true; end if;
   if not exists(select 1 from public.conversations c where c.id=v_msg.conversation_id and (c.user_low=v_uid or c.user_high=v_uid)) then
@@ -218,7 +226,9 @@ language plpgsql volatile security definer set search_path = ''
 as $$
 declare v_uid uuid := (select auth.uid()); v_conv public.conversations%rowtype; v_peer uuid; v_now timestamptz:=pg_catalog.clock_timestamp();
 begin
-  if v_uid is null or not (select public.is_verified_profile_owner()) then raise exception using errcode='42501',message='Verified account required.'; end if;
+  if v_uid is null
+     or not (select public.is_verified_profile_owner())
+     or not exists (select 1 from public.profiles p where p.user_id = v_uid) then raise exception using errcode='42501',message='Verified account required.'; end if;
   select * into v_conv from public.conversations c where c.id=p_conversation_id;
   if not found then return true; end if;
   if v_conv.user_low<>v_uid and v_conv.user_high<>v_uid then raise exception using errcode='42501',message='Not a conversation participant.'; end if;
@@ -244,7 +254,9 @@ language plpgsql volatile security definer set search_path = ''
 as $$
 declare v_uid uuid := (select auth.uid());
 begin
-  if v_uid is null or not (select public.is_verified_profile_owner()) then raise exception using errcode='42501',message='Verified account required.'; end if;
+  if v_uid is null
+     or not (select public.is_verified_profile_owner())
+     or not exists (select 1 from public.profiles p where p.user_id = v_uid) then raise exception using errcode='42501',message='Verified account required.'; end if;
   if not exists(select 1 from public.conversations c where c.id=p_conversation_id and (c.user_low=v_uid or c.user_high=v_uid)) then
     raise exception using errcode='42501',message='Not a conversation participant.';
   end if;
