@@ -209,11 +209,11 @@ begin
       last_message_at=(select m.created_at from public.messages m where m.conversation_id=c.id order by m.created_at desc,m.id desc limit 1),
       updated_at=pg_catalog.now()
     where c.id=v_msg.conversation_id;
-    perform realtime.send(payload:=pg_catalog.jsonb_build_object('kind','message_deleted','conversation_id',v_msg.conversation_id::text),event:='chat_invalidation',topic:='user:'||v_peer::text,private:=true);
+    perform realtime.send(payload:=pg_catalog.jsonb_build_object('kind','message_deleted','conversation_id',v_msg.conversation_id::text,'message_id',p_message_id::text),event:='chat_invalidation',topic:='user:'||v_peer::text,private:=true);
   else
     insert into public.message_user_deletions(message_id,user_id) values(p_message_id,v_uid) on conflict do nothing;
   end if;
-  perform realtime.send(payload:=pg_catalog.jsonb_build_object('kind','message_deleted','conversation_id',v_msg.conversation_id::text),event:='chat_invalidation',topic:='user:'||v_uid::text,private:=true);
+  perform realtime.send(payload:=pg_catalog.jsonb_build_object('kind','message_deleted','conversation_id',v_msg.conversation_id::text,'message_id',p_message_id::text),event:='chat_invalidation',topic:='user:'||v_uid::text,private:=true);
   return true;
 end;
 $$;
