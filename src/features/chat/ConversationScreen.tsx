@@ -225,24 +225,24 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       aria-label="Conversation"
       data-testid="conversation-panel"
     >
-      <div className="min-h-[64px] mx-1 px-3 sm:px-4 rounded-2xl bg-white/85 dark:bg-slate-900/80 backdrop-blur-2xl border border-white/90 dark:border-white/10 shadow-[0_6px_24px_rgba(15,23,42,0.08)] flex items-center justify-between gap-2.5 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          {onBack && (
-            <button
-              type="button"
-              onClick={onBack}
-              aria-label="Back to chats"
-              title="Back to chats"
-              className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-white/10 active:scale-95 transition-all shrink-0"
-              data-testid="conversation-back-btn"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-          )}
+      <div className="min-h-[64px] mx-1 flex items-center gap-2.5 shrink-0">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back to chats"
+            title="Back to chats"
+            className="w-11 h-11 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white/90 dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0"
+            data-testid="conversation-back-btn"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+        )}
+        <div className="min-w-0 min-h-[54px] flex-1 px-3.5 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-full bg-blue-50/80 dark:bg-blue-950/60 border border-blue-100/80 dark:border-blue-900/60 text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
             <MessageCircle className="w-5 h-5" />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                 {peerTitle}
