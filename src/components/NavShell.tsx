@@ -134,15 +134,9 @@ export const NavShell: React.FC<NavShellProps> = ({
         className="md:hidden relative h-[10mm] min-h-[10mm] w-full shrink-0 bg-[linear-gradient(to_bottom,rgba(51,65,85,0.35)_0%,rgba(51,65,85,0.35)_50%,transparent_100%)] dark:bg-[linear-gradient(to_bottom,rgba(30,41,59,0.45)_0%,rgba(30,41,59,0.45)_50%,transparent_100%)] backdrop-blur-xl shadow-[0_3px_14px_rgba(15,23,42,0.08)]"
       />
 
-      <main className="flex-1 min-h-0 relative overflow-hidden pb-[calc(5mm+66px+12px+env(safe-area-inset-bottom,0px))] md:pb-0">
+      <main className="flex-1 min-h-0 relative overflow-hidden pb-0">
         {children}
       </main>
-
-      {/* Subtle mobile bottom fade; kept below the navigation capsule and outside app content. */}
-      <div
-        aria-hidden="true"
-        className="md:hidden pointer-events-none fixed inset-x-0 bottom-0 z-30 h-[5mm] bg-gradient-to-t from-slate-300/45 to-transparent dark:from-slate-950/55 backdrop-blur-md"
-      />
 
       {/* Floating glass navigation pill; safe-area spacing keeps it above Android system navigation. */}
       <nav
