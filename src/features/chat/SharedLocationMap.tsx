@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, Crosshair, Loader2, MapPin, WifiOff, Route, MessageCircle, Send, Reply, Trash2, X, Pause, Play } from 'lucide-react';
 import { MESSAGE_MAX_LENGTH, type ChatMessage } from '../../services/chat/chatService';
 import {
@@ -194,6 +194,9 @@ export function SharedLocationMap({
     if (map.isStyleLoaded()) installRouteLayer(); else map.once('load', installRouteLayer);
   }, []);
 
+  const ownLocation = locations.find((item) => item.userId === currentUserId);
+  const peerLocation = locations.find((item) => item.userId !== currentUserId);
+
   useEffect(() => {
     if (!showRoute || !ownLocation || !peerLocation) {
       routeRequestRef.current?.abort();
@@ -246,11 +249,9 @@ export function SharedLocationMap({
     ], { padding: 90, maxZoom: 15, duration: 450 });
   };
 
-  const ownLocation = locations.find((item) => item.userId === currentUserId);
-  const peerLocation = locations.find((item) => item.userId !== currentUserId);
   const peerName = session.peerDisplayName || `@${session.peerUsername}`;
 
-  const submitChat = async (event: React.FormEvent<HTMLFormElement>) => {
+  const submitChat = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const body = chatDraft.trim();
     if (!body || body.length > MESSAGE_MAX_LENGTH || !onSendMessage || isSending) return;
