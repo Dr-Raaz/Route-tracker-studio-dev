@@ -192,6 +192,18 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
             </div>
           )}
 
+          {tracking.permissionStatus === 'approximate' && !devTestMode && (
+            <div
+              role="status"
+              className="px-3.5 py-2 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-300 dark:border-amber-700/70 text-amber-900 dark:text-amber-100 shadow-sm flex items-center gap-2 text-xs"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                Approximate location is enabled. Wayline can still track, but your position may be less precise. Enable Precise location in Android app permissions for better accuracy.
+              </span>
+            </div>
+          )}
+
           {/* Poor GPS Accuracy Warning */}
           {accuracyInfo?.tier === 'poor' && (
             <div
