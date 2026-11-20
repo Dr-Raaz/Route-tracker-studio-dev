@@ -24,6 +24,7 @@ import {
 } from '../services/realtime/userRealtimeChannel';
 import { supabaseClient } from '../services/supabase/client';
 import type { AppSettings } from '../types/settings';
+import { isLocationShareSessionActive } from '../features/chat/chatViewModel';
 
 function isDesktopViewport(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -65,6 +66,7 @@ export interface NotificationIndicatorState {
   hasUnreadChat: boolean;
   hasPendingFriendRequests: boolean;
   pendingLocationRequestCount: number;
+  hasActiveLocationSharing: boolean;
 }
 
 export function useNotifications({
@@ -200,5 +202,7 @@ export function useNotifications({
           session.canDecline
         ).length
       : 0,
+    hasActiveLocationSharing: Boolean(activeUserId) &&
+      chat.locationShareSessions.some((session) => isLocationShareSessionActive(session)),
   };
 }
