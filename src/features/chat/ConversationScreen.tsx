@@ -640,7 +640,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </div>
           )}
 
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 flex items-center gap-2">
           <label htmlFor={inputId} className="sr-only">
             Message
           </label>
