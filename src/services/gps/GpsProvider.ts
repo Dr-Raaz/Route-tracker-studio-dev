@@ -1,6 +1,6 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
-import { BackgroundGeolocation } from '@capacitor-community/background-geolocation';
+import type { BackgroundGeolocationPlugin } from '@capacitor-community/background-geolocation';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import type {
   GpsError,
@@ -11,6 +11,8 @@ import type {
   GpsWatchCallbacks,
   GpsWatchOptions,
 } from '../../types/gps';
+
+const BackgroundGeolocation = registerPlugin<BackgroundGeolocationPlugin>('BackgroundGeolocation');
 
 function mapGeolocationPosition(pos: GeolocationPosition): GpsSample {
   return {
@@ -136,6 +138,8 @@ export class BrowserGeolocationProvider implements GpsProvider {
   }
 }
 
+
+export const browserGeolocationProvider = new BrowserGeolocationProvider();
 
 function mapNativePosition(position: {
   latitude: number;
@@ -520,5 +524,4 @@ export class DevTestGpsProvider implements GpsProvider {
   }
 }
 
-export const browserGeolocationProvider = new BrowserGeolocationProvider();
 export const devTestGpsProvider = new DevTestGpsProvider();
