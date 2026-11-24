@@ -1,0 +1,380 @@
+package com.wayline.gps.tracking.db
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class TrackingRepositoryTest {
+
+    @Test
+    fun typeConvertersRoundTripSessionStatusAndSource() {
+        val converters = TrackingTypeConverters()
+        for (status in TrackingSessionStatus.entries) {
+            val encoded = converters.fromSessionStatus(status)
+            assertEquals(status, converters.toSessionStatus(encoded))
+        }
+        for (source in TrackingSessionSource.entries) {
+            val encoded = converters.fromSessionSource(source)
+            assertEquals(source, converters.toSessionSource(encoded))
+        }
+    }
+
+    @Test
+    fun entityMappersPreserveNullableAndQualityFieldsWithoutLoss() {
+        val input = NewGpsSample(
+            latitude = 37.8049,
+            longitude = -122.444,
+            timestamp = 1_760_000_000_000L,
+            capturedAt = 1_760_000_000_250L,
+            elapsedRealtimeNanos = 98_765_432_100L,
+            accuracyMeters = 6.5,
+            altitudeMeters = 14.2,
+            verticalAccuracyMeters = 3.1,
+            speedMps = 2.4,
+            speedAccuracyMps = 0.4,
+            bearingDegrees = 82.0,
+            bearingAccuracyDegrees = 5.0,
+            provider = "fused",
+            source = "gps",
+            isMock = false,
+            ordinal = 0,
+            sampleKey = "journey:jrn-1:0"
+        )
+        val entity = input.toEntity("jrn-1", 0, "journey:jrn-1:0").copy(id = 42L)
+        val domain = entity.toDomain()
+
+        assertEquals(42L, domain.id)
+        assertEquals("jrn-1", domain.sessionId)
+        assertEquals(0, domain.ordinal)
+        assertEquals("journey:jrn-1:0", domain.sampleKey)
+        assertEquals(37.8049, domain.latitude, 0.0)
+        assertEquals(-122.444, domain.longitude, 0.0)
+        assertEquals(1_760_000_000_000L, domain.timestamp)
+        assertEquals(1_760_000_000_250L, domain.capturedAt)
+        assertEquals(98_765_432_100L, domain.elapsedRealtimeNanos)
+        assertEquals(6.5, domain.accuracyMeters, 0.0)
+        assertEquals(14.2, domain.altitudeMeters!!, 0.0)
+        assertEquals(3.1, domain.verticalAccuracyMeters!!, 0.0)
+        assertEquals(2.4, domain.speedMps!!, 0.0)
+        assertEquals(0.4, domain.speedAccuracyMps!!, 0.0)
+        assertEquals(82.0, domain.bearingDegrees!!, 0.0)
+        assertEquals(5.0, domain.bearingAccuracyDegrees!!, 0.0)
+        assertEquals("fused", domain.provider)
+        assertEquals("gps", domain.source)
+        assertFalse(domain.isMock)
+    }
+
+    @Test
+    fun repositoryPreservesChronologicalOrderingAndDeduplicatesSampleKeys() = runTest {
+        val fakeStore = InMemoryTrackingLocalStore()
+        var now = 1_760_000_010_000L
+        val repository = TrackingRepository(
+            localStore = fakeStore,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { now }
+        )
+
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-100",
+                name = "Morning Run",
+                createdAt = 1_760_000_000_000L,
+                startedAt = 1_760_000_000_000L
+            )
+        )
+
+        val result = repository.appendSamples(
+            sessionId = "jrn-100",
+            samples = listOf(
+                NewGpsSample(
+                    latitude = 37.8051,
+                    longitude = -122.4438,
+                    timestamp = 2000L,
+                    accuracyMeters = 8.0,
+                    sampleKey = "k-2"
+                ),
+                NewGpsSample(
+                    latitude = 37.8049,
+                    longitude = -122.4440,
+                    timestamp = 1000L,
+                    accuracyMeters = 400.0, // Poor accuracy must still be retained raw
+                    sampleKey = "k-1"
+                ),
+                NewGpsSample(
+                    latitude = 37.8051,
+                    longitude = -122.4438,
+                    timestamp = 2000L,
+                    accuracyMeters = 8.0,
+                    sampleKey = "k-2" // Duplicate key skipped cleanly
+                )
+            )
+        )
+
+        assertEquals(2, result.insertedCount)
+        assertEquals(1, result.skippedCount)
+        assertEquals(2, result.totalSessionSampleCount)
+
+        val ordered = repository.getSamplesForSession("jrn-100")
+        assertEquals(listOf(1000L, 2000L), ordered.map { it.timestamp })
+        assertEquals(400.0, ordered[0].accuracyMeters, 0.0)
+
+        val session = repository.getSession("jrn-100")
+        assertNotNull(session)
+        assertEquals(2, session!!.sampleCount)
+        assertEquals(GeoCoordinate(37.8049, -122.4440), session.startLocation)
+        assertEquals(GeoCoordinate(37.8051, -122.4438), session.endLocation)
+    }
+
+    @Test
+    fun repositorySkipsRedundantWritesAndProtectsActiveSessionsFromDeletion() = runTest {
+        val fakeStore = InMemoryTrackingLocalStore()
+        var now = 1_760_000_005_000L
+        val repository = TrackingRepository(
+            localStore = fakeStore,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { now }
+        )
+
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-active",
+                name = "Active Route",
+                createdAt = 1_760_000_000_000L
+            )
+        )
+
+        // Empty batch causes zero writes
+        val emptyInsert = repository.appendSamples("jrn-active", emptyList())
+        assertEquals(0, emptyInsert.insertedCount)
+        assertEquals(0, fakeStore.sampleWriteOps)
+
+        // Identical status update skips DB write
+        repository.updateSessionStatus("jrn-active", TrackingSessionStatus.RECORDING)
+        assertEquals(0, fakeStore.statusWriteOps)
+
+        // Active recording cannot be deleted unless allowActive = true
+        var conflictThrown = false
+        try {
+            repository.deleteSession("jrn-active")
+        } catch (_: SessionConflictException) {
+            conflictThrown = true
+        }
+        assertTrue(conflictThrown)
+
+        now += 5000L
+        repository.updateSessionStatus(
+            sessionId = "jrn-active",
+            status = TrackingSessionStatus.COMPLETED,
+            endedAt = now
+        )
+        assertEquals(1, fakeStore.statusWriteOps)
+
+        assertTrue(repository.deleteSession("jrn-active"))
+        assertNull(repository.getSession("jrn-active"))
+    }
+
+    @Test
+    fun repositoryRejectsMissingSessionAndInvalidCoordinatesSafely() = runTest {
+        val fakeStore = InMemoryTrackingLocalStore()
+        val repository = TrackingRepository(
+            localStore = fakeStore,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler)
+        )
+
+        var missingSessionThrown = false
+        try {
+            repository.appendSample(
+                "missing-session",
+                NewGpsSample(latitude = 37.0, longitude = -122.0, timestamp = 1000L, accuracyMeters = 5.0)
+            )
+        } catch (_: SessionNotFoundException) {
+            missingSessionThrown = true
+        }
+        assertTrue(missingSessionThrown)
+
+        var invalidCoordThrown = false
+        try {
+            repository.appendSample(
+                "missing-session",
+                NewGpsSample(latitude = 95.0, longitude = -122.0, timestamp = 1000L, accuracyMeters = 5.0)
+            )
+        } catch (_: InvalidTrackingDataException) {
+            invalidCoordThrown = true
+        }
+        assertTrue(invalidCoordThrown)
+    }
+
+    @Test
+    fun migrationConfigDisablesDestructiveFallbackDefaults() {
+        assertEquals("wayline_tracking.db", TrackingDatabase.DATABASE_NAME)
+        assertEquals(1, TrackingDatabase.SCHEMA_VERSION)
+        assertEquals(0, TrackingDatabaseMigrations.ALL_MIGRATIONS.size)
+    }
+
+    private class InMemoryTrackingLocalStore : TrackingLocalStore {
+        private val sessions = LinkedHashMap<String, TrackingSessionEntity>()
+        private val samples = ArrayList<GpsSampleEntity>()
+        private var nextSampleId = 1L
+        var statusWriteOps = 0
+        var sampleWriteOps = 0
+
+        override suspend fun createSession(input: NewTrackingSession): TrackingSession {
+            if (sessions.containsKey(input.id)) {
+                throw SessionConflictException("Duplicate session ${input.id}")
+            }
+            val entity = input.toEntity()
+            sessions[entity.id] = entity
+            return entity.toDomain()
+        }
+
+        override suspend fun getSession(sessionId: String): TrackingSession? =
+            sessions[sessionId]?.toDomain()
+
+        override suspend fun getSessionsByStatuses(statuses: List<TrackingSessionStatus>): List<TrackingSession> =
+            sessions.values.filter { it.status in statuses }.sortedByDescending { it.startedAt }.map { it.toDomain() }
+
+        override suspend fun getAllSessions(): List<TrackingSession> =
+            sessions.values.sortedByDescending { it.startedAt }.map { it.toDomain() }
+
+        override suspend fun getSessionSnapshot(sessionId: String): TrackingSessionSnapshot? {
+            val session = sessions[sessionId] ?: return null
+            return TrackingSessionSnapshot(session.toDomain(), getSamplesForSessionChronological(sessionId))
+        }
+
+        override suspend fun updateSessionStatus(
+            sessionId: String,
+            status: TrackingSessionStatus,
+            endedAt: Long?,
+            clearEndedAt: Boolean,
+            finalizationToken: String?,
+            clearFinalizationToken: Boolean,
+            finalizationBoundary: Long?,
+            updatedAt: Long
+        ): TrackingSession {
+            val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
+            val resolvedEndedAt = if (clearEndedAt) null else (endedAt ?: existing.endedAt)
+            val resolvedToken = if (clearFinalizationToken) null else (finalizationToken ?: existing.finalizationToken)
+            val resolvedBoundary = finalizationBoundary ?: existing.finalizationBoundary
+            if (
+                existing.status == status &&
+                existing.endedAt == resolvedEndedAt &&
+                existing.finalizationToken == resolvedToken &&
+                existing.finalizationBoundary == resolvedBoundary
+            ) {
+                return existing.toDomain()
+            }
+            statusWriteOps++
+            val updated = existing.copy(
+                status = status,
+                endedAt = resolvedEndedAt,
+                finalizationToken = resolvedToken,
+                finalizationBoundary = resolvedBoundary,
+                updatedAt = updatedAt
+            )
+            sessions[sessionId] = updated
+            return updated.toDomain()
+        }
+
+        override suspend fun updateSessionMetadata(
+            sessionId: String,
+            update: TrackingSessionMetadataUpdate,
+            defaultUpdatedAt: Long
+        ): TrackingSession {
+            val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
+            val updated = existing.copy(
+                name = update.name?.trim() ?: existing.name,
+                distanceMeters = update.distanceMeters ?: existing.distanceMeters,
+                updatedAt = update.updatedAt ?: defaultUpdatedAt
+            )
+            sessions[sessionId] = updated
+            return updated.toDomain()
+        }
+
+        override suspend fun appendSamples(
+            sessionId: String,
+            samples: List<NewGpsSample>,
+            updatedAt: Long
+        ): BatchSampleInsertResult {
+            val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
+            if (samples.isEmpty()) {
+                return BatchSampleInsertResult(emptyList(), 0, 0, getSampleCountForSession(sessionId))
+            }
+            sampleWriteOps++
+            var nextOrd = (this.samples.filter { it.sessionId == sessionId }.mapNotNull { it.ordinal }.maxOrNull() ?: -1) + 1
+            val existingKeys = this.samples.mapNotNull { it.sampleKey }.toHashSet()
+            val insertedIds = ArrayList<Long>()
+            val insertedEntities = ArrayList<GpsSampleEntity>()
+
+            for (sample in samples) {
+                val ord = sample.ordinal ?: nextOrd++
+                val key = sample.sampleKey ?: "journey:$sessionId:$ord"
+                if (existingKeys.add(key)) {
+                    val entity = sample.toEntity(sessionId, ord, key).copy(id = nextSampleId++)
+                    this.samples.add(entity)
+                    insertedIds.add(entity.id)
+                    insertedEntities.add(entity)
+                }
+            }
+            val allForSession = getSamplesForSessionChronological(sessionId)
+            if (insertedEntities.isNotEmpty()) {
+                val earliest = insertedEntities.minWith(compareBy({ it.timestamp }, { it.ordinal ?: Int.MAX_VALUE }))
+                val latest = allForSession.last()
+                sessions[sessionId] = existing.copy(
+                    sampleCount = allForSession.size,
+                    sampleRevision = maxOf(existing.sampleRevision, allForSession.size),
+                    startLatitude = existing.startLatitude ?: earliest.latitude,
+                    startLongitude = existing.startLongitude ?: earliest.longitude,
+                    endLatitude = latest.latitude,
+                    endLongitude = latest.longitude,
+                    updatedAt = updatedAt
+                )
+            }
+            return BatchSampleInsertResult(
+                insertedSampleIds = insertedIds,
+                insertedCount = insertedIds.size,
+                skippedCount = samples.size - insertedIds.size,
+                totalSessionSampleCount = allForSession.size
+            )
+        }
+
+        override suspend fun getSamplesForSessionChronological(sessionId: String): List<GpsSampleRecord> {
+            return samples
+                .filter { it.sessionId == sessionId }
+                .sortedWith(compareBy({ it.timestamp }, { it.ordinal ?: Int.MAX_VALUE }, { it.id }))
+                .map { it.toDomain() }
+        }
+
+        override suspend fun getSamplesForSessionAfterId(sessionId: String, afterSampleId: Long): List<GpsSampleRecord> =
+            getSamplesForSessionChronological(sessionId).filter { it.id > afterSampleId }
+
+        override suspend fun getSamplesForSessionInTimeRange(
+            sessionId: String,
+            fromTimestampMs: Long,
+            toTimestampMs: Long
+        ): List<GpsSampleRecord> =
+            getSamplesForSessionChronological(sessionId).filter { it.timestamp in fromTimestampMs..toTimestampMs }
+
+        override suspend fun getSampleCountForSession(sessionId: String): Int =
+            samples.count { it.sessionId == sessionId }
+
+        override suspend fun getLatestSampleForSession(sessionId: String): GpsSampleRecord? =
+            getSamplesForSessionChronological(sessionId).lastOrNull()
+
+        override suspend fun deleteSession(sessionId: String, allowActive: Boolean): Boolean {
+            val existing = sessions[sessionId] ?: return false
+            if (existing.status.isUnfinished && !allowActive) {
+                throw SessionConflictException("Active session")
+            }
+            sessions.remove(sessionId)
+            samples.removeAll { it.sessionId == sessionId }
+            return true
+        }
+    }
+}
