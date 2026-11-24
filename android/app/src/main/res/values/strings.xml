@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Wayline GPS</string>
+    <string name="title_activity_main">Wayline GPS</string>
+    <string name="package_name">com.wayline.gps</string>
+    <string name="custom_url_scheme">com.wayline.gps</string>
+
+    <!-- Foreground / Background Location Notification Resources (Stage 1 Prep) -->
+    <string name="capacitor_background_geolocation_notification_icon">drawable/ic_stat_wayline_gps</string>
+    <string name="capacitor_background_geolocation_notification_color">#2563EB</string>
+    <string name="capacitor_background_geolocation_notification_channel_name">Wayline GPS Tracking</string>
+    <string name="wayline_tracking_channel_name">Wayline GPS Tracking</string>
+    <string name="wayline_tracking_channel_description">Persistent notification shown while Wayline GPS records or shares your live route.</string>
+</resources>

@@ -25,6 +25,7 @@ import {
 import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
 import type { ThemeMode } from '../../types/settings';
 import type { SharedLocationState } from '../../hooks/useSharedLocation';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { formatDateShort } from '../../utils/format';
 import { getConversationLocationShareViewState } from './chatViewModel';
 
@@ -58,6 +59,7 @@ export interface ConversationScreenProps {
   onEndLocationShare?: (sessionId: string) => Promise<unknown>;
   onClearError?: () => void;
   onClearLocationShareError?: () => void;
+  onSharedMapOpenChange?: (open: boolean) => void;
   onBack?: () => void;
 }
 
@@ -104,6 +106,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   onEndLocationShare,
   onClearError,
   onClearLocationShareError,
+  onSharedMapOpenChange,
   onBack,
 }) => {
   const [draft, setDraft] = useState('');
@@ -114,6 +117,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   const [swipeDrag, setSwipeDrag] = useState<{ messageId: string; offsetX: number } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<
+    | { kind: 'delete_conversation'; forBoth: boolean }
+    | { kind: 'remove_friend'; peerUserId: string; peerUsername: string }
+    | { kind: 'delete_message'; messageId: string; forBoth: boolean }
+    | null
+  >(null);
   const messageGestureRef = useRef<{ messageId: string; x: number; y: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
   const inputId = useId();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -131,9 +140,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   useEffect(() => {
     setDraft('');
     setIsSharePopupOpen(false);
+    setIsSharedMapOpen(false);
     setIsChatMenuOpen(false);
     setActiveMessageId(null);
     setReplyTarget(null);
+    setPendingConfirm(null);
   }, [conversationId]);
 
   useEffect(() => {
@@ -257,6 +268,15 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
   const canShowLocationShareButton = Boolean(conversation) && Boolean(conversation?.isFriend);
   const activeLocationSession = locationShareSession?.isActive && locationShareSession.status === 'active' ? locationShareSession : null;
+  const isViewerMapActuallyOpen = isSharedMapOpen && Boolean(activeLocationSession);
+
+  useEffect(() => {
+    onSharedMapOpenChange?.(isViewerMapActuallyOpen);
+    return () => {
+      onSharedMapOpenChange?.(false);
+    };
+  }, [isViewerMapActuallyOpen, onSharedMapOpenChange]);
+
   const sharedLocation = sharedLocationState ?? { locations: [], isPublishing: false, isLoading: false, error: null, pauseStates: {}, isOwnLocationPaused: false, permissionStatus: 'unknown' as const, setLocationPaused: async () => false };
   const shareView = getConversationLocationShareViewState(
     locationShareSession,
@@ -379,10 +399,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 </>
               )}
               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
-              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Delete this conversation for you? The other person will keep their chat.')) void handleDeleteConversation(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-4 h-4" />Delete chat for me</button>
-              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Permanently delete this entire conversation for both accounts? This cannot be undone.')) void handleDeleteConversation(true); }} className="w-full px-3 py-2 rounded-xl text-left text-xs text-rose-600 flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-4 h-4" />Delete chat for both</button>
+              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); setPendingConfirm({ kind: 'delete_conversation', forBoth: false }); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-4 h-4" />Delete chat for me</button>
+              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); setPendingConfirm({ kind: 'delete_conversation', forBoth: true }); }} className="w-full px-3 py-2 rounded-xl text-left text-xs text-rose-600 flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-4 h-4" />Delete chat for both</button>
               {conversation.isFriend && (
-                <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); if (window.confirm('Remove this person from your friends?')) void onRemoveFriend?.(conversation.peerUserId, conversation.peerUsername); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><UserMinus className="w-4 h-4" />Remove friend</button>
+                <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); setPendingConfirm({ kind: 'remove_friend', peerUserId: conversation.peerUserId, peerUsername: conversation.peerUsername }); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><UserMinus className="w-4 h-4" />Remove friend</button>
               )}
             </div>
           )}
@@ -683,8 +703,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             data-testid="message-actions"
                           >
                             <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => handleReply(message)} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
-                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); if (window.confirm('Delete this message for you only?')) void onDeleteMessage?.(message.id,false); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
-                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); if (window.confirm('Permanently delete this message for both accounts? This cannot be undone.')) void onDeleteMessage?.(message.id,true); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
+                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: false }); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
+                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: true }); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
                           </div>
                         </div>
                       </div>
@@ -931,7 +951,62 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     </Suspense>
   ) : null;
 
-  if (!onBack) return <>{conversationPanel}{sharedMapOverlay}</>;
+  const confirmDialog = (
+    <ConfirmDialog
+      open={pendingConfirm !== null}
+      title={
+        pendingConfirm?.kind === 'delete_conversation'
+          ? pendingConfirm.forBoth
+            ? 'Delete chat for both?'
+            : 'Delete chat for you?'
+          : pendingConfirm?.kind === 'remove_friend'
+            ? 'Remove friend?'
+            : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
+              ? 'Delete message for both?'
+              : 'Delete message for you?'
+      }
+      description={
+        pendingConfirm?.kind === 'delete_conversation'
+          ? pendingConfirm.forBoth
+            ? 'Permanently delete this entire conversation for both accounts? This cannot be undone.'
+            : 'Delete this conversation for you? The other person will keep their chat.'
+          : pendingConfirm?.kind === 'remove_friend'
+            ? `Remove @${pendingConfirm.peerUsername} from your friends? Existing messages stay readable.`
+            : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
+              ? 'Permanently delete this message for both accounts? This cannot be undone.'
+              : 'Delete this message for you only?'
+      }
+      confirmLabel={
+        pendingConfirm?.kind === 'remove_friend'
+          ? 'Remove friend'
+          : pendingConfirm?.kind === 'delete_conversation' && pendingConfirm.forBoth
+            ? 'Delete for both'
+            : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
+              ? 'Delete for both'
+              : 'Delete'
+      }
+      destructive={
+        pendingConfirm?.kind === 'remove_friend' ||
+        pendingConfirm?.kind === 'delete_conversation' ||
+        (pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth)
+      }
+      onCancel={() => setPendingConfirm(null)}
+      onConfirm={() => {
+        const action = pendingConfirm;
+        setPendingConfirm(null);
+        if (!action) return;
+        if (action.kind === 'delete_conversation') {
+          void handleDeleteConversation(action.forBoth);
+        } else if (action.kind === 'remove_friend') {
+          void onRemoveFriend?.(action.peerUserId, action.peerUsername);
+        } else if (action.kind === 'delete_message') {
+          void onDeleteMessage?.(action.messageId, action.forBoth);
+        }
+      }}
+    />
+  );
+
+  if (!onBack) return <>{conversationPanel}{sharedMapOverlay}{confirmDialog}</>;
 
   return (
     <>
@@ -944,6 +1019,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         </div>
       </div>
       {sharedMapOverlay}
+      {confirmDialog}
     </>
   );
 };

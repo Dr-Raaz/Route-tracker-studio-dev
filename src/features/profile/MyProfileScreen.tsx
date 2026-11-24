@@ -41,8 +41,6 @@ interface MyProfileScreenProps {
   onClearAuthError?: () => void;
 }
 
-const comingSoonCopy = 'This account feature will be available when profile services are connected.';
-
 const PreferenceRow: React.FC<{
   icon: React.ComponentType<{ className?: string }>;
   title: string;
@@ -108,19 +106,21 @@ function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpda
           {section === 'privacy' && (
             <>
               <div className="flex items-center justify-between gap-4 py-2">
-                <span className="text-xs text-slate-600 dark:text-slate-400">Browser location permission</span>
+                <span className="text-xs text-slate-600 dark:text-slate-400">Device location permission</span>
                 <span className="text-xs font-medium capitalize text-slate-800 dark:text-slate-100">{permissionStatus}</span>
               </div>
-              <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">Route Tracker requests location only when you use locate or start recording. Browser permission controls are managed by your browser.</p>
+              <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">Wayline GPS requests location only when you tap locate, start recording a journey, or participate in an accepted live location-sharing session. Browser or Android permission controls are managed by your device settings.</p>
             </>
           )}
           {section === 'sharing' && (
-            <>
-              <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">Location sharing is not connected in this version. No friend can see your location through Route Tracker.</p>
-              <button type="button" disabled className="min-h-[40px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-medium opacity-60 cursor-not-allowed">
-                Sharing controls unavailable
-              </button>
-            </>
+            <div className="space-y-2.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              <p>
+                Opt-in live location sharing with connected friends is available inside any friend&apos;s Chat conversation. No friend can see your position unless you send or accept a sharing request, and you can pause or end an active session at any time.
+              </p>
+              <p className="text-slate-500 dark:text-slate-400">
+                Live coordinates are cleared automatically when a session ends or expires. Recorded journeys remain stored locally on this device (cloud route sync and a dedicated native Android background tracking service are not enabled in this version).
+              </p>
+            </div>
           )}
           {section === 'notifications' && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-1">
@@ -307,7 +307,7 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
         <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden" aria-label="Profile and application settings">
           <PreferenceRow icon={SettingsIcon} title="Settings" description="Map theme, units, local journeys, and GPX data" onClick={() => setSection('settings')} />
           <PreferenceRow icon={ShieldCheck} title="Privacy & Permissions" description="Device location permission and privacy information" onClick={() => setSection('privacy')} />
-          <PreferenceRow icon={MapPin} title="Location Sharing Settings" description="Sharing controls will be available with Connect Friends" onClick={() => setSection('sharing')} />
+          <PreferenceRow icon={MapPin} title="Location Sharing Settings" description="Opt-in friend chat sharing and local route privacy" onClick={() => setSection('sharing')} />
           <PreferenceRow icon={Bell} title="Notifications" description="Notification sounds and alert preferences" onClick={() => setSection('notifications')} />
         </section>
 

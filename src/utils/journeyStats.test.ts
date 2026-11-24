@@ -85,3 +85,50 @@ test('IncrementalJourneyStats matches calculateJourneyStatistics identically acr
     }
   }
 });
+
+test('IncrementalJourneyStats matches canonical calculation across 10,500+ samples with stationary, duplicate, and rejected outliers and preserves immutability', () => {
+  const totalSamples = 10_500;
+  const raw: GpsSample[] = [];
+  let currentLon = -122.45;
+
+  for (let i = 0; i < totalSamples; i++) {
+    if (i > 0 && i % 500 === 0) {
+      // Duplicate timestamp (rejected from route points, kept in raw count)
+      raw.push(sample((i - 1) * 2000, currentLon, 0));
+    } else if (i % 700 === 13) {
+      // Stationary pause with speed null
+      raw.push(sample(i * 2000, currentLon, null));
+    } else if (i % 1200 === 27) {
+      // Poor-accuracy multipath spike (rejected from route points, max speed still tracked)
+      raw.push({ ...sample(i * 2000, -121.9, 42), accuracy: 350 });
+    } else {
+      currentLon += 0.00004;
+      raw.push(sample(i * 2000, currentLon, 3.2 + (i % 6)));
+    }
+  }
+
+  const incremental = new IncrementalJourneyStats(start, CURRENT_STATISTICS_VERSION);
+  let lastStats = calculateJourneyStatistics([], start, start, CURRENT_STATISTICS_VERSION);
+  let previewBeforeMutate: [number, number][] = [];
+
+  for (let i = 0; i < raw.length; i++) {
+    const boundary = start + i * 2000 + 100;
+    const { statistics } = incremental.pushSample(raw[i], boundary);
+    lastStats = statistics;
+    if (i === 50) {
+      previewBeforeMutate = statistics.previewCoordinates;
+      previewBeforeMutate.push([0, 0]);
+    }
+  }
+
+  const finalBoundary = start + (totalSamples - 1) * 2000 + 100;
+  const expected = calculateJourneyStatistics(raw, start, finalBoundary, CURRENT_STATISTICS_VERSION);
+
+  assert.equal(lastStats.sampleCount, totalSamples);
+  assert.deepEqual(lastStats, expected);
+  // External mutation of a returned previewCoordinates snapshot did not corrupt subsequent incremental results
+  assert.equal(
+    lastStats.previewCoordinates.some(([lng, lat]) => lng === 0 && lat === 0),
+    false
+  );
+});

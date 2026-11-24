@@ -330,7 +330,7 @@ test('single user:<uid> channel dispatches both chat_invalidation and friend_inv
   cleanup();
 });
 
-test('parseLocationShareInvalidationPayload parses all 7 lifecycle kinds and rejects malformed payloads', () => {
+test('parseLocationShareInvalidationPayload parses all 8 lifecycle and pause kinds and rejects malformed payloads', () => {
   const validKinds = [
     'location_share_requested',
     'location_share_accepted',
@@ -339,6 +339,7 @@ test('parseLocationShareInvalidationPayload parses all 7 lifecycle kinds and rej
     'location_share_extended',
     'location_share_expired',
     'location_share_canceled',
+    'location_share_pause_changed',
   ] as const;
 
   for (const kind of validKinds) {
