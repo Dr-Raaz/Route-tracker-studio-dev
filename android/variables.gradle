@@ -14,4 +14,8 @@ ext {
     androidxEspressoCoreVersion = '3.7.0'
     cordovaAndroidVersion = '14.0.1'
     playServicesLocationVersion = '21.3.0'
+    kotlin_version = '2.2.20'
+    kspVersion = '2.2.20-2.0.4'
+    roomVersion = '2.8.5'
+    kotlinxCoroutinesVersion = '1.10.2'
 }
