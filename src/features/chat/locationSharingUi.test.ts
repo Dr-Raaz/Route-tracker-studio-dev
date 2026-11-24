@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { AuthState } from '../../services/auth/authState';
 import type { ConversationListItem } from '../../services/chat/chatService';
 import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { MyProfileScreen } from '../profile/MyProfileScreen';
 import { ChatScreen } from './ChatScreen';
 import { ConversationScreen } from './ConversationScreen';
 
@@ -275,4 +277,80 @@ test('ChatScreen pins active conversations, shows animated indicator only while 
     closedHtml.indexOf('data-testid="conversation-row-conv-carol"') <
       closedHtml.indexOf('data-testid="conversation-row-conv-bob"')
   );
+});
+
+test('ConfirmDialog renders accessible modal markup only when open', () => {
+  const closedMarkup = renderToStaticMarkup(
+    React.createElement(ConfirmDialog, {
+      open: false,
+      title: 'Delete message?',
+      description: 'Confirm deletion.',
+      confirmLabel: 'Delete',
+      onConfirm: () => undefined,
+      onCancel: () => undefined,
+    })
+  );
+  assert.equal(closedMarkup, '');
+
+  const openMarkup = renderToStaticMarkup(
+    React.createElement(ConfirmDialog, {
+      open: true,
+      title: 'Delete message for both?',
+      description: 'Permanently delete this message for both accounts?',
+      confirmLabel: 'Delete for both',
+      destructive: true,
+      onConfirm: () => undefined,
+      onCancel: () => undefined,
+    })
+  );
+  assert.ok(openMarkup.includes('role="dialog"'));
+  assert.ok(openMarkup.includes('aria-modal="true"'));
+  assert.ok(openMarkup.includes('Delete message for both?'));
+  assert.ok(openMarkup.includes('Delete for both'));
+  assert.ok(openMarkup.includes('Cancel'));
+});
+
+test('MyProfileScreen reflects opt-in friend location sharing truthfully instead of outdated unavailable copy', () => {
+  const profileMarkup = renderToStaticMarkup(
+    React.createElement(MyProfileScreen, {
+      settings: { unit: 'km', theme: 'light', devTestMode: false, muteNotificationSounds: false },
+      journeyCount: 2,
+      tracking: {
+        phase: 'idle',
+        permissionStatus: 'granted',
+        activeJourneyId: null,
+        activeJourneyName: null,
+        source: 'gps',
+        startedAt: null,
+        elapsedMs: 0,
+        distanceMeters: 0,
+        currentSpeedMps: null,
+        averageSpeedMps: null,
+        latestSample: null,
+        rawSamples: [],
+        filteredPoints: [],
+        error: null,
+        persistenceError: null,
+        persistedSampleCount: 0,
+        finalizationPending: false,
+        isSignalLost: false,
+        isTestMode: false,
+      },
+      persistenceError: null,
+      auth: readyAuth,
+      authBusy: false,
+      onUpdateSettings: () => undefined,
+      onImportGpxFile: async () => undefined,
+      onClearAllData: async () => undefined,
+      onSendOtp: async () => true,
+      onVerifyOtp: async () => true,
+      onSaveProfile: async () => true,
+      onSignOut: async () => true,
+      onRetryProfileLoad: async () => true,
+    })
+  );
+
+  assert.ok(profileMarkup.includes('Opt-in friend chat sharing and local route privacy'));
+  assert.ok(!profileMarkup.includes('Sharing controls will be available'));
+  assert.ok(!profileMarkup.includes('not connected in this version'));
 });

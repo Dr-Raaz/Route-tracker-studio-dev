@@ -76,6 +76,7 @@ export function useChat(
   const [openedConversationFallback, setOpenedConversationFallback] = useState<ConversationListItem | null>(null);
   const [threadsById, setThreadsById] = useState<Record<string, ConversationThreadState>>({});
   const [locationShareSessions, setLocationShareSessions] = useState<LocationShareSession[]>([]);
+  const [locationSharePauseVersion, setLocationSharePauseVersion] = useState(0);
 
   const [isLoadingConversations, setIsLoadingConversations] = useState(false);
   const [loadedConversationsForUserId, setLoadedConversationsForUserId] = useState<string | null>(null);
@@ -177,6 +178,7 @@ export function useChat(
 
     setConversations([]);
     setLocationShareSessions([]);
+    setLocationSharePauseVersion(0);
     setLoadedConversationsForUserId(null);
     setSelectedConversationId(null);
     setOpenedConversationFallback(null);
@@ -281,6 +283,7 @@ export function useChat(
     if (generation !== generationRef.current) return;
     void refreshConversations().catch(() => undefined);
     void refreshLocationShareSessions().catch(() => undefined);
+    setLocationSharePauseVersion((value) => value + 1);
     const currentConversationId = selectedConversationIdRef.current;
     if (currentConversationId) {
       const shouldMarkRead = isConversationPaneVisible(activeRouteRef.current);
@@ -335,8 +338,12 @@ export function useChat(
   );
 
   const handleLocationShareInvalidation = useCallback(
-    (_event: LocationShareInvalidationEvent) => {
+    (event: LocationShareInvalidationEvent) => {
       if (!eligible || !supabaseClient || !activeUserId) return;
+      if (event.kind === 'location_share_pause_changed') {
+        setLocationSharePauseVersion((value) => value + 1);
+        return;
+      }
       void refreshLocationShareSessions().catch(() => undefined);
       void refreshConversations().catch(() => undefined);
     },
@@ -805,6 +812,7 @@ export function useChat(
     isOpeningConversation,
     error,
     locationShareSessions,
+    locationSharePauseVersion,
     selectedLocationShareSession,
     isLoadingLocationShares,
     isSubmittingLocationShare,

@@ -10,7 +10,15 @@ import {
 import { supabaseClient } from '../services/supabase/client';
 import { platformGpsProvider } from '../services/gps/GpsProvider';
 import type { GpsPermissionStatus } from '../types/gps';
-import { validateLiveGpsSample } from '../utils/liveGpsValidation';
+import {
+  createPublishSampleTrackerState,
+  evaluatePublishSample,
+  LIVE_LOCATION_VIEWER_POLL_INTERVAL_MS,
+  recordPublishedSample,
+  shouldPollPauseStates,
+  shouldPollSharedLocationViewer,
+  shouldPublishSharedLocation,
+} from './sharedLocationLogic';
 
 export interface SharedLocationState {
   locations: LiveLocation[];
@@ -27,7 +35,8 @@ export function useSharedLocation(
   session: LocationShareSession | null,
   currentUserId: string | null,
   refreshEnabled: boolean,
-  activeSessions: readonly LocationShareSession[] = session ? [session] : []
+  activeSessions: readonly LocationShareSession[] = session ? [session] : [],
+  pauseInvalidationVersion = 0
 ): SharedLocationState {
   const [locations, setLocations] = useState<LiveLocation[]>([]);
   const [isPublishing, setIsPublishing] = useState(false);
@@ -37,14 +46,31 @@ export function useSharedLocation(
   const [pauseStates, setPauseStates] = useState<Record<string, boolean>>({});
   const [pauseRevision, setPauseRevision] = useState(0);
   const [permissionStatus, setPermissionStatus] = useState<GpsPermissionStatus>('unknown');
-  const lastPublishedAtRef = useRef(0);
-  const lastPublishedSampleTimestampRef = useRef(0);
+  const [isPageVisible, setIsPageVisible] = useState(() =>
+    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
+  );
+  const publishTrackerRef = useRef(createPublishSampleTrackerState());
   const publishInFlightRef = useRef(false);
   const hasLoadedLocationsRef = useRef(false);
 
   const publishableSessions = activeSessions.filter((item) => item.isActive && item.status === 'active');
   const publishableSessionIds = publishableSessions.map((item) => item.sessionId).sort().join('|');
-  const ownPausedSessionIds = publishableSessions.filter((item) => pauseStates[`${item.sessionId}:${currentUserId}`]).map((item) => item.sessionId).sort().join('|');
+  const ownPausedSessionIds = publishableSessions
+    .filter((item) => pauseStates[`${item.sessionId}:${currentUserId}`])
+    .map((item) => item.sessionId)
+    .sort()
+    .join('|');
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleVisibilityChange = () => {
+      setIsPageVisible(document.visibilityState !== 'hidden');
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   const setLocationPaused = useCallback(async (paused: boolean): Promise<boolean> => {
     if (!session?.sessionId || !supabaseClient) return false;
@@ -73,45 +99,60 @@ export function useSharedLocation(
     return () => { active = false; };
   }, [currentUserId, publishableSessionIds]);
 
+  // Continuous background/foreground publishing for all unpaused active sessions,
+  // independent of whether the viewer map is currently open or page visibility changed.
   useEffect(() => {
     setIsPublishing(false);
     setPublishError(null);
-    lastPublishedAtRef.current = 0;
-    lastPublishedSampleTimestampRef.current = 0;
+    publishTrackerRef.current = createPublishSampleTrackerState();
     publishInFlightRef.current = false;
 
-    if (publishableSessions.length === 0 || !currentUserId || !supabaseClient) {
+    const sessionsToPublish = publishableSessions.filter(
+      (item) => !pauseStates[`${item.sessionId}:${currentUserId}`]
+    );
+    if (
+      !supabaseClient ||
+      !shouldPublishSharedLocation({
+        hasCurrentUser: Boolean(currentUserId),
+        unpausedSessionCount: sessionsToPublish.length,
+      })
+    ) {
       return;
     }
 
-    const sessionsToPublish = publishableSessions.filter((item) => !pauseStates[`${item.sessionId}:${currentUserId}`]);
-    if (sessionsToPublish.length === 0) return;
     let active = true;
     setIsPublishing(true);
 
     const publish = async (sample: import('../types/gps').GpsSample) => {
       if (!active || publishInFlightRef.current) return;
       const now = Date.now();
-      const validationError = validateLiveGpsSample(sample, now);
-      if (validationError) {
-        setPublishError(validationError);
+      const decision = evaluatePublishSample(publishTrackerRef.current, sample, now);
+      if (decision.kind === 'invalid') {
+        setPublishError(decision.error);
         return;
       }
-      if (sample.timestamp <= lastPublishedSampleTimestampRef.current) return;
-      if (now - lastPublishedAtRef.current < 5000) return;
+      if (decision.kind === 'drop') {
+        return;
+      }
+
       publishInFlightRef.current = true;
       try {
-        await Promise.all(sessionsToPublish.map((activeSession) => publishLiveLocation(supabaseClient!, activeSession.sessionId, {
-          latitude: sample.latitude,
-          longitude: sample.longitude,
-          accuracy: Number.isFinite(sample.accuracy) ? sample.accuracy : null,
-          heading: sample.heading,
-          speed: sample.speed,
-          capturedAt: new Date(sample.timestamp || now).toISOString(),
-        })));
+        await Promise.all(
+          sessionsToPublish.map((activeSession) =>
+            publishLiveLocation(supabaseClient!, activeSession.sessionId, {
+              latitude: decision.normalizedSample.latitude,
+              longitude: decision.normalizedSample.longitude,
+              accuracy: Number.isFinite(decision.normalizedSample.accuracy)
+                ? decision.normalizedSample.accuracy
+                : null,
+              heading: decision.normalizedSample.heading,
+              speed: decision.normalizedSample.speed,
+              capturedAt: decision.capturedAtIso,
+            })
+          )
+        );
         if (active) {
-          lastPublishedAtRef.current = now;
-          lastPublishedSampleTimestampRef.current = sample.timestamp;
+          recordPublishedSample(publishTrackerRef.current, sample, decision.normalizedSample, now);
           setPublishError(null);
         }
       } catch (err) {
@@ -144,45 +185,98 @@ export function useSharedLocation(
     };
   }, [currentUserId, publishableSessionIds, ownPausedSessionIds, pauseRevision]);
 
+  // Keep pause states fresh via targeted sync on session/realtime pause invalidations,
+  // and poll every 4s only while the viewer map is actually open and visible.
   useEffect(() => {
-    if (!refreshEnabled || publishableSessions.length === 0 || !supabaseClient) return;
+    if (publishableSessions.length === 0 || !supabaseClient) return;
+
     let active = true;
+    let inFlight = false;
     const refreshPauseStates = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
-        const results = await Promise.all(publishableSessions.map(async (activeSession) => ({
-          sessionId: activeSession.sessionId,
-          rows: await getLocationSharePauseStates(supabaseClient!, activeSession.sessionId),
-        })));
+        const results = await Promise.all(
+          publishableSessions.map(async (activeSession) => ({
+            sessionId: activeSession.sessionId,
+            rows: await getLocationSharePauseStates(supabaseClient!, activeSession.sessionId),
+          }))
+        );
         if (active) {
           setPauseStates((current) => {
             const next = { ...current };
             for (const result of results) {
-              for (const row of result.rows) next[`${result.sessionId}:${row.userId}`] = row.isPaused;
+              for (const row of result.rows) {
+                next[`${result.sessionId}:${row.userId}`] = row.isPaused;
+              }
             }
             return next;
           });
         }
       } catch (err) {
         if (active) setReadError(toUserFacingLocationSharingError(err));
+      } finally {
+        inFlight = false;
       }
     };
-    void refreshPauseStates();
-    const interval = window.setInterval(() => void refreshPauseStates(), 4000);
-    return () => { active = false; window.clearInterval(interval); };
-  }, [refreshEnabled, publishableSessionIds, pauseRevision]);
 
+    void refreshPauseStates();
+
+    const shouldPoll = shouldPollPauseStates({
+      refreshEnabled,
+      isPageVisible,
+      publishableSessionCount: publishableSessions.length,
+    });
+    if (!shouldPoll) {
+      return () => {
+        active = false;
+      };
+    }
+
+    const handleOnline = () => {
+      void refreshPauseStates();
+    };
+    window.addEventListener('online', handleOnline);
+    const interval = window.setInterval(
+      () => void refreshPauseStates(),
+      LIVE_LOCATION_VIEWER_POLL_INTERVAL_MS
+    );
+    return () => {
+      active = false;
+      window.removeEventListener('online', handleOnline);
+      window.clearInterval(interval);
+    };
+  }, [refreshEnabled, isPageVisible, publishableSessionIds, pauseRevision, pauseInvalidationVersion]);
+
+  // Reset cached viewer coordinates cleanly only when the selected active session ends or changes.
+  const activeSessionId = session?.isActive && session.status === 'active' ? session.sessionId : null;
   useEffect(() => {
     setLocations([]);
     setReadError(null);
     hasLoadedLocationsRef.current = false;
-    if (!refreshEnabled || !session?.isActive || session.status !== 'active' || !supabaseClient) {
+    if (!activeSessionId) {
+      setIsLoading(false);
+    }
+  }, [activeSessionId]);
+
+  // Poll viewer locations strictly while the shared map is open and visible.
+  useEffect(() => {
+    const canPoll = shouldPollSharedLocationViewer({
+      refreshEnabled,
+      isPageVisible,
+      hasActiveSession: Boolean(activeSessionId),
+    });
+    if (!canPoll || !activeSessionId || !supabaseClient) {
       setIsLoading(false);
       return;
     }
 
     let active = true;
-    setIsLoading(true);
     let inFlight = false;
+    if (!hasLoadedLocationsRef.current) {
+      setIsLoading(true);
+    }
+
     const refresh = async () => {
       if (inFlight) return;
       inFlight = true;
@@ -193,7 +287,7 @@ export function useSharedLocation(
             () => reject(new Error('Location service timed out. Check your connection and confirm the live-location database migration is applied.')),
             12000
           );
-          getLiveLocations(supabaseClient!, session.sessionId).then(
+          getLiveLocations(supabaseClient!, activeSessionId).then(
             (value) => { window.clearTimeout(timeoutId); resolve(value); },
             (reason) => { window.clearTimeout(timeoutId); reject(reason); }
           );
@@ -227,13 +321,30 @@ export function useSharedLocation(
       }
     };
 
+    const handleOnline = () => {
+      void refresh();
+    };
     void refresh();
-    const intervalId = window.setInterval(() => void refresh(), 4000);
+    window.addEventListener('online', handleOnline);
+    const intervalId = window.setInterval(
+      () => void refresh(),
+      LIVE_LOCATION_VIEWER_POLL_INTERVAL_MS
+    );
     return () => {
       active = false;
+      window.removeEventListener('online', handleOnline);
       window.clearInterval(intervalId);
     };
-  }, [refreshEnabled, session?.isActive, session?.sessionId, session?.status]);
+  }, [refreshEnabled, isPageVisible, activeSessionId]);
 
-  return { locations, isPublishing, isLoading, error: publishError ?? readError, pauseStates, isOwnLocationPaused: Boolean(session && currentUserId && pauseStates[`${session.sessionId}:${currentUserId}`]), permissionStatus, setLocationPaused };
+  return {
+    locations,
+    isPublishing,
+    isLoading,
+    error: publishError ?? readError,
+    pauseStates,
+    isOwnLocationPaused: Boolean(session && currentUserId && pauseStates[`${session.sessionId}:${currentUserId}`]),
+    permissionStatus,
+    setLocationPaused,
+  };
 }

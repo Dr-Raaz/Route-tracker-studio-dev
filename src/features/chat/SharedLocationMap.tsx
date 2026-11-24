@@ -11,6 +11,11 @@ import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import type { ThemeMode } from '../../types/settings';
 import type { GpsPermissionStatus } from '../../types/gps';
 import type { LiveLocation, LocationShareSession } from '../../services/locationSharing/locationSharingService';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import {
+  formatLocationFreshnessLabel,
+  getLocationFreshnessRefreshDelayMs,
+} from './sharedLocationFreshness';
 
 setWorkerUrl(maplibreWorkerUrl);
 
@@ -44,16 +49,73 @@ function distanceMeters(aLat: number, aLng: number, bLat: number, bLng: number):
   return 6371000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
 }
 
-function ageLabel(timestamp: string): string {
-  const time = Date.parse(timestamp);
-  if (!Number.isFinite(time)) return 'Time unavailable';
-  const seconds = Math.max(0, Math.floor((Date.now() - time) / 1000));
-  if (seconds >= 20) return 'GPS signal lost · last seen ' + (seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm') + ' ago';
-  if (seconds < 10) return 'Updated just now';
-  if (seconds < 60) return `Updated ${seconds}s ago`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `Updated ${minutes}m ago`;
-  return `Updated ${Math.floor(minutes / 60)}h ago`;
+function LocationFreshnessText({
+  capturedAt,
+  pausedText,
+  fallbackText,
+  className,
+}: {
+  capturedAt: string | undefined;
+  pausedText?: string;
+  fallbackText: string;
+  className: string;
+}) {
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    if (pausedText || !capturedAt) return;
+    let timerId: number | null = null;
+    let active = true;
+
+    const scheduleNext = () => {
+      if (!active) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      const delayMs = getLocationFreshnessRefreshDelayMs(capturedAt, Date.now());
+      if (delayMs === null) return;
+      timerId = window.setTimeout(() => {
+        if (!active) return;
+        setTick((value) => (value + 1) & 0x7fffffff);
+        scheduleNext();
+      }, delayMs);
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+        setTick((value) => (value + 1) & 0x7fffffff);
+        scheduleNext();
+      } else if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    scheduleNext();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      active = false;
+      if (timerId !== null) window.clearTimeout(timerId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, [capturedAt, pausedText]);
+
+  const text = pausedText
+    ? pausedText
+    : capturedAt
+      ? formatLocationFreshnessLabel(capturedAt)
+      : fallbackText;
+
+  return <p className={className}>{text}</p>;
 }
 
 export function SharedLocationMap({
@@ -92,6 +154,11 @@ export function SharedLocationMap({
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
   const [swipeDrag, setSwipeDrag] = useState<{ messageId: string; offsetX: number } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<
+    | { kind: 'end_sharing' }
+    | { kind: 'delete_message'; messageId: string; forBoth: boolean }
+    | null
+  >(null);
   const routeRequestRef = useRef<AbortController | null>(null);
   const lastRouteRequestRef = useRef<{ ownLat: number; ownLng: number; peerLat: number; peerLng: number; at: number } | null>(null);
   const chatListRef = useRef<HTMLDivElement | null>(null);
@@ -99,6 +166,10 @@ export function SharedLocationMap({
   const swipedMessageIdRef = useRef<string | null>(null);
   const hasSeededChatMessagesRef = useRef(false);
   const seenChatMessageIdsRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    setPendingConfirm(null);
+  }, [session.sessionId]);
   const conversationMessages = useMemo(
     () => messages
       .filter((message) => message.conversationId === currentConversationId)
@@ -361,11 +432,9 @@ export function SharedLocationMap({
         <button
           type="button"
           disabled={isEnding || !onEndLocationShare}
-          onClick={async () => {
+          onClick={() => {
             if (!onEndLocationShare || isEnding) return;
-            if (!window.confirm('End live location sharing for both you and this friend?')) return;
-            const result = await onEndLocationShare(session.sessionId);
-            if (result) onBack();
+            setPendingConfirm({ kind: 'end_sharing' });
           }}
           className="shrink-0 min-h-[42px] px-3.5 rounded-full bg-gradient-to-br from-rose-100/90 via-rose-200/65 to-white/35 dark:from-rose-500/30 dark:via-rose-600/20 dark:to-white/5 backdrop-blur-2xl border border-rose-300/75 dark:border-rose-300/30 shadow-[0_8px_24px_rgba(225,29,72,0.18),inset_0_1px_0_rgba(255,255,255,0.8)] text-rose-800 dark:text-rose-100 hover:from-rose-200/95 hover:via-rose-300/70 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition-all inline-flex items-center justify-center gap-1.5"
           aria-label="End location sharing"
@@ -412,11 +481,20 @@ export function SharedLocationMap({
         <div className="grid grid-cols-2 gap-2">
           <div className="rounded-xl p-2.5 bg-blue-50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900/60 min-w-0">
             <p className="text-[11px] font-semibold text-blue-800 dark:text-blue-200 truncate">You</p>
-            <p className="text-[10px] text-blue-700/80 dark:text-blue-300/80 truncate">{isOwnLocationPaused ? 'Paused · last position' : ownLocation ? ageLabel(ownLocation.capturedAt) : isPublishing ? 'Waiting for GPS…' : 'No location yet'}</p>
+            <LocationFreshnessText
+              capturedAt={ownLocation?.capturedAt}
+              pausedText={isOwnLocationPaused ? 'Paused · last position' : undefined}
+              fallbackText={isPublishing ? 'Waiting for GPS…' : 'No location yet'}
+              className="text-[10px] text-blue-700/80 dark:text-blue-300/80 truncate"
+            />
           </div>
           <div className="rounded-xl p-2.5 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-100 dark:border-emerald-900/60 min-w-0">
             <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 truncate">{peerName}</p>
-            <p className="text-[10px] text-emerald-700/80 dark:text-emerald-300/80 truncate">{peerLocation ? ageLabel(peerLocation.capturedAt) : 'Waiting for their GPS…'}</p>
+            <LocationFreshnessText
+              capturedAt={peerLocation?.capturedAt}
+              fallbackText="Waiting for their GPS…"
+              className="text-[10px] text-emerald-700/80 dark:text-emerald-300/80 truncate"
+            />
           </div>
         </div>
         {error && <p role="status" className="text-[11px] text-rose-600 dark:text-rose-300">{error}</p>}
@@ -491,8 +569,8 @@ export function SharedLocationMap({
                   {activeMessageId === message.id && (
                     <div className="flex flex-wrap items-center gap-1 p-1 mt-1 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-lg" data-testid="map-message-actions">
                       <button type="button" onClick={() => { setReplyTarget(message); setActiveMessageId(null); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
-                      <button type="button" onClick={() => { setActiveMessageId(null); if (window.confirm('Delete this message for you only?')) void onDeleteMessage?.(message.id, false); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
-                      <button type="button" onClick={() => { setActiveMessageId(null); if (window.confirm('Permanently delete this message for both accounts? This cannot be undone.')) void onDeleteMessage?.(message.id, true); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
+                      <button type="button" onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: false }); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
+                      <button type="button" onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: true }); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
                     </div>
                   )}
                   <time className="text-[9px] text-slate-400 mt-0.5">{new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
@@ -515,6 +593,48 @@ export function SharedLocationMap({
           </form>
         </section>
       </div>
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={
+          pendingConfirm?.kind === 'end_sharing'
+            ? 'End live location sharing?'
+            : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
+              ? 'Delete message for both?'
+              : 'Delete message for you?'
+        }
+        description={
+          pendingConfirm?.kind === 'end_sharing'
+            ? 'End live location sharing for both you and this friend? Live coordinates from this session are cleared immediately.'
+            : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
+              ? 'Permanently delete this message for both accounts? This cannot be undone.'
+              : 'Delete this message for you only?'
+        }
+        confirmLabel={
+          pendingConfirm?.kind === 'end_sharing'
+            ? 'End sharing'
+            : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
+              ? 'Delete for both'
+              : 'Delete'
+        }
+        destructive={
+          pendingConfirm?.kind === 'end_sharing' ||
+          (pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth)
+        }
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          const action = pendingConfirm;
+          setPendingConfirm(null);
+          if (!action) return;
+          if (action.kind === 'end_sharing') {
+            if (!onEndLocationShare || isEnding) return;
+            void onEndLocationShare(session.sessionId).then((result) => {
+              if (result) onBack();
+            });
+          } else if (action.kind === 'delete_message') {
+            void onDeleteMessage?.(action.messageId, action.forBoth);
+          }
+        }}
+      />
     </section>
   );
 }

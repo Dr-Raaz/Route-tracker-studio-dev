@@ -55,6 +55,7 @@ export interface ChatScreenProps {
   onScrollPositionChange?: (position: { pageScrollTop: number; conversationsScrollTop: number }) => void;
   onOpenProfile?: () => void;
   onOpenFriends?: () => void;
+  onSharedMapOpenChange?: (open: boolean) => void;
 }
 
 function formatConversationTimestamp(isoTimestamp: string | null): string {
@@ -124,6 +125,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   onScrollPositionChange,
   onOpenProfile,
   onOpenFriends,
+  onSharedMapOpenChange,
 }) => {
   const pageScrollRef = useRef<HTMLDivElement>(null);
   const conversationsScrollRef = useRef<HTMLDivElement>(null);
@@ -520,6 +522,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
               onDeclineLocationShare={onDeclineLocationShare}
               onEndLocationShare={onEndLocationShare}
               onClearLocationShareError={onClearLocationShareError}
+              onSharedMapOpenChange={onSharedMapOpenChange}
             />
           </div>
         </div>

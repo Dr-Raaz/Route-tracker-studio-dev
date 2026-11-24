@@ -26,7 +26,8 @@ export type LocationShareInvalidationKind =
   | 'location_share_ended'
   | 'location_share_extended'
   | 'location_share_expired'
-  | 'location_share_canceled';
+  | 'location_share_canceled'
+  | 'location_share_pause_changed';
 
 export interface LocationShareInvalidationEvent {
   kind: LocationShareInvalidationKind;
@@ -108,6 +109,7 @@ const VALID_LOCATION_SHARE_KINDS: ReadonlySet<LocationShareInvalidationKind> = n
   'location_share_extended',
   'location_share_expired',
   'location_share_canceled',
+  'location_share_pause_changed',
 ]);
 
 export function parseLocationShareInvalidationPayload(

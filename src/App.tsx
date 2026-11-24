@@ -53,12 +53,21 @@ export default function App() {
   const previousHistoryStateRef = useRef<unknown>(null);
   const chatScrollPositionRef = useRef({ pageScrollTop: 0, conversationsScrollTop: 0 });
   const [selectedJourneyId, setSelectedJourneyId] = useState<string | null>(null);
+  const [isSharedMapOpen, setIsSharedMapOpen] = useState(false);
   const chat = useChat(auth.state, friends.friends, activeRoute);
+  const isSharedMapVisible =
+    isSharedMapOpen &&
+    (activeRoute === 'conversation' || activeRoute === 'chat') &&
+    Boolean(
+      chat.selectedLocationShareSession?.isActive &&
+        chat.selectedLocationShareSession.status === 'active'
+    );
   const sharedLocation = useSharedLocation(
     chat.selectedLocationShareSession,
     auth.state.userId ?? null,
-    true,
-    chat.locationShareSessions
+    isSharedMapVisible,
+    chat.locationShareSessions,
+    chat.locationSharePauseVersion
   );
   const notifications = useNotifications({
     auth: auth.state,
@@ -297,6 +306,7 @@ export default function App() {
           onOpenConversation={handleOpenConversationRoute}
           onOpenProfile={() => setActiveRoute('profile')}
           onOpenFriends={() => setActiveRoute('friends')}
+          onSharedMapOpenChange={setIsSharedMapOpen}
         />
       )}
 
@@ -327,6 +337,7 @@ export default function App() {
           onEndLocationShare={chat.endLocationShare}
           onClearError={chat.clearError}
           onClearLocationShareError={chat.clearLocationShareError}
+          onSharedMapOpenChange={setIsSharedMapOpen}
           onBack={handleBackFromConversation}
         />
       )}
