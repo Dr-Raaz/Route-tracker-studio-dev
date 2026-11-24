@@ -47,6 +47,20 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
+      - name: Run Android JVM unit tests
+        run: |
+          chmod +x android/gradlew
+          cd android && ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Upload JVM test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wayline-gps-jvm-test-reports
+          path: android/app/build/reports/tests/
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Build debug APK
         run: |
           cd android
