@@ -1,0 +1,134 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "39eae495f054cfd96c7d2a6ef275983b",
+    "entities": [
+      {
+        "tableName": "tracking_sessions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `status` TEXT NOT NULL, `source` TEXT NOT NULL, `provider_kind` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `started_at` INTEGER NOT NULL, `ended_at` INTEGER, `updated_at` INTEGER NOT NULL, `duration_ms` INTEGER NOT NULL, `distance_meters` REAL NOT NULL, `average_speed_mps` REAL, `max_speed_mps` REAL, `sample_count` INTEGER NOT NULL, `filtered_point_count` INTEGER NOT NULL, `start_latitude` REAL, `start_longitude` REAL, `end_latitude` REAL, `end_longitude` REAL, `start_label` TEXT, `end_label` TEXT, `preview_coordinates_json` TEXT NOT NULL, `sample_revision` INTEGER NOT NULL, `statistics_version` INTEGER NOT NULL, `finalization_token` TEXT, `checkpoint_capture_at` INTEGER, `finalization_boundary` INTEGER, PRIMARY KEY(`id`))",
+        "fields": [
+          {"fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "name", "columnName": "name", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "status", "columnName": "status", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "source", "columnName": "source", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "providerKind", "columnName": "provider_kind", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "createdAt", "columnName": "created_at", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "startedAt", "columnName": "started_at", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "endedAt", "columnName": "ended_at", "affinity": "INTEGER"},
+          {"fieldPath": "updatedAt", "columnName": "updated_at", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "durationMs", "columnName": "duration_ms", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "distanceMeters", "columnName": "distance_meters", "affinity": "REAL", "notNull": true},
+          {"fieldPath": "averageSpeedMps", "columnName": "average_speed_mps", "affinity": "REAL"},
+          {"fieldPath": "maxSpeedMps", "columnName": "max_speed_mps", "affinity": "REAL"},
+          {"fieldPath": "sampleCount", "columnName": "sample_count", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "filteredPointCount", "columnName": "filtered_point_count", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "startLatitude", "columnName": "start_latitude", "affinity": "REAL"},
+          {"fieldPath": "startLongitude", "columnName": "start_longitude", "affinity": "REAL"},
+          {"fieldPath": "endLatitude", "columnName": "end_latitude", "affinity": "REAL"},
+          {"fieldPath": "endLongitude", "columnName": "end_longitude", "affinity": "REAL"},
+          {"fieldPath": "startLabel", "columnName": "start_label", "affinity": "TEXT"},
+          {"fieldPath": "endLabel", "columnName": "end_label", "affinity": "TEXT"},
+          {"fieldPath": "previewCoordinatesJson", "columnName": "preview_coordinates_json", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "sampleRevision", "columnName": "sample_revision", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "statisticsVersion", "columnName": "statistics_version", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "finalizationToken", "columnName": "finalization_token", "affinity": "TEXT"},
+          {"fieldPath": "checkpointCaptureAt", "columnName": "checkpoint_capture_at", "affinity": "INTEGER"},
+          {"fieldPath": "finalizationBoundary", "columnName": "finalization_boundary", "affinity": "INTEGER"}
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": ["id"]
+        },
+        "indices": [
+          {
+            "name": "index_tracking_sessions_status",
+            "unique": false,
+            "columnNames": ["status"],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_tracking_sessions_status` ON `${TABLE_NAME}` (`status`)"
+          },
+          {
+            "name": "index_tracking_sessions_started_at",
+            "unique": false,
+            "columnNames": ["started_at"],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_tracking_sessions_started_at` ON `${TABLE_NAME}` (`started_at`)"
+          }
+        ]
+      },
+      {
+        "tableName": "gps_samples",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `session_id` TEXT NOT NULL, `ordinal` INTEGER, `sample_key` TEXT, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `timestamp` INTEGER NOT NULL, `captured_at` INTEGER NOT NULL, `elapsed_realtime_nanos` INTEGER, `accuracy_meters` REAL NOT NULL, `altitude_meters` REAL, `vertical_accuracy_meters` REAL, `speed_mps` REAL, `speed_accuracy_mps` REAL, `bearing_degrees` REAL, `bearing_accuracy_degrees` REAL, `provider` TEXT, `source` TEXT NOT NULL, `is_mock` INTEGER NOT NULL, FOREIGN KEY(`session_id`) REFERENCES `tracking_sessions`(`id`) ON UPDATE CASCADE ON DELETE CASCADE )",
+        "fields": [
+          {"fieldPath": "id", "columnName": "id", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "sessionId", "columnName": "session_id", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "ordinal", "columnName": "ordinal", "affinity": "INTEGER"},
+          {"fieldPath": "sampleKey", "columnName": "sample_key", "affinity": "TEXT"},
+          {"fieldPath": "latitude", "columnName": "latitude", "affinity": "REAL", "notNull": true},
+          {"fieldPath": "longitude", "columnName": "longitude", "affinity": "REAL", "notNull": true},
+          {"fieldPath": "timestamp", "columnName": "timestamp", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "capturedAt", "columnName": "captured_at", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "elapsedRealtimeNanos", "columnName": "elapsed_realtime_nanos", "affinity": "INTEGER"},
+          {"fieldPath": "accuracyMeters", "columnName": "accuracy_meters", "affinity": "REAL", "notNull": true},
+          {"fieldPath": "altitudeMeters", "columnName": "altitude_meters", "affinity": "REAL"},
+          {"fieldPath": "verticalAccuracyMeters", "columnName": "vertical_accuracy_meters", "affinity": "REAL"},
+          {"fieldPath": "speedMps", "columnName": "speed_mps", "affinity": "REAL"},
+          {"fieldPath": "speedAccuracyMps", "columnName": "speed_accuracy_mps", "affinity": "REAL"},
+          {"fieldPath": "bearingDegrees", "columnName": "bearing_degrees", "affinity": "REAL"},
+          {"fieldPath": "bearingAccuracyDegrees", "columnName": "bearing_accuracy_degrees", "affinity": "REAL"},
+          {"fieldPath": "provider", "columnName": "provider", "affinity": "TEXT"},
+          {"fieldPath": "source", "columnName": "source", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "isMock", "columnName": "is_mock", "affinity": "INTEGER", "notNull": true}
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": ["id"]
+        },
+        "indices": [
+          {
+            "name": "index_gps_samples_session_id",
+            "unique": false,
+            "columnNames": ["session_id"],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_gps_samples_session_id` ON `${TABLE_NAME}` (`session_id`)"
+          },
+          {
+            "name": "index_gps_samples_timestamp",
+            "unique": false,
+            "columnNames": ["timestamp"],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_gps_samples_timestamp` ON `${TABLE_NAME}` (`timestamp`)"
+          },
+          {
+            "name": "index_gps_samples_session_id_timestamp",
+            "unique": false,
+            "columnNames": ["session_id", "timestamp"],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_gps_samples_session_id_timestamp` ON `${TABLE_NAME}` (`session_id`, `timestamp`)"
+          },
+          {
+            "name": "index_gps_samples_sample_key",
+            "unique": true,
+            "columnNames": ["sample_key"],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_gps_samples_sample_key` ON `${TABLE_NAME}` (`sample_key`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "tracking_sessions",
+            "onDelete": "CASCADE",
+            "onUpdate": "CASCADE",
+            "columns": ["session_id"],
+            "referencedColumns": ["id"]
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '39eae495f054cfd96c7d2a6ef275983b')"
+    ]
+  }
+}
