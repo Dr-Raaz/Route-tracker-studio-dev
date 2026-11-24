@@ -50,6 +50,14 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x android/gradlew
 
+      - name: Diagnose Kotlin Android-test dependency versions
+        run: |
+          cd android
+          ./gradlew :capacitor-cordova-android-plugins:dependencies --configuration debugAndroidTestRuntimeClasspath --console=plain
+          ./gradlew :capacitor-cordova-android-plugins:dependencyInsight --configuration debugAndroidTestRuntimeClasspath --dependency kotlin-stdlib --console=plain
+          ./gradlew :capacitor-cordova-android-plugins:dependencyInsight --configuration debugAndroidTestRuntimeClasspath --dependency kotlin-stdlib-jdk7 --console=plain
+          ./gradlew :capacitor-cordova-android-plugins:dependencyInsight --configuration debugAndroidTestRuntimeClasspath --dependency kotlin-stdlib-jdk8 --console=plain
+
       - name: Enable KVM hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
