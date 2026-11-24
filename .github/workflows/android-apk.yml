@@ -60,3 +60,14 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Verify Room schema export
+        run: test -f android/app/schemas/com.wayline.gps.tracking.db.TrackingDatabase/1.json
+
+      - name: Upload Room schemas
+        uses: actions/upload-artifact@v4
+        with:
+          name: wayline-gps-room-schemas
+          path: android/app/schemas/
+          if-no-files-found: error
+          retention-days: 14

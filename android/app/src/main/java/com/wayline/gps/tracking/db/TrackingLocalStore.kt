@@ -240,6 +240,8 @@ internal class RoomTrackingLocalStore(
                     val earliestInserted = insertedIndices
                         .map { entities[it] }
                         .minWith(compareBy<GpsSampleEntity>({ it.timestamp }, { it.ordinal ?: Int.MAX_VALUE }))
+                    val earliestSessionSample = sampleDao.getEarliestSampleForSession(sessionId)
+                    val resolvedStart = earliestSessionSample ?: earliestInserted
                     val latestSessionSample = sampleDao.getLatestSampleForSession(sessionId)
                     val latestInserted = insertedIndices
                         .map { entities[it] }
@@ -255,8 +257,8 @@ internal class RoomTrackingLocalStore(
                         sampleRevision = maxOf(session.sampleRevision, totalCount),
                         checkpointCaptureAt = latestCaptureAt,
                         updatedAt = updatedAt,
-                        startLatitude = earliestInserted.latitude,
-                        startLongitude = earliestInserted.longitude,
+                        startLatitude = resolvedStart.latitude,
+                        startLongitude = resolvedStart.longitude,
                         endLatitude = resolvedEnd.latitude,
                         endLongitude = resolvedEnd.longitude
                     )

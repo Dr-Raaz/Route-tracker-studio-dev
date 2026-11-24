@@ -57,8 +57,8 @@ interface TrackingSessionDao {
             sample_revision = :sampleRevision,
             checkpoint_capture_at = :checkpointCaptureAt,
             updated_at = :updatedAt,
-            start_latitude = COALESCE(start_latitude, :startLatitude),
-            start_longitude = COALESCE(start_longitude, :startLongitude),
+            start_latitude = COALESCE(:startLatitude, start_latitude),
+            start_longitude = COALESCE(:startLongitude, start_longitude),
             end_latitude = COALESCE(:endLatitude, end_latitude),
             end_longitude = COALESCE(:endLongitude, end_longitude)
         WHERE id = :sessionId

@@ -153,6 +153,66 @@ class TrackingDatabaseTest {
     }
 
     @Test
+    fun insertingEarlierSampleAfterLaterSampleCorrectsSessionStartCoordinates() = runTest {
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-ooo-start",
+                name = "Out Of Order Start",
+                createdAt = 1_760_000_000_000L
+            )
+        )
+
+        // Insert later sample first
+        repository.appendSample(
+            sessionId = "jrn-ooo-start",
+            sample = NewGpsSample(
+                latitude = 37.8055,
+                longitude = -122.4432,
+                timestamp = 2000L,
+                accuracyMeters = 5.0
+            )
+        )
+        val afterFirst = repository.getSession("jrn-ooo-start")!!
+        assertEquals(GeoCoordinate(37.8055, -122.4432), afterFirst.startLocation)
+        assertEquals(GeoCoordinate(37.8055, -122.4432), afterFirst.endLocation)
+
+        // Insert earlier sample next; startLocation must move to timestamp 1000L while endLocation stays at 2000L
+        repository.appendSample(
+            sessionId = "jrn-ooo-start",
+            sample = NewGpsSample(
+                latitude = 37.8048,
+                longitude = -122.4441,
+                timestamp = 1000L,
+                accuracyMeters = 7.0
+            )
+        )
+        val afterEarlier = repository.getSession("jrn-ooo-start")!!
+        assertEquals(2, afterEarlier.sampleCount)
+        assertEquals(GeoCoordinate(37.8048, -122.4441), afterEarlier.startLocation)
+        assertEquals(GeoCoordinate(37.8055, -122.4432), afterEarlier.endLocation)
+
+        // Insert another sample with same earliest timestamp (1000L, higher ordinal/id); deterministic tie-breaking keeps first
+        repository.appendSample(
+            sessionId = "jrn-ooo-start",
+            sample = NewGpsSample(
+                latitude = 37.8049,
+                longitude = -122.4440,
+                timestamp = 1000L,
+                accuracyMeters = 6.0
+            )
+        )
+        val afterTie = repository.getSession("jrn-ooo-start")!!
+        assertEquals(3, afterTie.sampleCount)
+        assertEquals(GeoCoordinate(37.8048, -122.4441), afterTie.startLocation)
+        assertEquals(GeoCoordinate(37.8055, -122.4432), afterTie.endLocation)
+
+        val chronological = repository.getSamplesForSession("jrn-ooo-start")
+        assertEquals(listOf(1000L, 1000L, 2000L), chronological.map { it.timestamp })
+        assertEquals(37.8048, chronological.first().latitude, 0.0)
+        assertEquals(37.8055, chronological.last().latitude, 0.0)
+    }
+
+    @Test
     fun foreignKeyRejectsOrphanSampleAndCascadeDeletesAssociatedSamples() = runTest {
         var fkViolation = false
         try {

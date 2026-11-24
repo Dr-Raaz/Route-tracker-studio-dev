@@ -68,6 +68,19 @@ interface GpsSampleDao {
         """
         SELECT * FROM gps_samples
         WHERE session_id = :sessionId
+        ORDER BY timestamp ASC,
+                 CASE WHEN ordinal IS NULL THEN 1 ELSE 0 END ASC,
+                 ordinal ASC,
+                 id ASC
+        LIMIT 1
+        """
+    )
+    suspend fun getEarliestSampleForSession(sessionId: String): GpsSampleEntity?
+
+    @Query(
+        """
+        SELECT * FROM gps_samples
+        WHERE session_id = :sessionId
         ORDER BY timestamp DESC,
                  CASE WHEN ordinal IS NULL THEN 1 ELSE 0 END ASC,
                  ordinal DESC,

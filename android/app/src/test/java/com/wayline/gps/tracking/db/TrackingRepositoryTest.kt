@@ -133,6 +133,40 @@ class TrackingRepositoryTest {
     }
 
     @Test
+    fun repositoryCorrectsStartLocationWhenEarlierSampleArrivesAfterLaterSample() = runTest {
+        val fakeStore = InMemoryTrackingLocalStore()
+        val repository = TrackingRepository(
+            localStore = fakeStore,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { 1_760_000_020_000L }
+        )
+
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-ooo",
+                name = "Out Of Order",
+                createdAt = 1_760_000_000_000L
+            )
+        )
+
+        repository.appendSample(
+            "jrn-ooo",
+            NewGpsSample(latitude = 37.8055, longitude = -122.4432, timestamp = 2000L, accuracyMeters = 5.0)
+        )
+        assertEquals(GeoCoordinate(37.8055, -122.4432), repository.getSession("jrn-ooo")!!.startLocation)
+        assertEquals(GeoCoordinate(37.8055, -122.4432), repository.getSession("jrn-ooo")!!.endLocation)
+
+        repository.appendSample(
+            "jrn-ooo",
+            NewGpsSample(latitude = 37.8048, longitude = -122.4441, timestamp = 1000L, accuracyMeters = 6.0)
+        )
+        val corrected = repository.getSession("jrn-ooo")!!
+        assertEquals(GeoCoordinate(37.8048, -122.4441), corrected.startLocation)
+        assertEquals(GeoCoordinate(37.8055, -122.4432), corrected.endLocation)
+        assertEquals(listOf(1000L, 2000L), repository.getSamplesForSession("jrn-ooo").map { it.timestamp })
+    }
+
+    @Test
     fun repositorySkipsRedundantWritesAndProtectsActiveSessionsFromDeletion() = runTest {
         val fakeStore = InMemoryTrackingLocalStore()
         var now = 1_760_000_005_000L
@@ -324,13 +358,13 @@ class TrackingRepositoryTest {
             }
             val allForSession = getSamplesForSessionChronological(sessionId)
             if (insertedEntities.isNotEmpty()) {
-                val earliest = insertedEntities.minWith(compareBy({ it.timestamp }, { it.ordinal ?: Int.MAX_VALUE }))
+                val earliest = allForSession.first()
                 val latest = allForSession.last()
                 sessions[sessionId] = existing.copy(
                     sampleCount = allForSession.size,
                     sampleRevision = maxOf(existing.sampleRevision, allForSession.size),
-                    startLatitude = existing.startLatitude ?: earliest.latitude,
-                    startLongitude = existing.startLongitude ?: earliest.longitude,
+                    startLatitude = earliest.latitude,
+                    startLongitude = earliest.longitude,
                     endLatitude = latest.latitude,
                     endLongitude = latest.longitude,
                     updatedAt = updatedAt
