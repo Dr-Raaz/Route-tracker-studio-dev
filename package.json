@@ -9,7 +9,11 @@
     "preview": "vite preview",
     "test": "node -e \"const fs=require('node:fs'),path=require('node:path'),{spawnSync}=require('node:child_process');const files=fs.readdirSync('src',{recursive:true}).map(String).filter(f=>f.endsWith('.test.ts')).sort().map(f=>path.join('src',f));if(!files.length)throw new Error('No test files found');const r=spawnSync(process.execPath,['--import','tsx','--test',...files],{stdio:'inherit'});process.exit(r.status??1);\"",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "cap:sync": "cap sync android",
+    "android:sync": "npm run build && cap sync android",
+    "android:open": "cap open android",
+    "android:apk:debug": "node -e \"const cp=require('node:child_process');const r=cp.spawnSync('npm',['run','android:sync'],{stdio:'inherit',shell:process.platform==='win32'});if(r.status!==0)process.exit(r.status??1);const g=cp.spawnSync(process.platform==='win32'?'gradlew.bat':'./gradlew',['assembleDebug'],{cwd:'android',stdio:'inherit',shell:process.platform==='win32'});process.exit(g.status??1);\""
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

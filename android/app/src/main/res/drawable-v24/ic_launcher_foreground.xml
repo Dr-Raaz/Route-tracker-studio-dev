@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Route curve trailing beneath GPS waypoint pin inside the 66dp adaptive safe zone -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M31,70 C39,65 44,73 54,73 C64,73 69,65 77,70"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.2" />
+    <!-- Start and end route nodes -->
+    <path
+        android:fillColor="#93C5FD"
+        android:pathData="M31,70m-2.8,0a2.8,2.8 0,1 1,5.6 0a2.8,2.8 0,1 1,-5.6 0" />
+    <path
+        android:fillColor="#93C5FD"
+        android:pathData="M77,70m-2.8,0a2.8,2.8 0,1 1,5.6 0a2.8,2.8 0,1 1,-5.6 0" />
+    <!-- Primary GPS pin silhouette -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,28C43.51,28 35,36.51 35,47C35,58.65 49.42,70.25 52.84,72.91C53.52,73.44 54.48,73.44 55.16,72.91C58.58,70.25 73,58.65 73,47C73,36.51 64.49,28 54,28Z" />
+    <!-- Inner cobalt ring & active center beacon -->
+    <path
+        android:fillColor="#1D4ED8"
+        android:pathData="M54,46.5m-8.2,0a8.2,8.2 0,1 1,16.4 0a8.2,8.2 0,1 1,-16.4 0" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M54,46.5m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
+</vector>
