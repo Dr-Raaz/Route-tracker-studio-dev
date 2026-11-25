@@ -135,7 +135,7 @@ class WaylineTrackingPluginIntegrationTest {
     }
 
     @Test
-    fun addListenerEmitsInitialStateViaNotifyListenersForMultipleListenersWithoutDirectCallResolve() {
+    fun addListenerDeliversInitialStateOnlyToNewListenerAndBroadcastsUpdatesToAllThree() {
         TrackingServiceStateRegistry.update {
             TrackingServiceSnapshotState(
                 phase = TrackingServicePhase.RECORDING,
@@ -150,69 +150,108 @@ class WaylineTrackingPluginIntegrationTest {
         val plugin = RecordingWaylineTrackingPlugin()
         plugin.startObserverForTest(UnconfinedTestDispatcher())
 
-        // Unrelated event must NOT trigger an initial trackingStateChanged notification
-        val unrelatedCall = RecordingListenerCall("cb-unrelated", "unrelatedEvent", plugin)
+        // Unrelated event must NOT resolve or emit trackingStateChanged
+        val unrelatedCall = RecordingListenerCall("cb-unrelated", "unrelatedEvent")
         plugin.addListener(unrelatedCall)
         assertTrue(unrelatedCall.isKeptAlive)
         assertFalse(unrelatedCall.isReleasedCompat())
         assertEquals(0, unrelatedCall.deliveredEvents.size)
+        assertEquals(0, unrelatedCall.emptyResolveCount)
         assertEquals(0, plugin.notifiedEvents.size)
 
-        // trackingError listener must NOT trigger an initial trackingStateChanged notification
-        val errorListenerCall = RecordingListenerCall("cb-err", WaylineTrackingBridgeMapper.EVENT_TRACKING_ERROR, plugin)
+        // trackingError listener must NOT resolve or emit during registration
+        val errorListenerCall = RecordingListenerCall("cb-err", WaylineTrackingBridgeMapper.EVENT_TRACKING_ERROR)
         plugin.addListener(errorListenerCall)
         assertTrue(errorListenerCall.isKeptAlive)
+        assertFalse(errorListenerCall.isReleasedCompat())
         assertEquals(0, errorListenerCall.deliveredEvents.size)
+        assertEquals(0, errorListenerCall.emptyResolveCount)
         assertEquals(0, plugin.notifiedEvents.size)
 
-        // First trackingStateChanged listener receives initial state strictly via notifyListeners
-        val listenerOne = RecordingListenerCall(
-            "cb-1",
-            WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED,
-            plugin
-        )
+        // Listener 1 registers: receives exactly one initial snapshot, no notifyListeners broadcast
+        val listenerOne = RecordingListenerCall("cb-1", WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED)
         plugin.addListener(listenerOne)
 
         assertTrue(listenerOne.isKeptAlive)
         assertFalse(listenerOne.isReleasedCompat())
-        assertEquals(0, listenerOne.directResolvesOutsideNotify)
         assertEquals(1, listenerOne.deliveredEvents.size)
         assertEquals("recording", listenerOne.deliveredEvents.last().getString("phase"))
         assertEquals("inst-active-1", listenerOne.deliveredEvents.last().getString("activeSessionId"))
         assertEquals(7, listenerOne.deliveredEvents.last().getInt("sampleCount"))
+        assertEquals(0, plugin.notifiedEvents.size)
 
-        // Second trackingStateChanged listener receives initial state via notifyListeners without adding duplicate StateFlow collectors
-        val listenerTwo = RecordingListenerCall(
-            "cb-2",
-            WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED,
-            plugin
-        )
+        // Listener 2 registers: Listener 2 gets 1 initial snapshot; Listener 1 stays at 1 (no duplicate)
+        val listenerTwo = RecordingListenerCall("cb-2", WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED)
         plugin.addListener(listenerTwo)
 
         assertTrue(listenerTwo.isKeptAlive)
         assertFalse(listenerTwo.isReleasedCompat())
-        assertEquals(0, listenerTwo.directResolvesOutsideNotify)
         assertEquals(1, listenerTwo.deliveredEvents.size)
         assertEquals("recording", listenerTwo.deliveredEvents.last().getString("phase"))
         assertEquals(7, listenerTwo.deliveredEvents.last().getInt("sampleCount"))
+        assertEquals(1, listenerOne.deliveredEvents.size)
+        assertEquals(0, plugin.notifiedEvents.size)
+
+        // Listener 3 registers: Listener 3 gets 1 initial snapshot; Listeners 1 & 2 stay at 1 (no duplicates)
+        val listenerThree = RecordingListenerCall("cb-3", WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED)
+        plugin.addListener(listenerThree)
+
+        assertTrue(listenerThree.isKeptAlive)
+        assertFalse(listenerThree.isReleasedCompat())
+        assertEquals(1, listenerThree.deliveredEvents.size)
+        assertEquals("recording", listenerThree.deliveredEvents.last().getString("phase"))
+        assertEquals(7, listenerThree.deliveredEvents.last().getInt("sampleCount"))
+        assertEquals(1, listenerOne.deliveredEvents.size)
+        assertEquals(1, listenerTwo.deliveredEvents.size)
+        assertEquals(0, plugin.notifiedEvents.size)
         assertTrue(plugin.isStateObserverActiveForTesting())
 
-        // Single registry state transition emits once per transition (no duplicate collectors)
-        val notifiesBeforeTransition = plugin.notifiedEvents.size
+        // Subsequent native StateFlow update broadcasts once via notifyListeners and reaches all three listeners once
         TrackingServiceStateRegistry.update {
             it.copy(sampleCount = 8, lastSampleTimestampMs = 1_760_000_008_000L)
         }
-        assertEquals(notifiesBeforeTransition + 1, plugin.notifiedEvents.size)
-        assertEquals(8, listenerTwo.deliveredEvents.last().getInt("sampleCount"))
+        assertEquals(1, plugin.notifiedEvents.size)
+        assertEquals(WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED, plugin.notifiedEvents.single().first)
+        assertEquals(2, listenerOne.deliveredEvents.size)
+        assertEquals(2, listenerTwo.deliveredEvents.size)
+        assertEquals(2, listenerThree.deliveredEvents.size)
         assertEquals(8, listenerOne.deliveredEvents.last().getInt("sampleCount"))
+        assertEquals(8, listenerTwo.deliveredEvents.last().getInt("sampleCount"))
+        assertEquals(8, listenerThree.deliveredEvents.last().getInt("sampleCount"))
+        assertEquals(0, errorListenerCall.deliveredEvents.size)
+        assertEquals(0, unrelatedCall.deliveredEvents.size)
 
-        // Lifecycle cleanup cancels observer cleanly
+        // All three subscriptions remain retained and active
+        assertTrue(listenerOne.isKeptAlive && !listenerOne.isReleasedCompat())
+        assertTrue(listenerTwo.isKeptAlive && !listenerTwo.isReleasedCompat())
+        assertTrue(listenerThree.isKeptAlive && !listenerThree.isReleasedCompat())
+
+        // Error transition emits trackingStateChanged to all three and trackingError to error listener
+        TrackingServiceStateRegistry.update {
+            it.copy(
+                isLocationAvailable = false,
+                lastError = TrackingServiceError.LocationEngineFailure("Signal lost")
+            )
+        }
+        assertEquals(3, listenerOne.deliveredEvents.size)
+        assertEquals(3, listenerTwo.deliveredEvents.size)
+        assertEquals(3, listenerThree.deliveredEvents.size)
+        assertEquals(1, errorListenerCall.deliveredEvents.size)
+        assertEquals(WaylineTrackingBridgeMapper.ERROR_LOCATION_ENGINE_FAILURE, errorListenerCall.deliveredEvents.single().getString("code"))
+        assertEquals(0, unrelatedCall.deliveredEvents.size)
+
+        // Lifecycle cleanup stops StateFlow observer cleanly and prevents further deliveries
         plugin.destroyForTest()
         assertFalse(plugin.isStateObserverActiveForTesting())
+        val notifiesBeforeDestroyUpdate = plugin.notifiedEvents.size
         TrackingServiceStateRegistry.update {
             TrackingServiceSnapshotState(phase = TrackingServicePhase.IDLE)
         }
-        assertEquals(notifiesBeforeTransition + 1, plugin.notifiedEvents.size)
+        assertEquals(notifiesBeforeDestroyUpdate, plugin.notifiedEvents.size)
+        assertEquals(3, listenerOne.deliveredEvents.size)
+        assertEquals(3, listenerTwo.deliveredEvents.size)
+        assertEquals(3, listenerThree.deliveredEvents.size)
+        assertEquals(1, errorListenerCall.deliveredEvents.size)
     }
 
     @Test
@@ -256,7 +295,6 @@ class WaylineTrackingPluginIntegrationTest {
     }
 
     private class RecordingWaylineTrackingPlugin : WaylineTrackingPlugin() {
-        var insideNotifyListeners = false
         val notifiedEvents = mutableListOf<Pair<String, JSObject>>()
 
         fun startObserverForTest(dispatcher: kotlinx.coroutines.CoroutineDispatcher) {
@@ -269,19 +307,13 @@ class WaylineTrackingPluginIntegrationTest {
 
         override fun notifyListeners(eventName: String, data: JSObject, retainUntilConsumed: Boolean) {
             notifiedEvents += eventName to data
-            insideNotifyListeners = true
-            try {
-                super.notifyListeners(eventName, data, retainUntilConsumed)
-            } finally {
-                insideNotifyListeners = false
-            }
+            super.notifyListeners(eventName, data, retainUntilConsumed)
         }
     }
 
     private class RecordingListenerCall(
         callbackId: String,
-        eventName: String,
-        private val plugin: RecordingWaylineTrackingPlugin
+        eventName: String
     ) : PluginCall(
         null,
         WaylineTrackingBridgeMapper.PLUGIN_NAME,
@@ -290,19 +322,14 @@ class WaylineTrackingPluginIntegrationTest {
         JSObject().put("eventName", eventName)
     ) {
         val deliveredEvents = mutableListOf<JSObject>()
-        var directResolvesOutsideNotify = 0
+        var emptyResolveCount = 0
 
         override fun resolve(data: JSObject) {
-            if (!plugin.insideNotifyListeners) {
-                directResolvesOutsideNotify += 1
-            }
             deliveredEvents += data
         }
 
         override fun resolve() {
-            if (!plugin.insideNotifyListeners) {
-                directResolvesOutsideNotify += 1
-            }
+            emptyResolveCount += 1
         }
 
         @Suppress("DEPRECATION")

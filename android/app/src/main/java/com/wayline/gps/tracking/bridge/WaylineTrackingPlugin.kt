@@ -251,10 +251,7 @@ open class WaylineTrackingPlugin : Plugin() {
         if (eventName == WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED && !isPluginDestroyed) {
             val snapshot = TrackingServiceStateRegistry.current()
             val payload = WaylineTrackingBridgeMapper.serializeTrackingState(snapshot)
-            notifyListeners(
-                WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED,
-                WaylineTrackingJsonAdapter.mapToJSObject(payload)
-            )
+            call.resolve(WaylineTrackingJsonAdapter.mapToJSObject(payload))
         }
     }
 
