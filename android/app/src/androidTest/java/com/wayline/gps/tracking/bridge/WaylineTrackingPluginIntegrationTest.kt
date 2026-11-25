@@ -5,10 +5,13 @@ import android.content.Context
 import android.content.pm.PackageManager
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.getcapacitor.JSObject
+import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.wayline.gps.tracking.location.LocationEngineConfig
 import com.wayline.gps.tracking.location.LocationPermissionChecker
+import com.wayline.gps.tracking.service.ServiceStartOutcome
 import com.wayline.gps.tracking.service.ServiceStopOutcome
 import com.wayline.gps.tracking.service.TrackingServiceError
 import com.wayline.gps.tracking.service.TrackingServiceLauncher
@@ -16,6 +19,8 @@ import com.wayline.gps.tracking.service.TrackingServicePhase
 import com.wayline.gps.tracking.service.TrackingServiceSnapshotState
 import com.wayline.gps.tracking.service.TrackingServiceStateRegistry
 import com.wayline.gps.tracking.service.TrackingStartRequest
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -26,6 +31,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class WaylineTrackingPluginIntegrationTest {
 
@@ -129,8 +135,99 @@ class WaylineTrackingPluginIntegrationTest {
     }
 
     @Test
-    fun launcherIntegrationMapsPermissionDenialAndStopOutcomeCleanly() {
+    fun addListenerEmitsInitialStateViaNotifyListenersForMultipleListenersWithoutDirectCallResolve() {
+        TrackingServiceStateRegistry.update {
+            TrackingServiceSnapshotState(
+                phase = TrackingServicePhase.RECORDING,
+                activeSessionId = "inst-active-1",
+                sampleCount = 7,
+                lastSampleTimestampMs = 1_760_000_007_000L,
+                isLocationAvailable = true,
+                lastError = null
+            )
+        }
+
+        val plugin = RecordingWaylineTrackingPlugin()
+        plugin.startObserverForTest(UnconfinedTestDispatcher())
+
+        // Unrelated event must NOT trigger an initial trackingStateChanged notification
+        val unrelatedCall = RecordingListenerCall("cb-unrelated", "unrelatedEvent", plugin)
+        plugin.addListener(unrelatedCall)
+        assertTrue(unrelatedCall.isKeptAlive)
+        assertFalse(unrelatedCall.isReleasedCompat())
+        assertEquals(0, unrelatedCall.deliveredEvents.size)
+        assertEquals(0, plugin.notifiedEvents.size)
+
+        // trackingError listener must NOT trigger an initial trackingStateChanged notification
+        val errorListenerCall = RecordingListenerCall("cb-err", WaylineTrackingBridgeMapper.EVENT_TRACKING_ERROR, plugin)
+        plugin.addListener(errorListenerCall)
+        assertTrue(errorListenerCall.isKeptAlive)
+        assertEquals(0, errorListenerCall.deliveredEvents.size)
+        assertEquals(0, plugin.notifiedEvents.size)
+
+        // First trackingStateChanged listener receives initial state strictly via notifyListeners
+        val listenerOne = RecordingListenerCall(
+            "cb-1",
+            WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED,
+            plugin
+        )
+        plugin.addListener(listenerOne)
+
+        assertTrue(listenerOne.isKeptAlive)
+        assertFalse(listenerOne.isReleasedCompat())
+        assertEquals(0, listenerOne.directResolvesOutsideNotify)
+        assertEquals(1, listenerOne.deliveredEvents.size)
+        assertEquals("recording", listenerOne.deliveredEvents.last().getString("phase"))
+        assertEquals("inst-active-1", listenerOne.deliveredEvents.last().getString("activeSessionId"))
+        assertEquals(7, listenerOne.deliveredEvents.last().getInt("sampleCount"))
+
+        // Second trackingStateChanged listener receives initial state via notifyListeners without adding duplicate StateFlow collectors
+        val listenerTwo = RecordingListenerCall(
+            "cb-2",
+            WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED,
+            plugin
+        )
+        plugin.addListener(listenerTwo)
+
+        assertTrue(listenerTwo.isKeptAlive)
+        assertFalse(listenerTwo.isReleasedCompat())
+        assertEquals(0, listenerTwo.directResolvesOutsideNotify)
+        assertEquals(1, listenerTwo.deliveredEvents.size)
+        assertEquals("recording", listenerTwo.deliveredEvents.last().getString("phase"))
+        assertEquals(7, listenerTwo.deliveredEvents.last().getInt("sampleCount"))
+        assertTrue(plugin.isStateObserverActiveForTesting())
+
+        // Single registry state transition emits once per transition (no duplicate collectors)
+        val notifiesBeforeTransition = plugin.notifiedEvents.size
+        TrackingServiceStateRegistry.update {
+            it.copy(sampleCount = 8, lastSampleTimestampMs = 1_760_000_008_000L)
+        }
+        assertEquals(notifiesBeforeTransition + 1, plugin.notifiedEvents.size)
+        assertEquals(8, listenerTwo.deliveredEvents.last().getInt("sampleCount"))
+        assertEquals(8, listenerOne.deliveredEvents.last().getInt("sampleCount"))
+
+        // Lifecycle cleanup cancels observer cleanly
+        plugin.destroyForTest()
+        assertFalse(plugin.isStateObserverActiveForTesting())
+        TrackingServiceStateRegistry.update {
+            TrackingServiceSnapshotState(phase = TrackingServicePhase.IDLE)
+        }
+        assertEquals(notifiesBeforeTransition + 1, plugin.notifiedEvents.size)
+    }
+
+    @Test
+    fun launcherIntegrationMapsPermissionDenialDispatchedAndStopOutcomeCleanly() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val dispatchedRequest = TrackingStartRequest(sessionId = "inst-dispatch", sessionName = "Dispatch")
+        val dispatchedWhileIdle = WaylineTrackingBridgeMapper.mapStartOutcome(
+            outcome = ServiceStartOutcome.Dispatched(dispatchedRequest),
+            requestedSessionId = "inst-dispatch",
+            currentState = TrackingServiceStateRegistry.current()
+        ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Resolve
+        assertEquals(true, dispatchedWhileIdle.payload["dispatched"])
+        assertEquals(false, dispatchedWhileIdle.payload["started"])
+        assertEquals("dispatched", dispatchedWhileIdle.payload["outcome"])
+
         val outcome = TrackingServiceLauncher.startTracking(
             context = context,
             request = TrackingStartRequest(sessionId = "inst-no-perm", sessionName = "No Perm"),
@@ -156,5 +253,59 @@ class WaylineTrackingPluginIntegrationTest {
             )
             assertTrue(bridgedStop is WaylineTrackingBridgeMapper.BridgedCallOutcome.Resolve)
         }
+    }
+
+    private class RecordingWaylineTrackingPlugin : WaylineTrackingPlugin() {
+        var insideNotifyListeners = false
+        val notifiedEvents = mutableListOf<Pair<String, JSObject>>()
+
+        fun startObserverForTest(dispatcher: kotlinx.coroutines.CoroutineDispatcher) {
+            initializeStateObserver(dispatcher)
+        }
+
+        fun destroyForTest() {
+            handleOnDestroy()
+        }
+
+        override fun notifyListeners(eventName: String, data: JSObject, retainUntilConsumed: Boolean) {
+            notifiedEvents += eventName to data
+            insideNotifyListeners = true
+            try {
+                super.notifyListeners(eventName, data, retainUntilConsumed)
+            } finally {
+                insideNotifyListeners = false
+            }
+        }
+    }
+
+    private class RecordingListenerCall(
+        callbackId: String,
+        eventName: String,
+        private val plugin: RecordingWaylineTrackingPlugin
+    ) : PluginCall(
+        null,
+        WaylineTrackingBridgeMapper.PLUGIN_NAME,
+        callbackId,
+        "addListener",
+        JSObject().put("eventName", eventName)
+    ) {
+        val deliveredEvents = mutableListOf<JSObject>()
+        var directResolvesOutsideNotify = 0
+
+        override fun resolve(data: JSObject) {
+            if (!plugin.insideNotifyListeners) {
+                directResolvesOutsideNotify += 1
+            }
+            deliveredEvents += data
+        }
+
+        override fun resolve() {
+            if (!plugin.insideNotifyListeners) {
+                directResolvesOutsideNotify += 1
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        fun isReleasedCompat(): Boolean = isReleased
     }
 }

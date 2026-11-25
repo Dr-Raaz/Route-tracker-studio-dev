@@ -258,7 +258,21 @@ class WaylineTrackingBridgeMapperTest {
     @Test
     fun mapStartOutcomeAndStopOutcomeCoverAllServiceVariants() {
         val request = TrackingStartRequest(sessionId = "trk-10", sessionName = "Harbor Loop")
-        val snapshot = TrackingServiceSnapshotState(
+        val idleSnapshot = TrackingServiceSnapshotState(
+            phase = TrackingServicePhase.IDLE,
+            activeSessionId = null,
+            sampleCount = 0,
+            lastSampleTimestampMs = null,
+            isLocationAvailable = true
+        )
+        val startingSnapshot = TrackingServiceSnapshotState(
+            phase = TrackingServicePhase.STARTING,
+            activeSessionId = "trk-10",
+            sampleCount = 0,
+            lastSampleTimestampMs = null,
+            isLocationAvailable = true
+        )
+        val recordingSnapshot = TrackingServiceSnapshotState(
             phase = TrackingServicePhase.RECORDING,
             activeSessionId = "trk-10",
             sampleCount = 4,
@@ -266,76 +280,131 @@ class WaylineTrackingBridgeMapperTest {
             isLocationAvailable = true
         )
 
-        val dispatched = WaylineTrackingBridgeMapper.mapStartOutcome(
+        // Normal async dispatch while registry is still IDLE must report dispatched=true, started=false
+        val dispatchedWhileIdle = WaylineTrackingBridgeMapper.mapStartOutcome(
             ServiceStartOutcome.Dispatched(request),
             requestedSessionId = "trk-10",
-            currentState = snapshot
+            currentState = idleSnapshot
         ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Resolve
-        assertEquals(true, dispatched.payload["started"])
-        assertEquals(false, dispatched.payload["alreadyActive"])
-        assertEquals("dispatched", dispatched.payload["outcome"])
+        assertEquals(true, dispatchedWhileIdle.payload["dispatched"])
+        assertEquals(false, dispatchedWhileIdle.payload["started"])
+        assertEquals(false, dispatchedWhileIdle.payload["alreadyActive"])
+        assertEquals("dispatched", dispatchedWhileIdle.payload["outcome"])
+        assertEquals("trk-10", dispatchedWhileIdle.payload["sessionId"])
+        assertEquals("Harbor Loop", dispatchedWhileIdle.payload["sessionName"])
+        @Suppress("UNCHECKED_CAST")
+        assertEquals("idle", (dispatchedWhileIdle.payload["state"] as Map<String, Any?>)["phase"])
 
-        val sameActive = WaylineTrackingBridgeMapper.mapStartOutcome(
+        // Dispatched reports started=true only if registry already transitioned to STARTING/RECORDING for that session
+        val dispatchedWhileStarting = WaylineTrackingBridgeMapper.mapStartOutcome(
+            ServiceStartOutcome.Dispatched(request),
+            requestedSessionId = "trk-10",
+            currentState = startingSnapshot
+        ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Resolve
+        assertEquals(true, dispatchedWhileStarting.payload["dispatched"])
+        assertEquals(true, dispatchedWhileStarting.payload["started"])
+        assertEquals(false, dispatchedWhileStarting.payload["alreadyActive"])
+
+        // AlreadyActive reports started=true when registry confirms STARTING or RECORDING for the same session
+        val sameActiveStarting = WaylineTrackingBridgeMapper.mapStartOutcome(
             ServiceStartOutcome.AlreadyActive("trk-10"),
             requestedSessionId = "trk-10",
-            currentState = snapshot
+            currentState = startingSnapshot
         ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Resolve
-        assertEquals(true, sameActive.payload["started"])
-        assertEquals(true, sameActive.payload["alreadyActive"])
-        assertEquals("trk-10", sameActive.payload["activeSessionId"])
+        assertEquals(false, sameActiveStarting.payload["dispatched"])
+        assertEquals(true, sameActiveStarting.payload["started"])
+        assertEquals(true, sameActiveStarting.payload["alreadyActive"])
+        assertEquals("already_active", sameActiveStarting.payload["outcome"])
+
+        val sameActiveRecording = WaylineTrackingBridgeMapper.mapStartOutcome(
+            ServiceStartOutcome.AlreadyActive("trk-10"),
+            requestedSessionId = "trk-10",
+            currentState = recordingSnapshot
+        ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Resolve
+        assertEquals(false, sameActiveRecording.payload["dispatched"])
+        assertEquals(true, sameActiveRecording.payload["started"])
+        assertEquals(true, sameActiveRecording.payload["alreadyActive"])
+        assertEquals("trk-10", sameActiveRecording.payload["activeSessionId"])
+
+        // Stale AlreadyActive (registry is IDLE, STOPPING, ERROR, or mismatched) must NOT report started=true
+        val staleSameActiveIdle = WaylineTrackingBridgeMapper.mapStartOutcome(
+            ServiceStartOutcome.AlreadyActive("trk-10"),
+            requestedSessionId = "trk-10",
+            currentState = idleSnapshot
+        ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Resolve
+        assertEquals(false, staleSameActiveIdle.payload["dispatched"])
+        assertEquals(false, staleSameActiveIdle.payload["started"])
+        assertEquals(false, staleSameActiveIdle.payload["alreadyActive"])
+        assertEquals("not_active", staleSameActiveIdle.payload["outcome"])
+
+        val staleSameActiveStopping = WaylineTrackingBridgeMapper.mapStartOutcome(
+            ServiceStartOutcome.AlreadyActive("trk-10"),
+            requestedSessionId = "trk-10",
+            currentState = recordingSnapshot.copy(phase = TrackingServicePhase.STOPPING)
+        ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Resolve
+        assertEquals(false, staleSameActiveStopping.payload["started"])
+        assertEquals(false, staleSameActiveStopping.payload["alreadyActive"])
+        assertEquals("not_active", staleSameActiveStopping.payload["outcome"])
+
+        val staleSwitchedSession = WaylineTrackingBridgeMapper.mapStartOutcome(
+            ServiceStartOutcome.AlreadyActive("trk-10"),
+            requestedSessionId = "trk-10",
+            currentState = recordingSnapshot.copy(activeSessionId = "trk-other")
+        ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Reject
+        assertEquals(WaylineTrackingBridgeMapper.ERROR_SESSION_CONFLICT, staleSwitchedSession.code)
 
         val conflict = WaylineTrackingBridgeMapper.mapStartOutcome(
             ServiceStartOutcome.AlreadyActive("trk-10"),
             requestedSessionId = "trk-99",
-            currentState = snapshot
+            currentState = recordingSnapshot
         ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Reject
         assertEquals(WaylineTrackingBridgeMapper.ERROR_SESSION_CONFLICT, conflict.code)
 
         val permMissing = WaylineTrackingBridgeMapper.mapStartOutcome(
             ServiceStartOutcome.PermissionMissing(TrackingServiceError.PermissionMissing("No permission")),
             requestedSessionId = "trk-99",
-            currentState = snapshot
+            currentState = recordingSnapshot
         ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Reject
         assertEquals(WaylineTrackingBridgeMapper.ERROR_PERMISSION_MISSING, permMissing.code)
 
         val fgsRestricted = WaylineTrackingBridgeMapper.mapStartOutcome(
             ServiceStartOutcome.BackgroundStartRestricted(TrackingServiceError.ForegroundStartNotAllowed("Blocked")),
             requestedSessionId = "trk-99",
-            currentState = snapshot
+            currentState = recordingSnapshot
         ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Reject
         assertEquals(WaylineTrackingBridgeMapper.ERROR_FOREGROUND_START_NOT_ALLOWED, fgsRestricted.code)
 
         val invalidReq = WaylineTrackingBridgeMapper.mapStartOutcome(
             ServiceStartOutcome.InvalidRequest(TrackingServiceError.InvalidStartRequest("Invalid")),
             requestedSessionId = "trk-99",
-            currentState = snapshot
+            currentState = recordingSnapshot
         ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Reject
         assertEquals(WaylineTrackingBridgeMapper.ERROR_INVALID_START_REQUEST, invalidReq.code)
 
         val failedStart = WaylineTrackingBridgeMapper.mapStartOutcome(
             ServiceStartOutcome.Failed(TrackingServiceError.PersistenceFailure("DB locked")),
             requestedSessionId = "trk-99",
-            currentState = snapshot
+            currentState = recordingSnapshot
         ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Reject
         assertEquals(WaylineTrackingBridgeMapper.ERROR_PERSISTENCE_FAILURE, failedStart.code)
 
         val stopDispatched = WaylineTrackingBridgeMapper.mapStopOutcome(
             ServiceStopOutcome.Dispatched,
-            snapshot
+            recordingSnapshot
         ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Resolve
         assertEquals(true, stopDispatched.payload["stopped"])
         assertEquals("dispatched", stopDispatched.payload["outcome"])
 
         val stopIdle = WaylineTrackingBridgeMapper.mapStopOutcome(
             ServiceStopOutcome.ServiceNotRunning,
-            TrackingServiceSnapshotState()
+            idleSnapshot
         ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Resolve
         assertEquals(false, stopIdle.payload["stopped"])
         assertEquals("service_not_running", stopIdle.payload["outcome"])
 
         val stopFailed = WaylineTrackingBridgeMapper.mapStopOutcome(
             ServiceStopOutcome.Failed(TrackingServiceError.LocationEngineFailure("Binder failure")),
-            snapshot
+            recordingSnapshot
         ) as WaylineTrackingBridgeMapper.BridgedCallOutcome.Reject
         assertEquals(WaylineTrackingBridgeMapper.ERROR_LOCATION_ENGINE_FAILURE, stopFailed.code)
     }

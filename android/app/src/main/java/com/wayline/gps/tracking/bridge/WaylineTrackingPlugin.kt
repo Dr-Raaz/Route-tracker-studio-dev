@@ -20,6 +20,8 @@ import com.getcapacitor.annotation.Permission
 import com.wayline.gps.tracking.location.AndroidLocationSettingsInspector
 import com.wayline.gps.tracking.service.TrackingServiceLauncher
 import com.wayline.gps.tracking.service.TrackingServiceStateRegistry
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -48,7 +50,7 @@ import org.json.JSONObject
         )
     ]
 )
-class WaylineTrackingPlugin : Plugin() {
+open class WaylineTrackingPlugin : Plugin() {
 
     private var stateObserver: WaylineTrackingStateObserver? = null
     private var permissionLauncher: ActivityResultLauncher<String[]>? = null
@@ -67,11 +69,25 @@ class WaylineTrackingPlugin : Plugin() {
             handlePermissionLauncherResult(results)
         }
 
+        initializeStateObserver(Dispatchers.Main.immediate)
+    }
+
+    protected fun initializeStateObserver(
+        dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
+    ) {
+        isPluginDestroyed = false
+        val existing = stateObserver
+        if (existing != null) {
+            existing.startIfNeeded()
+            return
+        }
+
         val observer = WaylineTrackingStateObserver(
             stateFlow = TrackingServiceStateRegistry.state,
+            dispatcher = dispatcher,
             emitInitialSnapshotOnStart = false,
             onStateChanged = { payload ->
-                execute {
+                dispatchToPluginExecutor {
                     if (!isPluginDestroyed && hasListeners(WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED)) {
                         notifyListeners(
                             WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED,
@@ -81,7 +97,7 @@ class WaylineTrackingPlugin : Plugin() {
                 }
             },
             onError = { payload ->
-                execute {
+                dispatchToPluginExecutor {
                     if (!isPluginDestroyed && hasListeners(WaylineTrackingBridgeMapper.EVENT_TRACKING_ERROR)) {
                         notifyListeners(
                             WaylineTrackingBridgeMapper.EVENT_TRACKING_ERROR,
@@ -93,6 +109,18 @@ class WaylineTrackingPlugin : Plugin() {
         )
         stateObserver = observer
         observer.startIfNeeded()
+    }
+
+    protected open fun dispatchToPluginExecutor(action: () -> Unit) {
+        if (bridge != null) {
+            execute(action)
+        } else {
+            action()
+        }
+    }
+
+    internal fun isStateObserverActiveForTesting(): Boolean {
+        return stateObserver?.isObserving() == true
     }
 
     @PluginMethod
@@ -223,7 +251,10 @@ class WaylineTrackingPlugin : Plugin() {
         if (eventName == WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED && !isPluginDestroyed) {
             val snapshot = TrackingServiceStateRegistry.current()
             val payload = WaylineTrackingBridgeMapper.serializeTrackingState(snapshot)
-            call.resolve(WaylineTrackingJsonAdapter.mapToJSObject(payload))
+            notifyListeners(
+                WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED,
+                WaylineTrackingJsonAdapter.mapToJSObject(payload)
+            )
         }
     }
 

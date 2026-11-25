@@ -382,36 +382,86 @@ object WaylineTrackingBridgeMapper {
     ): BridgedCallOutcome {
         val serializedState = serializeTrackingState(currentState)
         return when (outcome) {
-            is ServiceStartOutcome.Dispatched -> BridgedCallOutcome.Resolve(
-                linkedMapOf(
-                    "started" to true,
-                    "alreadyActive" to false,
-                    "outcome" to "dispatched",
-                    "sessionId" to outcome.request.sessionId,
-                    "sessionName" to outcome.request.sessionName,
-                    "state" to serializedState
+            is ServiceStartOutcome.Dispatched -> {
+                val isConfirmedStarted = isSessionActiveInState(
+                    state = currentState,
+                    sessionId = outcome.request.sessionId
                 )
-            )
+                BridgedCallOutcome.Resolve(
+                    linkedMapOf(
+                        "dispatched" to true,
+                        "started" to isConfirmedStarted,
+                        "alreadyActive" to false,
+                        "outcome" to "dispatched",
+                        "sessionId" to outcome.request.sessionId,
+                        "sessionName" to outcome.request.sessionName,
+                        "state" to serializedState
+                    )
+                )
+            }
             is ServiceStartOutcome.AlreadyActive -> {
                 if (outcome.activeSessionId == requestedSessionId) {
-                    BridgedCallOutcome.Resolve(
-                        linkedMapOf(
-                            "started" to true,
-                            "alreadyActive" to true,
-                            "outcome" to "already_active",
-                            "sessionId" to outcome.activeSessionId,
-                            "activeSessionId" to outcome.activeSessionId,
-                            "state" to serializedState
+                    if (isSessionActiveInState(currentState, outcome.activeSessionId)) {
+                        BridgedCallOutcome.Resolve(
+                            linkedMapOf(
+                                "dispatched" to false,
+                                "started" to true,
+                                "alreadyActive" to true,
+                                "outcome" to "already_active",
+                                "sessionId" to outcome.activeSessionId,
+                                "activeSessionId" to outcome.activeSessionId,
+                                "state" to serializedState
+                            )
                         )
-                    )
+                    } else if (
+                        isAnySessionActiveInState(currentState) &&
+                        currentState.activeSessionId != requestedSessionId
+                    ) {
+                        val conflictingId = currentState.activeSessionId!!
+                        val message = "Tracking session '$conflictingId' is already active."
+                        BridgedCallOutcome.Reject(
+                            code = ERROR_SESSION_CONFLICT,
+                            message = message,
+                            data = linkedMapOf(
+                                "outcome" to "session_conflict",
+                                "activeSessionId" to conflictingId,
+                                "requestedSessionId" to requestedSessionId,
+                                "error" to linkedMapOf(
+                                    "code" to ERROR_SESSION_CONFLICT,
+                                    "message" to message
+                                ),
+                                "state" to serializedState
+                            )
+                        )
+                    } else {
+                        BridgedCallOutcome.Resolve(
+                            linkedMapOf(
+                                "dispatched" to false,
+                                "started" to false,
+                                "alreadyActive" to false,
+                                "outcome" to "not_active",
+                                "sessionId" to requestedSessionId,
+                                "activeSessionId" to currentState.activeSessionId,
+                                "state" to serializedState
+                            )
+                        )
+                    }
                 } else {
-                    val message = "Tracking session '${outcome.activeSessionId}' is already active."
+                    val conflictingId = if (
+                        isAnySessionActiveInState(currentState) &&
+                        currentState.activeSessionId != null
+                    ) {
+                        currentState.activeSessionId!!
+                    } else {
+                        outcome.activeSessionId
+                    }
+                    val message = "Tracking session '$conflictingId' is already active."
                     BridgedCallOutcome.Reject(
                         code = ERROR_SESSION_CONFLICT,
                         message = message,
                         data = linkedMapOf(
                             "outcome" to "session_conflict",
-                            "activeSessionId" to outcome.activeSessionId,
+                            "activeSessionId" to conflictingId,
                             "requestedSessionId" to requestedSessionId,
                             "error" to linkedMapOf(
                                 "code" to ERROR_SESSION_CONFLICT,
@@ -551,6 +601,19 @@ object WaylineTrackingBridgeMapper {
         serialized["phase"] = serializePhase(snapshot.phase)
         serialized["activeSessionId"] = snapshot.activeSessionId
         return serialized
+    }
+
+    private fun isSessionActiveInState(
+        state: TrackingServiceSnapshotState,
+        sessionId: String
+    ): Boolean {
+        return isAnySessionActiveInState(state) && state.activeSessionId == sessionId
+    }
+
+    private fun isAnySessionActiveInState(state: TrackingServiceSnapshotState): Boolean {
+        return (state.phase == TrackingServicePhase.STARTING ||
+            state.phase == TrackingServicePhase.RECORDING) &&
+            state.activeSessionId != null
     }
 
     private fun defaultMessageForErrorCode(code: String): String {
