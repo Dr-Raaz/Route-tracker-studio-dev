@@ -21,6 +21,7 @@ import com.wayline.gps.tracking.location.NativeLocationMeasurement
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -59,6 +60,15 @@ class TrackingServiceController(
 
     @GuardedBy("stateLock")
     private var acceptingSamplesForSessionId: String? = null
+
+    @GuardedBy("stateLock")
+    private var drainingWritesForSessionId: String? = null
+
+    @GuardedBy("stateLock")
+    private var writeGeneration: Long = 0L
+
+    @GuardedBy("stateLock")
+    private val pendingAcceptedWrites = LinkedHashSet<CompletableDeferred<Unit>>()
 
     @GuardedBy("stateLock")
     private var persistedSampleCount: Int = 0
@@ -143,6 +153,8 @@ class TrackingServiceController(
                 activeSessionStartedAtMs = 0L
                 persistedSampleCount = 0
                 acceptingSamplesForSessionId = null
+                drainingWritesForSessionId = null
+                writeGeneration += 1L
                 stopRequestedBeforeStartFinished = false
                 pendingStopTargetStatus = null
                 stateRegistry.update {
@@ -296,6 +308,8 @@ class TrackingServiceController(
                             activeSessionName = session.name
                             activeSessionStartedAtMs = session.startedAt
                             persistedSampleCount = session.sampleCount
+                            writeGeneration += 1L
+                            drainingWritesForSessionId = session.id
                             acceptingSamplesForSessionId = session.id
                             phase = TrackingServicePhase.RECORDING
                             null
@@ -490,8 +504,13 @@ class TrackingServiceController(
                     return@withLock SessionStopOutcome.NotRunning
                 }
 
-                // Acquire writeMutex after clearing acceptingSamplesForSessionId so any in-flight
-                // sample accepted before stop drains cleanly, while post-stop callbacks are rejected.
+                // Drain any measurement accepted before stop was requested, then prevent further
+                // sample writes before acquiring writeMutex to finalize the session cleanly.
+                awaitPendingAcceptedWrites()
+                synchronized(stateLock) {
+                    drainingWritesForSessionId = null
+                }
+
                 val finalizeResult = writeMutex.withLock {
                     finalizeSessionInRepository(
                         sessionId = resolvedId,
@@ -555,6 +574,10 @@ class TrackingServiceController(
                     }
                     if (shouldFinalizeAsInterrupted) {
                         val startedAt = synchronized(stateLock) { activeSessionStartedAtMs }
+                        awaitPendingAcceptedWrites()
+                        synchronized(stateLock) {
+                            drainingWritesForSessionId = null
+                        }
                         val finalizeResult = writeMutex.withLock {
                             finalizeSessionInRepository(
                                 sessionId = sessionToInterrupt,
@@ -578,6 +601,8 @@ class TrackingServiceController(
     private fun handleIncomingMeasurement(measurement: NativeLocationMeasurement) {
         val targetSessionId: String
         val sessionNameSnapshot: String?
+        val expectedGeneration: Long
+        val writeDone: CompletableDeferred<Unit>
         synchronized(stateLock) {
             val activeId = acceptingSamplesForSessionId
             if (activeId == null || phase != TrackingServicePhase.RECORDING) {
@@ -585,65 +610,91 @@ class TrackingServiceController(
             }
             targetSessionId = activeId
             sessionNameSnapshot = activeSessionName
+            expectedGeneration = writeGeneration
+            writeDone = CompletableDeferred()
+            pendingAcceptedWrites.add(writeDone)
         }
 
-        serviceScope.launch {
-            try {
-                val updatedCount = writeMutex.withLock {
-                    val stillAccepting = synchronized(stateLock) {
-                        acceptingSamplesForSessionId == targetSessionId &&
-                            phase == TrackingServicePhase.RECORDING
-                    }
-                    if (!stillAccepting) {
-                        return@withLock null
-                    }
-                    val sample = LocationSampleMapper.toNewGpsSample(measurement)
-                    val result = repository.appendSample(targetSessionId, sample)
-                    result.totalSessionSampleCount
-                } ?: return@launch
+        try {
+            val job = serviceScope.launch {
+                try {
+                    val updatedCount = writeMutex.withLock {
+                        val stillAccepting = synchronized(stateLock) {
+                            writeGeneration == expectedGeneration &&
+                                drainingWritesForSessionId == targetSessionId &&
+                                (phase == TrackingServicePhase.RECORDING || phase == TrackingServicePhase.STOPPING)
+                        }
+                        if (!stillAccepting) {
+                            return@withLock null
+                        }
+                        val sample = LocationSampleMapper.toNewGpsSample(measurement)
+                        val result = repository.appendSample(targetSessionId, sample)
+                        result.totalSessionSampleCount
+                    } ?: return@launch
 
-                var shouldNotify = false
-                var availableNow = true
-                synchronized(stateLock) {
-                    if (acceptingSamplesForSessionId == targetSessionId && phase == TrackingServicePhase.RECORDING) {
-                        persistedSampleCount = updatedCount
-                        shouldNotify = true
-                    }
-                }
-                if (shouldNotify) {
-                    stateRegistry.update { state ->
-                        availableNow = state.isLocationAvailable
-                        if (state.activeSessionId == targetSessionId) {
-                            state.copy(
-                                sampleCount = updatedCount,
-                                lastSampleTimestampMs = measurement.timestampMs,
-                                lastError = if (state.lastError is TrackingServiceError.PersistenceFailure) {
-                                    null
-                                } else {
-                                    state.lastError
-                                }
-                            )
-                        } else {
-                            state
+                    var shouldNotify = false
+                    var availableNow = true
+                    synchronized(stateLock) {
+                        if (writeGeneration == expectedGeneration && drainingWritesForSessionId == targetSessionId) {
+                            persistedSampleCount = updatedCount
+                            shouldNotify = acceptingSamplesForSessionId == targetSessionId &&
+                                phase == TrackingServicePhase.RECORDING
                         }
                     }
-                    onNotificationUpdate(sessionNameSnapshot, updatedCount, availableNow)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (missing: SessionNotFoundException) {
-                val error = TrackingServiceError.PersistenceFailure(
-                    message = missing.message ?: "Active tracking session '$targetSessionId' was removed.",
-                    cause = missing
-                )
-                handleFatalRuntimeInterruption(error)
-            } catch (storage: TrackingStorageException) {
-                recordNonInterruptingError(
-                    TrackingServiceError.PersistenceFailure(
-                        message = storage.message ?: "Failed to persist GPS sample to Room.",
-                        cause = storage
+                    if (shouldNotify) {
+                        stateRegistry.update { state ->
+                            availableNow = state.isLocationAvailable
+                            if (state.activeSessionId == targetSessionId) {
+                                state.copy(
+                                    sampleCount = updatedCount,
+                                    lastSampleTimestampMs = measurement.timestampMs,
+                                    lastError = if (state.lastError is TrackingServiceError.PersistenceFailure) {
+                                        null
+                                    } else {
+                                        state.lastError
+                                    }
+                                )
+                            } else {
+                                state
+                            }
+                        }
+                        onNotificationUpdate(sessionNameSnapshot, updatedCount, availableNow)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (missing: SessionNotFoundException) {
+                    val error = TrackingServiceError.PersistenceFailure(
+                        message = missing.message ?: "Active tracking session '$targetSessionId' was removed.",
+                        cause = missing
                     )
-                )
+                    handleFatalRuntimeInterruption(error)
+                } catch (storage: TrackingStorageException) {
+                    recordNonInterruptingError(
+                        TrackingServiceError.PersistenceFailure(
+                            message = storage.message ?: "Failed to persist GPS sample to Room.",
+                            cause = storage
+                        )
+                    )
+                } finally {
+                    synchronized(stateLock) {
+                        pendingAcceptedWrites.remove(writeDone)
+                    }
+                    writeDone.complete(Unit)
+                }
+            }
+            job.invokeOnCompletion {
+                synchronized(stateLock) {
+                    pendingAcceptedWrites.remove(writeDone)
+                }
+                writeDone.complete(Unit)
+            }
+        } catch (t: Throwable) {
+            synchronized(stateLock) {
+                pendingAcceptedWrites.remove(writeDone)
+            }
+            writeDone.complete(Unit)
+            if (t !is CancellationException) {
+                throw t
             }
         }
     }
@@ -718,6 +769,10 @@ class TrackingServiceController(
         val sessionIdToInterrupt = beginImmediateTeardown()
         serviceScope.launch {
             lifecycleMutex.withLock {
+                synchronized(stateLock) {
+                    drainingWritesForSessionId = null
+                    writeGeneration += 1L
+                }
                 if (sessionIdToInterrupt != null) {
                     val startedAt = synchronized(stateLock) { activeSessionStartedAtMs }
                     val finalizeResult = writeMutex.withLock {
@@ -735,6 +790,18 @@ class TrackingServiceController(
                 resetToErrorLockedState(error)
                 onFatalInterruption(error)
             }
+        }
+    }
+
+    private suspend fun awaitPendingAcceptedWrites() {
+        while (true) {
+            val snapshot = synchronized(stateLock) {
+                pendingAcceptedWrites.toList()
+            }
+            if (snapshot.isEmpty()) {
+                return
+            }
+            snapshot.awaitAll()
         }
     }
 
@@ -787,16 +854,20 @@ class TrackingServiceController(
     }
 
     private fun resetToIdleLockedState(clearTransientError: Boolean) {
-        synchronized(stateLock) {
+        val staleWrites = synchronized(stateLock) {
             phase = TrackingServicePhase.IDLE
             activeSessionId = null
             activeSessionName = null
             activeSessionStartedAtMs = 0L
             acceptingSamplesForSessionId = null
+            drainingWritesForSessionId = null
+            writeGeneration += 1L
             persistedSampleCount = 0
             stopRequestedBeforeStartFinished = false
             pendingStopTargetStatus = null
+            pendingAcceptedWrites.toList().also { pendingAcceptedWrites.clear() }
         }
+        staleWrites.forEach { it.complete(Unit) }
         stateRegistry.update {
             TrackingServiceSnapshotState(
                 phase = TrackingServicePhase.IDLE,
@@ -806,16 +877,20 @@ class TrackingServiceController(
     }
 
     private fun resetToErrorLockedState(error: TrackingServiceError) {
-        synchronized(stateLock) {
+        val staleWrites = synchronized(stateLock) {
             phase = TrackingServicePhase.ERROR
             activeSessionId = null
             activeSessionName = null
             activeSessionStartedAtMs = 0L
             acceptingSamplesForSessionId = null
+            drainingWritesForSessionId = null
+            writeGeneration += 1L
             persistedSampleCount = 0
             stopRequestedBeforeStartFinished = false
             pendingStopTargetStatus = null
+            pendingAcceptedWrites.toList().also { pendingAcceptedWrites.clear() }
         }
+        staleWrites.forEach { it.complete(Unit) }
         stateRegistry.update {
             TrackingServiceSnapshotState(
                 phase = TrackingServicePhase.ERROR,
