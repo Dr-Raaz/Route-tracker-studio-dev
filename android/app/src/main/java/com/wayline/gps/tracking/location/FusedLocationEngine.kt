@@ -69,42 +69,61 @@ class FusedLocationEngine(
         }
 
         val currentGeneration: Long
+        var earlyRejectionError: LocationEngineError? = null
+        var transitionedToError = false
+        var transitionedToStarting = false
+        val listenerSnapshot: LocationEngineListener?
+
         synchronized(lock) {
-            if (state == LocationEngineState.STARTING || state == LocationEngineState.ACTIVE) {
-                val error = LocationEngineError.AlreadyRunning(
-                    "Fused location engine is already running."
-                )
-                listener?.onError(error)
-                return LocationEngineStartResult.Rejected(error)
+            listenerSnapshot = listener
+            when {
+                state == LocationEngineState.STARTING || state == LocationEngineState.ACTIVE -> {
+                    earlyRejectionError = LocationEngineError.AlreadyRunning(
+                        "Fused location engine is already running."
+                    )
+                    currentGeneration = generation
+                }
+                !permissionChecker.hasLocationPermission() -> {
+                    earlyRejectionError = LocationEngineError.PermissionDenied(
+                        "Location permission (ACCESS_FINE_LOCATION or ACCESS_COARSE_LOCATION) is not granted."
+                    )
+                    transitionedToError = setStateLocked(LocationEngineState.ERROR)
+                    currentGeneration = generation
+                }
+                else -> {
+                    generation += 1L
+                    currentGeneration = generation
+                    transitionedToStarting = setStateLocked(LocationEngineState.STARTING)
+                }
             }
-            if (!permissionChecker.hasLocationPermission()) {
-                val error = LocationEngineError.PermissionDenied(
-                    "Location permission (ACCESS_FINE_LOCATION or ACCESS_COARSE_LOCATION) is not granted."
-                )
-                transitionStateLocked(LocationEngineState.ERROR)
-                listener?.onError(error)
-                return LocationEngineStartResult.Rejected(error)
+        }
+
+        if (earlyRejectionError != null) {
+            if (transitionedToError) {
+                listenerSnapshot?.onStateChanged(LocationEngineState.ERROR)
             }
-            generation += 1L
-            currentGeneration = generation
-            transitionStateLocked(LocationEngineState.STARTING)
+            listenerSnapshot?.onError(earlyRejectionError!!)
+            return LocationEngineStartResult.Rejected(earlyRejectionError!!)
+        }
+
+        if (transitionedToStarting) {
+            listenerSnapshot?.onStateChanged(LocationEngineState.STARTING)
         }
 
         val locationEnabled = settingsInspector.isLocationEnabled()
         if (!locationEnabled) {
             val observedAt = clockMs()
-            synchronized(lock) {
-                if (generation == currentGeneration) {
-                    listener?.onAvailabilityChanged(
-                        LocationAvailabilityStatus(isLocationAvailable = false, observedAtMs = observedAt)
-                    )
-                    listener?.onError(
-                        LocationEngineError.LocationServicesDisabled(
-                            "Device location services are currently disabled."
-                        )
-                    )
-                }
+            val availabilityListener = synchronized(lock) {
+                if (generation == currentGeneration && state == LocationEngineState.STARTING) listener else null
             }
+            availabilityListener?.onAvailabilityChanged(
+                LocationAvailabilityStatus(isLocationAvailable = false, observedAtMs = observedAt)
+            )
+            availabilityListener?.onError(
+                LocationEngineError.LocationServicesDisabled(
+                    "Device location services are currently disabled."
+                )
+            )
         }
 
         val registrationResult = try {
@@ -141,23 +160,32 @@ class FusedLocationEngine(
                     cause = failure
                 )
             }
+            var errorStateChanged = false
+            var currentListener: LocationEngineListener? = null
             synchronized(lock) {
                 if (generation == currentGeneration) {
                     activeSubscription = null
-                    transitionStateLocked(LocationEngineState.ERROR)
-                    listener?.onError(error)
+                    errorStateChanged = setStateLocked(LocationEngineState.ERROR)
+                    currentListener = listener
                 }
             }
+            if (errorStateChanged) {
+                currentListener?.onStateChanged(LocationEngineState.ERROR)
+            }
+            currentListener?.onError(error)
             return LocationEngineStartResult.Rejected(error)
         }
 
         var stoppedDuringRegistration = false
+        var activeStateChanged = false
+        var activeListener: LocationEngineListener? = null
         synchronized(lock) {
             if (generation != currentGeneration || state != LocationEngineState.STARTING) {
                 stoppedDuringRegistration = true
             } else {
                 activeSubscription = subscription
-                transitionStateLocked(LocationEngineState.ACTIVE)
+                activeStateChanged = setStateLocked(LocationEngineState.ACTIVE)
+                activeListener = listener
             }
         }
 
@@ -168,6 +196,9 @@ class FusedLocationEngine(
             )
         }
 
+        if (activeStateChanged) {
+            activeListener?.onStateChanged(LocationEngineState.ACTIVE)
+        }
         return LocationEngineStartResult.Started(
             config = validatedConfig,
             locationServicesEnabled = locationEnabled
@@ -176,26 +207,33 @@ class FusedLocationEngine(
 
     fun stop() {
         val subscriptionToRemove: LocationClientSubscription?
+        val stoppedStateChanged: Boolean
+        val currentListener: LocationEngineListener?
         synchronized(lock) {
             generation += 1L
             subscriptionToRemove = activeSubscription
             activeSubscription = null
-            if (state != LocationEngineState.IDLE) {
-                transitionStateLocked(LocationEngineState.STOPPED)
-            }
-        }
-        subscriptionToRemove?.unregister()
-    }
-
-    private fun handleLocations(callbackGeneration: Long, measurements: List<NativeLocationMeasurement>) {
-        val currentListener: LocationEngineListener?
-        synchronized(lock) {
-            if (generation != callbackGeneration || state != LocationEngineState.ACTIVE) {
-                return
+            stoppedStateChanged = if (state != LocationEngineState.IDLE) {
+                setStateLocked(LocationEngineState.STOPPED)
+            } else {
+                false
             }
             currentListener = listener
         }
-        currentListener ?: return
+        subscriptionToRemove?.unregister()
+        if (stoppedStateChanged) {
+            currentListener?.onStateChanged(LocationEngineState.STOPPED)
+        }
+    }
+
+    private fun handleLocations(callbackGeneration: Long, measurements: List<NativeLocationMeasurement>) {
+        val currentListener = synchronized(lock) {
+            if (generation != callbackGeneration || state != LocationEngineState.ACTIVE) {
+                return
+            }
+            listener
+        } ?: return
+
         for (measurement in measurements) {
             // Re-check generation before dispatching each item in case stop() happens mid-batch.
             val stillActive = synchronized(lock) {
@@ -208,18 +246,20 @@ class FusedLocationEngine(
 
     private fun handleAvailability(callbackGeneration: Long, isAvailable: Boolean) {
         val observedAt = clockMs()
-        val currentListener: LocationEngineListener?
-        synchronized(lock) {
+        val currentListener = synchronized(lock) {
             if (generation != callbackGeneration || state != LocationEngineState.ACTIVE) {
                 return
             }
-            currentListener = listener
+            listener
         }
         currentListener?.onAvailabilityChanged(
             LocationAvailabilityStatus(isLocationAvailable = isAvailable, observedAtMs = observedAt)
         )
         if (!isAvailable && !settingsInspector.isLocationEnabled()) {
-            currentListener?.onError(
+            val errorListener = synchronized(lock) {
+                if (generation == callbackGeneration && state == LocationEngineState.ACTIVE) listener else null
+            }
+            errorListener?.onError(
                 LocationEngineError.LocationServicesDisabled(
                     "Device location services were disabled while tracking."
                 )
@@ -230,6 +270,7 @@ class FusedLocationEngine(
     private fun handleAsyncFailure(callbackGeneration: Long, failure: Throwable) {
         val subscriptionToRemove: LocationClientSubscription?
         val currentListener: LocationEngineListener?
+        val errorStateChanged: Boolean
         synchronized(lock) {
             if (generation != callbackGeneration) {
                 return
@@ -237,7 +278,7 @@ class FusedLocationEngine(
             generation += 1L
             subscriptionToRemove = activeSubscription
             activeSubscription = null
-            transitionStateLocked(LocationEngineState.ERROR)
+            errorStateChanged = setStateLocked(LocationEngineState.ERROR)
             currentListener = listener
         }
         subscriptionToRemove?.unregister()
@@ -253,6 +294,9 @@ class FusedLocationEngine(
                 cause = failure
             )
         }
+        if (errorStateChanged) {
+            currentListener?.onStateChanged(LocationEngineState.ERROR)
+        }
         currentListener?.onError(error)
     }
 
@@ -262,10 +306,11 @@ class FusedLocationEngine(
     }
 
     @GuardedBy("lock")
-    private fun transitionStateLocked(newState: LocationEngineState) {
-        if (state != newState) {
-            state = newState
-            listener?.onStateChanged(newState)
+    private fun setStateLocked(newState: LocationEngineState): Boolean {
+        if (state == newState) {
+            return false
         }
+        state = newState
+        return true
     }
 }

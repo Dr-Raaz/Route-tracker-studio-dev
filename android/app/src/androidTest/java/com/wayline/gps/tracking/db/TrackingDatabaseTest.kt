@@ -358,4 +358,37 @@ class TrackingDatabaseTest {
         assertNull(repository.getSession("jrn-active-1"))
         assertFalse(repository.deleteSession("jrn-active-1"))
     }
+
+    @Test
+    fun finalizeSessionRoomTransactionUpdatesFieldsAndProtectsCompleted() = runTest {
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-atomic-fin",
+                name = "Atomic Room Finalize",
+                status = TrackingSessionStatus.RECORDING,
+                createdAt = 1_760_000_000_000L,
+                startedAt = 1_760_000_000_000L
+            )
+        )
+
+        val completed = repository.finalizeSession(
+            sessionId = "jrn-atomic-fin",
+            status = TrackingSessionStatus.COMPLETED,
+            endedAt = 1_760_000_045_000L
+        )
+        assertEquals(TrackingSessionStatus.COMPLETED, completed.status)
+        assertEquals(1_760_000_045_000L, completed.endedAt)
+        assertEquals(45_000L, completed.durationMs)
+        assertEquals(1_760_000_045_000L, completed.updatedAt)
+
+        // Subsequent teardown INTERRUPTED finalization must not overwrite COMPLETED
+        val postDestroy = repository.finalizeSession(
+            sessionId = "jrn-atomic-fin",
+            status = TrackingSessionStatus.INTERRUPTED,
+            endedAt = 1_760_000_090_000L
+        )
+        assertEquals(TrackingSessionStatus.COMPLETED, postDestroy.status)
+        assertEquals(1_760_000_045_000L, postDestroy.endedAt)
+        assertEquals(45_000L, postDestroy.durationMs)
+    }
 }

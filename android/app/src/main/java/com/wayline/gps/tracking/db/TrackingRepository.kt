@@ -90,6 +90,32 @@ class TrackingRepository internal constructor(
         }
     }
 
+    suspend fun finalizeSession(
+        sessionId: String,
+        status: TrackingSessionStatus,
+        endedAt: Long = clockMs(),
+        startedAtHintMs: Long? = null
+    ): TrackingSession {
+        val id = requireValidSessionId(sessionId)
+        if (status != TrackingSessionStatus.COMPLETED && status != TrackingSessionStatus.INTERRUPTED) {
+            throw InvalidTrackingDataException(
+                "finalizeSession requires COMPLETED or INTERRUPTED status (was '${status.wireValue}')."
+            )
+        }
+        if (endedAt <= 0L) {
+            throw InvalidTrackingDataException("Session endedAt must be positive when finalizing.")
+        }
+        return withContext(ioDispatcher) {
+            localStore.finalizeSession(
+                sessionId = id,
+                status = status,
+                endedAt = endedAt,
+                startedAtHintMs = startedAtHintMs,
+                updatedAt = endedAt
+            )
+        }
+    }
+
     suspend fun updateSessionMetadata(
         sessionId: String,
         update: TrackingSessionMetadataUpdate

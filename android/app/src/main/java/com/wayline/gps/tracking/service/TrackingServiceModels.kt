@@ -99,6 +99,10 @@ sealed class SessionStartOutcome {
         val error: TrackingServiceError.InvalidStartRequest
     ) : SessionStartOutcome()
 
+    data class Cancelled(
+        val reason: String
+    ) : SessionStartOutcome()
+
     data class Failed(
         val error: TrackingServiceError
     ) : SessionStartOutcome()
@@ -136,4 +140,12 @@ sealed class ServiceStartOutcome {
     data class Failed(
         val error: TrackingServiceError
     ) : ServiceStartOutcome()
+}
+
+sealed class ServiceStopOutcome {
+    data object Dispatched : ServiceStopOutcome()
+    data object ServiceNotRunning : ServiceStopOutcome()
+    data class Failed(
+        val error: TrackingServiceError
+    ) : ServiceStopOutcome()
 }

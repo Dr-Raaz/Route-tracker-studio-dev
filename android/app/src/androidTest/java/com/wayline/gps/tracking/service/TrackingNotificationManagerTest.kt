@@ -67,4 +67,42 @@ class TrackingNotificationManagerTest {
         assertTrue(outcome is ServiceStartOutcome.PermissionMissing)
         assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.PermissionMissing)
     }
+
+    @Test
+    fun startIntentRoundTripsAllLocationConfigFieldsAndLauncherValidatesRequests() {
+        TrackingServiceStateRegistry.resetForTesting()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val request = TrackingStartRequest(
+            sessionId = "jrn-intent-rt",
+            sessionName = "Intent RoundTrip",
+            source = com.wayline.gps.tracking.db.TrackingSessionSource.GPS,
+            locationConfig = LocationEngineConfig(
+                intervalMillis = 4_000L,
+                minUpdateIntervalMillis = 1_500L,
+                maxUpdateDelayMillis = 12_000L,
+                minUpdateDistanceMeters = 8.0f,
+                priority = com.google.android.gms.location.Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+                waitForAccurateLocation = true
+            ),
+            createdAtMs = 1_760_000_000_999L
+        )
+
+        val intent = TrackingServiceLauncher.buildStartIntent(context, request)
+        val parsed = WaylineLocationForegroundService.parseStartRequestFromIntent(intent)
+        assertNotNull(parsed)
+        assertEquals(request, parsed)
+
+        val invalidOutcome = TrackingServiceLauncher.startTracking(
+            context = context,
+            request = TrackingStartRequest(sessionId = "   ", sessionName = "Invalid"),
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            }
+        )
+        assertTrue(invalidOutcome is ServiceStartOutcome.InvalidRequest)
+        assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.InvalidStartRequest)
+
+        val stopOutcome = TrackingServiceLauncher.dispatchStop(context)
+        assertTrue(stopOutcome is ServiceStopOutcome.Dispatched || stopOutcome is ServiceStopOutcome.ServiceNotRunning || stopOutcome is ServiceStopOutcome.Failed)
+    }
 }

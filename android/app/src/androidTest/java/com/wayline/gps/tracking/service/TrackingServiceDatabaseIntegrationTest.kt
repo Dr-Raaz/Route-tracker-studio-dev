@@ -117,8 +117,104 @@ class TrackingServiceDatabaseIntegrationTest {
         controllerScope.cancel()
     }
 
+    @Test
+    fun sharedPreferencesConfigStorePersistsFullConfigAndClearsOnCompletion() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val configStore = SharedPreferencesTrackingConfigStore(context)
+        configStore.clearAll()
+
+        var now = 1_760_000_000_000L
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            settingsInspector = object : LocationSettingsInspector {
+                override fun isLocationEnabled(): Boolean = true
+            },
+            clockMs = { now }
+        )
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controllerRepository = TrackingRepository(
+            database = database,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { now }
+        )
+        val customConfig = LocationEngineConfig(
+            intervalMillis = 2_000L,
+            minUpdateIntervalMillis = 1_000L,
+            maxUpdateDelayMillis = 10_000L,
+            minUpdateDistanceMeters = 4.5f,
+            priority = com.google.android.gms.location.Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+            waitForAccurateLocation = true
+        )
+
+        val initialController = TrackingServiceController(
+            repository = controllerRepository,
+            locationEngine = engine,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore
+        )
+
+        assertTrue(
+            initialController.startSession(
+                TrackingStartRequest(
+                    sessionId = "jrn-prefs-1",
+                    sessionName = "Config Persist",
+                    locationConfig = customConfig
+                )
+            ) is SessionStartOutcome.Started
+        )
+
+        val reloaded = configStore.loadConfig("jrn-prefs-1")
+        assertNotNull(reloaded)
+        assertEquals(customConfig, reloaded)
+
+        // Simulate service process recreation by instantiating a fresh controller reading the same DB + prefs
+        controllerScope.cancel()
+        val recoveryGateway = FakeGateway()
+        val recoveryEngine = FusedLocationEngine(
+            clientGateway = recoveryGateway,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            settingsInspector = object : LocationSettingsInspector {
+                override fun isLocationEnabled(): Boolean = true
+            },
+            clockMs = { now }
+        )
+        val recoveryScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val recoveryController = TrackingServiceController(
+            repository = controllerRepository,
+            locationEngine = recoveryEngine,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            serviceScope = recoveryScope,
+            clockMs = { now },
+            configStore = configStore
+        )
+
+        val recovered = recoveryController.recoverUnfinishedRecordingSession()
+        assertTrue(recovered is SessionStartOutcome.Started)
+        assertEquals(customConfig, recoveryGateway.lastConfig)
+
+        now += 10_000L
+        assertTrue(recoveryController.stopSession(TrackingSessionStatus.COMPLETED) is SessionStopOutcome.Stopped)
+        assertEquals(null, configStore.loadConfig("jrn-prefs-1"))
+
+        recoveryScope.cancel()
+        configStore.clearAll()
+    }
+
     private class FakeGateway : LocationClientGateway {
         var unregisterCount = 0
+        var lastConfig: LocationEngineConfig? = null
         private var onLocationsCb: ((List<NativeLocationMeasurement>) -> Unit)? = null
 
         override suspend fun registerUpdates(
@@ -127,6 +223,7 @@ class TrackingServiceDatabaseIntegrationTest {
             onAvailability: (Boolean) -> Unit,
             onFailure: (Throwable) -> Unit
         ): Result<LocationClientSubscription> {
+            lastConfig = config
             onLocationsCb = onLocations
             return Result.success(
                 object : LocationClientSubscription {

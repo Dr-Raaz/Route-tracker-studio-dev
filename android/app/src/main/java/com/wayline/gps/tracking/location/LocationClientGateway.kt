@@ -2,9 +2,13 @@ package com.wayline.gps.tracking.location
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.LocationManager
+import android.os.Build
 import android.os.Looper
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
@@ -16,6 +20,7 @@ import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
+import java.util.concurrent.atomic.AtomicBoolean
 
 interface LocationPermissionChecker {
     fun hasLocationPermission(): Boolean
@@ -23,6 +28,14 @@ interface LocationPermissionChecker {
 
 interface LocationSettingsInspector {
     fun isLocationEnabled(): Boolean
+}
+
+fun interface LocationSettingsChangeSubscription {
+    fun unregister()
+}
+
+interface LocationSettingsMonitor {
+    fun observeLocationSettingsChanges(onSettingsChanged: () -> Unit): LocationSettingsChangeSubscription
 }
 
 interface LocationClientSubscription {
@@ -69,6 +82,56 @@ class AndroidLocationSettingsInspector(
     }
 }
 
+class AndroidLocationSettingsMonitor(
+    context: Context
+) : LocationSettingsMonitor {
+    private val appContext = context.applicationContext
+
+    override fun observeLocationSettingsChanges(
+        onSettingsChanged: () -> Unit
+    ): LocationSettingsChangeSubscription {
+        val filter = IntentFilter().apply {
+            addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                addAction(LocationManager.MODE_CHANGED_ACTION)
+            }
+        }
+        val unregistered = AtomicBoolean(false)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val action = intent?.action ?: return
+                val isLocationSettingsAction = action == LocationManager.PROVIDERS_CHANGED_ACTION ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                        action == LocationManager.MODE_CHANGED_ACTION)
+                if (isLocationSettingsAction && !unregistered.get()) {
+                    onSettingsChanged()
+                }
+            }
+        }
+
+        val registered = runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            true
+        }.getOrDefault(false)
+
+        if (!registered) {
+            unregistered.set(true)
+            return LocationSettingsChangeSubscription {}
+        }
+
+        return LocationSettingsChangeSubscription {
+            if (unregistered.compareAndSet(false, true)) {
+                runCatching { appContext.unregisterReceiver(receiver) }
+            }
+        }
+    }
+}
+
 object FusedLocationRequestFactory {
     fun build(config: LocationEngineConfig): LocationRequest {
         val valid = config.validate()
@@ -85,6 +148,8 @@ class PlayServicesLocationClientGateway(
     context: Context,
     private val fusedClient: FusedLocationProviderClient = LocationServices.getFusedLocationProviderClient(context.applicationContext),
     private val looper: Looper = Looper.getMainLooper(),
+    private val settingsInspector: LocationSettingsInspector = AndroidLocationSettingsInspector(context.applicationContext),
+    private val settingsMonitor: LocationSettingsMonitor = AndroidLocationSettingsMonitor(context.applicationContext),
     private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) : LocationClientGateway {
 
@@ -112,24 +177,37 @@ class PlayServicesLocationClientGateway(
             }
         }
 
+        val settingsSubscription = runCatching {
+            settingsMonitor.observeLocationSettingsChanges {
+                onAvailability(settingsInspector.isLocationEnabled())
+            }
+        }.getOrNull()
+
         return try {
             fusedClient.requestLocationUpdates(request, callback, looper).await()
+            val cleanedUp = AtomicBoolean(false)
             Result.success(
                 object : LocationClientSubscription {
                     override fun unregister() {
-                        runCatching { fusedClient.removeLocationUpdates(callback) }
+                        if (cleanedUp.compareAndSet(false, true)) {
+                            runCatching { fusedClient.removeLocationUpdates(callback) }
+                            runCatching { settingsSubscription?.unregister() }
+                        }
                     }
                 }
             )
         } catch (cancelled: CancellationException) {
             runCatching { fusedClient.removeLocationUpdates(callback) }
+            runCatching { settingsSubscription?.unregister() }
             throw cancelled
         } catch (security: SecurityException) {
             runCatching { fusedClient.removeLocationUpdates(callback) }
+            runCatching { settingsSubscription?.unregister() }
             onFailure(security)
             Result.failure(security)
         } catch (failure: Throwable) {
             runCatching { fusedClient.removeLocationUpdates(callback) }
+            runCatching { settingsSubscription?.unregister() }
             Result.failure(failure)
         }
     }

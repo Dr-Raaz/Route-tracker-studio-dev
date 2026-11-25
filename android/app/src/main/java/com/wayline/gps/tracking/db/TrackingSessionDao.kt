@@ -39,6 +39,24 @@ interface TrackingSessionDao {
     @Query(
         """
         UPDATE tracking_sessions
+        SET status = :status,
+            ended_at = :endedAt,
+            duration_ms = :durationMs,
+            updated_at = :updatedAt
+        WHERE id = :sessionId
+        """
+    )
+    suspend fun finalizeSession(
+        sessionId: String,
+        status: TrackingSessionStatus,
+        endedAt: Long,
+        durationMs: Long,
+        updatedAt: Long
+    ): Int
+
+    @Query(
+        """
+        UPDATE tracking_sessions
         SET name = :name,
             updated_at = :updatedAt
         WHERE id = :sessionId

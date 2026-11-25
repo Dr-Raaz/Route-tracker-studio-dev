@@ -88,10 +88,10 @@ object LocationSampleMapper {
 
         val resolvedCapturedAt = if (capturedAtMs > 0L) capturedAtMs else maxOf(fixTimeMs, 1L)
         val resolvedTimestamp = if (fixTimeMs > 0L) fixTimeMs else resolvedCapturedAt
-        val resolvedAccuracy = if (hasAccuracy && accuracyMeters.isFinite() && accuracyMeters >= 0.0) {
+        val resolvedAccuracy = if (hasAccuracy && accuracyMeters.isFinite() && accuracyMeters > 0.0) {
             accuracyMeters
         } else {
-            0.0
+            UNKNOWN_ACCURACY_METERS
         }
         val resolvedAltitude = if (hasAltitude && altitudeMeters.isFinite()) {
             altitudeMeters
@@ -143,10 +143,10 @@ object LocationSampleMapper {
             maxOf(measurement.capturedAtMs, 1L)
         }
         val safeCapturedAt = if (measurement.capturedAtMs >= 0L) measurement.capturedAtMs else safeTimestamp
-        val safeAccuracy = if (measurement.accuracyMeters.isFinite() && measurement.accuracyMeters >= 0.0) {
+        val safeAccuracy = if (measurement.accuracyMeters.isFinite() && measurement.accuracyMeters > 0.0) {
             measurement.accuracyMeters
         } else {
-            0.0
+            UNKNOWN_ACCURACY_METERS
         }
 
         return NewGpsSample(
@@ -176,4 +176,5 @@ object LocationSampleMapper {
     }
 
     const val DEFAULT_SAMPLE_SOURCE = "gps"
+    const val UNKNOWN_ACCURACY_METERS = 9_999.0
 }

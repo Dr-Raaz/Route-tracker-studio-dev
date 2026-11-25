@@ -146,12 +146,42 @@ class LocationSampleMapperTest {
         val mapped = LocationSampleMapper.toNewGpsSample(validFixWithNoisyMeta!!)
         assertEquals(1_760_000_005_000L, mapped.timestamp)
         assertNull(mapped.elapsedRealtimeNanos)
-        assertEquals(0.0, mapped.accuracyMeters, 0.0)
+        assertEquals(LocationSampleMapper.UNKNOWN_ACCURACY_METERS, mapped.accuracyMeters, 0.0)
         assertNull(mapped.verticalAccuracyMeters)
         assertNull(mapped.speedMps)
         assertNull(mapped.speedAccuracyMps)
         assertEquals(10.0, mapped.bearingDegrees!!, 0.0001)
         assertNull(mapped.bearingAccuracyDegrees)
         assertEquals("fused", mapped.provider)
+    }
+
+    @Test
+    fun mapperMapsZeroAndNonFiniteAccuracyToUnknownSentinelNotZero() {
+        val zeroAccuracy = LocationSampleMapper.fromRawFields(
+            latitude = 37.8049,
+            longitude = -122.4440,
+            fixTimeMs = 1_760_000_000_000L,
+            capturedAtMs = 1_760_000_000_000L,
+            elapsedRealtimeNanos = null,
+            hasAccuracy = true,
+            accuracyMeters = 0.0,
+            hasAltitude = false,
+            altitudeMeters = 0.0,
+            verticalAccuracyMeters = null,
+            hasSpeed = false,
+            speedMps = 0.0,
+            speedAccuracyMps = null,
+            hasBearing = false,
+            bearingDegrees = 0.0,
+            bearingAccuracyDegrees = null,
+            provider = "gps",
+            isMock = false
+        )!!
+        assertEquals(LocationSampleMapper.UNKNOWN_ACCURACY_METERS, zeroAccuracy.accuracyMeters, 0.0)
+
+        val nanSample = LocationSampleMapper.toNewGpsSample(
+            zeroAccuracy.copy(accuracyMeters = Double.NaN)
+        )
+        assertEquals(LocationSampleMapper.UNKNOWN_ACCURACY_METERS, nanSample.accuracyMeters, 0.0)
     }
 }

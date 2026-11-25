@@ -13,6 +13,7 @@ import com.wayline.gps.tracking.db.TrackingSession
 import com.wayline.gps.tracking.db.TrackingSessionEntity
 import com.wayline.gps.tracking.db.TrackingSessionMetadataUpdate
 import com.wayline.gps.tracking.db.TrackingSessionSnapshot
+import com.wayline.gps.tracking.db.TrackingSessionSource
 import com.wayline.gps.tracking.db.TrackingSessionStatus
 import com.wayline.gps.tracking.db.toDomain
 import com.wayline.gps.tracking.db.toEntity
@@ -27,6 +28,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -225,11 +227,171 @@ class TrackingServiceControllerTest {
                 id = "jrn-sticky-1",
                 name = "Recovered Track",
                 status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
                 createdAt = now
             )
         )
 
+        val configStore = InMemoryTrackingConfigStore().apply {
+            saveConfig(
+                "jrn-sticky-1",
+                LocationEngineConfig(
+                    intervalMillis = 2_000L,
+                    minUpdateIntervalMillis = 1_000L,
+                    maxUpdateDelayMillis = 8_000L,
+                    minUpdateDistanceMeters = 7.5f,
+                    priority = com.google.android.gms.location.Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+                    waitForAccurateLocation = true
+                )
+            )
+        }
         val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true))
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore
+        )
+
+        val recovered = controller.recoverUnfinishedRecordingSession()
+        assertTrue(recovered is SessionStartOutcome.Started)
+        assertTrue((recovered as SessionStartOutcome.Started).resumedExisting)
+        assertEquals("jrn-sticky-1", recovered.session.id)
+        assertEquals(1, store.createSessionCount)
+        assertEquals(2_000L, gateway.lastConfig?.intervalMillis)
+        assertEquals(1_000L, gateway.lastConfig?.minUpdateIntervalMillis)
+        assertEquals(8_000L, gateway.lastConfig?.maxUpdateDelayMillis)
+        assertEquals(7.5f, gateway.lastConfig?.minUpdateDistanceMeters)
+        assertEquals(
+            com.google.android.gms.location.Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+            gateway.lastConfig?.priority
+        )
+        assertEquals(true, gateway.lastConfig?.waitForAccurateLocation)
+
+        now += 4_000L
+        gateway.emitSample(37.81, -122.45, now)
+
+        now += 4_000L
+        assertEquals("jrn-sticky-1", controller.beginImmediateTeardown())
+        controller.handleServiceDestroyed()
+        advanceUntilIdle()
+
+        // Post-destroy fix is ignored and persisted config is cleared
+        gateway.emitSample(37.82, -122.46, now + 10_000L)
+        advanceUntilIdle()
+
+        assertEquals(1, gateway.unregisterCount)
+        assertEquals(1, repository.getSampleCount("jrn-sticky-1"))
+        assertEquals(TrackingSessionStatus.INTERRUPTED, repository.getSession("jrn-sticky-1")!!.status)
+        assertEquals(TrackingServicePhase.IDLE, controller.getPhase())
+        assertEquals(null, configStore.loadConfig("jrn-sticky-1"))
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun stickyRecoveryIgnoresNonNativeGpxDevTestAndFinalizingSessionsAndMarksUnrecoverableInterrupted() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+
+        // Non-recoverable sessions across sources, providerKinds, and statuses
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-gpx",
+                name = "Imported GPX",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPX,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now
+            )
+        )
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-dev",
+                name = "Dev Sim",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.DEV_TEST,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now + 1
+            )
+        )
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-web",
+                name = "Web GPS",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = "capacitor-web",
+                createdAt = now + 2
+            )
+        )
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-finalizing",
+                name = "Finalizing Native",
+                status = TrackingSessionStatus.FINALIZING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now + 3
+            )
+        )
+
+        val configStore = InMemoryTrackingConfigStore()
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true))
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore
+        )
+
+        assertEquals(null, controller.recoverUnfinishedRecordingSession())
+        assertEquals(0, gateway.registerCount)
+
+        // Add one native recording session and test unrecoverable sticky cleanup
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-native-unrec",
+                name = "Native Stuck",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now + 10
+            )
+        )
+        configStore.saveConfig("jrn-native-unrec", LocationEngineConfig(intervalMillis = 3_000L))
+
+        val marked = controller.markUnrecoverableNativeSessionsInterrupted()
+        assertEquals(1, marked)
+        assertEquals(TrackingSessionStatus.INTERRUPTED, repository.getSession("jrn-native-unrec")!!.status)
+        assertEquals(null, configStore.loadConfig("jrn-native-unrec"))
+        // Non-native sessions remain untouched
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-gpx")!!.status)
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-web")!!.status)
+        assertEquals(TrackingSessionStatus.FINALIZING, repository.getSession("jrn-finalizing")!!.status)
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun stopDuringSuspendedStartCancelsCleanlyWithoutErrorOrInterrupted() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gateway = FakeGateway(registrationGate = gate)
         val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true))
         val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         val controller = TrackingServiceController(
@@ -240,28 +402,89 @@ class TrackingServiceControllerTest {
             clockMs = { now }
         )
 
-        val recovered = controller.recoverUnfinishedRecordingSession()
-        assertTrue(recovered is SessionStartOutcome.Started)
-        assertTrue((recovered as SessionStartOutcome.Started).resumedExisting)
-        assertEquals("jrn-sticky-1", recovered.session.id)
-        assertEquals(1, store.createSessionCount) // Only the initial setup session exists
+        var startOutcome: SessionStartOutcome? = null
+        val startJob = launch {
+            startOutcome = controller.startSession(TrackingStartRequest("jrn-suspend-stop", "Suspended Start"))
+        }
+        testScheduler.runCurrent()
 
-        now += 4_000L
-        gateway.emitSample(37.81, -122.45, now)
+        // While suspended in locationEngine.start(), phase must stay STARTING (not RECORDING)
+        assertEquals(TrackingServicePhase.STARTING, controller.getPhase())
 
-        now += 4_000L
-        assertEquals("jrn-sticky-1", controller.beginImmediateTeardown())
-        controller.handleServiceDestroyed()
-        advanceUntilIdle()
+        now += 3_000L
+        var stopOutcome: SessionStopOutcome? = null
+        val stopJob = launch {
+            stopOutcome = controller.stopSession(TrackingSessionStatus.COMPLETED)
+        }
+        testScheduler.runCurrent()
 
-        // Post-destroy fix is ignored
-        gateway.emitSample(37.82, -122.46, now + 10_000L)
-        advanceUntilIdle()
+        gate.complete(Unit)
+        startJob.join()
+        stopJob.join()
 
-        assertEquals(1, gateway.unregisterCount)
-        assertEquals(1, repository.getSampleCount("jrn-sticky-1"))
-        assertEquals(TrackingSessionStatus.INTERRUPTED, repository.getSession("jrn-sticky-1")!!.status)
+        assertTrue(startOutcome is SessionStartOutcome.Cancelled)
+        assertTrue(stopOutcome is SessionStopOutcome.Stopped)
         assertEquals(TrackingServicePhase.IDLE, controller.getPhase())
+        assertEquals(null, TrackingServiceStateRegistry.current().lastError)
+        assertEquals(TrackingSessionStatus.COMPLETED, repository.getSession("jrn-suspend-stop")!!.status)
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun completedSessionCannotBeOverwrittenByTeardownAndTransientErrorsClearOnRecoveryAndStop() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val settings = FakeSettings(false)
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), settings, clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val configStore = InMemoryTrackingConfigStore()
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore
+        )
+
+        val startOutcome = controller.startSession(TrackingStartRequest("jrn-m4", "Error Clearing"))
+        assertTrue(startOutcome is SessionStartOutcome.Started)
+        // Location services disabled on start sets LocationEngineFailure
+        assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.LocationEngineFailure)
+
+        // When availability returns, LocationEngineFailure clears
+        settings.enabled = true
+        gateway.emitAvailability(true)
+        assertEquals(null, TrackingServiceStateRegistry.current().lastError)
+        assertTrue(TrackingServiceStateRegistry.current().isLocationAvailable)
+
+        // Inject a transient SessionConflict into registry as from a rejected duplicate start attempt
+        TrackingServiceStateRegistry.update {
+            it.copy(lastError = TrackingServiceError.SessionConflict("Duplicate start conflict"))
+        }
+
+        // Queue a sample right before stopping and verify normal stop clears transient errors & config
+        now += 5_000L
+        gateway.emitSample(37.8049, -122.4440, now)
+        now += 5_000L
+        val stopOutcome = controller.stopSession(TrackingSessionStatus.COMPLETED)
+        advanceUntilIdle()
+
+        assertTrue(stopOutcome is SessionStopOutcome.Stopped)
+        assertEquals(1, repository.getSampleCount("jrn-m4"))
+        assertEquals(TrackingServicePhase.IDLE, controller.getPhase())
+        assertEquals(null, TrackingServiceStateRegistry.current().lastError)
+        assertEquals(null, configStore.loadConfig("jrn-m4"))
+
+        // Calling beginImmediateTeardown / handleServiceDestroyed after completion must NOT overwrite COMPLETED
+        controller.beginImmediateTeardown()
+        controller.handleServiceDestroyed()
+        val persisted = repository.getSession("jrn-m4")!!
+        assertEquals(TrackingSessionStatus.COMPLETED, persisted.status)
 
         controllerScope.cancel()
     }
@@ -274,10 +497,14 @@ class TrackingServiceControllerTest {
         override fun isLocationEnabled(): Boolean = enabled
     }
 
-    private class FakeGateway : LocationClientGateway {
+    private class FakeGateway(
+        private val registrationGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    ) : LocationClientGateway {
         var registerCount = 0
         var unregisterCount = 0
+        var lastConfig: LocationEngineConfig? = null
         private var onLocationsCb: ((List<NativeLocationMeasurement>) -> Unit)? = null
+        private var onAvailabilityCb: ((Boolean) -> Unit)? = null
         private var onFailureCb: ((Throwable) -> Unit)? = null
 
         override suspend fun registerUpdates(
@@ -287,7 +514,10 @@ class TrackingServiceControllerTest {
             onFailure: (Throwable) -> Unit
         ): Result<LocationClientSubscription> {
             registerCount += 1
+            lastConfig = config
+            registrationGate?.await()
             onLocationsCb = onLocations
+            onAvailabilityCb = onAvailability
             onFailureCb = onFailure
             return Result.success(
                 object : LocationClientSubscription {
@@ -319,6 +549,10 @@ class TrackingServiceControllerTest {
                     )
                 )
             )
+        }
+
+        fun emitAvailability(available: Boolean) {
+            onAvailabilityCb?.invoke(available)
         }
 
         fun emitFailure(t: Throwable) {
@@ -366,11 +600,42 @@ class TrackingServiceControllerTest {
             updatedAt: Long
         ): TrackingSession {
             val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
+            if (existing.status == TrackingSessionStatus.COMPLETED && status == TrackingSessionStatus.INTERRUPTED) {
+                return existing.toDomain()
+            }
             val updated = existing.copy(
                 status = status,
                 endedAt = if (clearEndedAt) null else (endedAt ?: existing.endedAt),
                 finalizationToken = if (clearFinalizationToken) null else (finalizationToken ?: existing.finalizationToken),
                 finalizationBoundary = finalizationBoundary ?: existing.finalizationBoundary,
+                updatedAt = updatedAt
+            )
+            sessions[sessionId] = updated
+            return updated.toDomain()
+        }
+
+        override suspend fun finalizeSession(
+            sessionId: String,
+            status: TrackingSessionStatus,
+            endedAt: Long,
+            startedAtHintMs: Long?,
+            updatedAt: Long
+        ): TrackingSession {
+            val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
+            if (existing.status == TrackingSessionStatus.COMPLETED && status == TrackingSessionStatus.INTERRUPTED) {
+                return existing.toDomain()
+            }
+            val resolvedStartAt = if (startedAtHintMs != null && startedAtHintMs > 0L) {
+                minOf(startedAtHintMs, existing.startedAt)
+            } else {
+                existing.startedAt
+            }
+            val resolvedEndAt = maxOf(endedAt, resolvedStartAt)
+            val durationMs = maxOf(0L, resolvedEndAt - resolvedStartAt)
+            val updated = existing.copy(
+                status = status,
+                endedAt = resolvedEndAt,
+                durationMs = durationMs,
                 updatedAt = updatedAt
             )
             sessions[sessionId] = updated

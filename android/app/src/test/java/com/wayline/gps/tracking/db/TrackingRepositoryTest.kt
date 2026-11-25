@@ -246,6 +246,48 @@ class TrackingRepositoryTest {
     }
 
     @Test
+    fun repositoryFinalizeSessionAtomicallyUpdatesTerminalFieldsAndProtectsCompleted() = runTest {
+        val fakeStore = InMemoryTrackingLocalStore()
+        var now = 1_760_000_030_000L
+        val repository = TrackingRepository(
+            localStore = fakeStore,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { now }
+        )
+
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-finalize",
+                name = "Finalize Test",
+                status = TrackingSessionStatus.RECORDING,
+                createdAt = 1_760_000_000_000L,
+                startedAt = 1_760_000_000_000L
+            )
+        )
+
+        val completed = repository.finalizeSession(
+            sessionId = "jrn-finalize",
+            status = TrackingSessionStatus.COMPLETED,
+            endedAt = 1_760_000_025_000L
+        )
+        assertEquals(TrackingSessionStatus.COMPLETED, completed.status)
+        assertEquals(1_760_000_025_000L, completed.endedAt)
+        assertEquals(25_000L, completed.durationMs)
+        assertEquals(1, fakeStore.finalizeWriteOps)
+
+        // Attempting to overwrite COMPLETED with INTERRUPTED must be rejected
+        val afterInterruptAttempt = repository.finalizeSession(
+            sessionId = "jrn-finalize",
+            status = TrackingSessionStatus.INTERRUPTED,
+            endedAt = 1_760_000_040_000L
+        )
+        assertEquals(TrackingSessionStatus.COMPLETED, afterInterruptAttempt.status)
+        assertEquals(1_760_000_025_000L, afterInterruptAttempt.endedAt)
+        assertEquals(25_000L, afterInterruptAttempt.durationMs)
+        assertEquals(1, fakeStore.finalizeWriteOps)
+    }
+
+    @Test
     fun migrationConfigDisablesDestructiveFallbackDefaults() {
         assertEquals("wayline_tracking.db", TrackingDatabase.DATABASE_NAME)
         assertEquals(1, TrackingDatabase.SCHEMA_VERSION)
@@ -257,6 +299,7 @@ class TrackingRepositoryTest {
         private val samples = ArrayList<GpsSampleEntity>()
         private var nextSampleId = 1L
         var statusWriteOps = 0
+        var finalizeWriteOps = 0
         var sampleWriteOps = 0
 
         override suspend fun createSession(input: NewTrackingSession): TrackingSession {
@@ -293,6 +336,9 @@ class TrackingRepositoryTest {
             updatedAt: Long
         ): TrackingSession {
             val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
+            if (existing.status == TrackingSessionStatus.COMPLETED && status == TrackingSessionStatus.INTERRUPTED) {
+                return existing.toDomain()
+            }
             val resolvedEndedAt = if (clearEndedAt) null else (endedAt ?: existing.endedAt)
             val resolvedToken = if (clearFinalizationToken) null else (finalizationToken ?: existing.finalizationToken)
             val resolvedBoundary = finalizationBoundary ?: existing.finalizationBoundary
@@ -310,6 +356,42 @@ class TrackingRepositoryTest {
                 endedAt = resolvedEndedAt,
                 finalizationToken = resolvedToken,
                 finalizationBoundary = resolvedBoundary,
+                updatedAt = updatedAt
+            )
+            sessions[sessionId] = updated
+            return updated.toDomain()
+        }
+
+        override suspend fun finalizeSession(
+            sessionId: String,
+            status: TrackingSessionStatus,
+            endedAt: Long,
+            startedAtHintMs: Long?,
+            updatedAt: Long
+        ): TrackingSession {
+            val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
+            if (existing.status == TrackingSessionStatus.COMPLETED && status == TrackingSessionStatus.INTERRUPTED) {
+                return existing.toDomain()
+            }
+            val resolvedStartAt = if (startedAtHintMs != null && startedAtHintMs > 0L) {
+                minOf(startedAtHintMs, existing.startedAt)
+            } else {
+                existing.startedAt
+            }
+            val resolvedEndAt = maxOf(endedAt, resolvedStartAt)
+            val durationMs = maxOf(0L, resolvedEndAt - resolvedStartAt)
+            if (
+                existing.status == status &&
+                existing.endedAt == resolvedEndAt &&
+                existing.durationMs == durationMs
+            ) {
+                return existing.toDomain()
+            }
+            finalizeWriteOps++
+            val updated = existing.copy(
+                status = status,
+                endedAt = resolvedEndAt,
+                durationMs = durationMs,
                 updatedAt = updatedAt
             )
             sessions[sessionId] = updated

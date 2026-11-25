@@ -27,10 +27,18 @@ object TrackingServiceLauncher {
                 valid.locationConfig.minUpdateIntervalMillis
             )
             putExtra(
+                WaylineLocationForegroundService.EXTRA_MAX_UPDATE_DELAY_MS,
+                valid.locationConfig.maxUpdateDelayMillis
+            )
+            putExtra(
                 WaylineLocationForegroundService.EXTRA_MIN_DISTANCE_METERS,
                 valid.locationConfig.minUpdateDistanceMeters
             )
             putExtra(WaylineLocationForegroundService.EXTRA_PRIORITY, valid.locationConfig.priority)
+            putExtra(
+                WaylineLocationForegroundService.EXTRA_WAIT_FOR_ACCURATE_LOCATION,
+                valid.locationConfig.waitForAccurateLocation
+            )
             valid.createdAtMs?.let { createdAt ->
                 putExtra(WaylineLocationForegroundService.EXTRA_CREATED_AT_MS, createdAt)
             }
@@ -108,11 +116,46 @@ object TrackingServiceLauncher {
         }
     }
 
-    fun stopTracking(context: Context): Boolean {
+    fun dispatchStop(
+        context: Context,
+        stateRegistry: TrackingServiceStateRegistry = TrackingServiceStateRegistry
+    ): ServiceStopOutcome {
         val appContext = context.applicationContext
         val stopIntent = buildStopIntent(appContext)
-        return runCatching {
-            appContext.startService(stopIntent) != null
-        }.getOrDefault(false)
+        return try {
+            if (appContext.startService(stopIntent) != null) {
+                ServiceStopOutcome.Dispatched
+            } else {
+                ServiceStopOutcome.ServiceNotRunning
+            }
+        } catch (security: SecurityException) {
+            val error = TrackingServiceError.PermissionMissing(
+                message = security.message ?: "Permission denied while dispatching tracking stop intent.",
+                cause = security
+            )
+            stateRegistry.update { it.copy(lastError = error) }
+            ServiceStopOutcome.Failed(error)
+        } catch (illegalState: IllegalStateException) {
+            val error = TrackingServiceError.ForegroundStartNotAllowed(
+                message = illegalState.message ?: "Background stop service dispatch not allowed in current app state.",
+                cause = illegalState
+            )
+            stateRegistry.update { it.copy(lastError = error) }
+            ServiceStopOutcome.Failed(error)
+        } catch (failure: Throwable) {
+            val error = TrackingServiceError.LocationEngineFailure(
+                message = failure.message ?: "Failed to dispatch tracking stop intent.",
+                cause = failure
+            )
+            stateRegistry.update { it.copy(lastError = error) }
+            ServiceStopOutcome.Failed(error)
+        }
+    }
+
+    fun stopTracking(
+        context: Context,
+        stateRegistry: TrackingServiceStateRegistry = TrackingServiceStateRegistry
+    ): Boolean {
+        return dispatchStop(context, stateRegistry) is ServiceStopOutcome.Dispatched
     }
 }

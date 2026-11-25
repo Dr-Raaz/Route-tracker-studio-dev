@@ -5,7 +5,9 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import com.wayline.gps.tracking.db.TrackingRepository
@@ -20,7 +22,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 /**
  * Android Foreground Service owning the unified native FusedLocationProvider GPS engine
@@ -31,18 +32,25 @@ import kotlinx.coroutines.runBlocking
  */
 class WaylineLocationForegroundService : Service() {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val commandCoordinator = ForegroundServiceCommandCoordinator()
+
     private lateinit var serviceScope: CoroutineScope
+    private lateinit var teardownScope: CoroutineScope
     private lateinit var notificationManager: TrackingNotificationManager
     private lateinit var permissionChecker: LocationPermissionChecker
     private lateinit var locationEngine: FusedLocationEngine
+    private lateinit var configStore: TrackingConfigStore
     private lateinit var controller: TrackingServiceController
 
     override fun onCreate() {
         super.onCreate()
-        serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         notificationManager = TrackingNotificationManager(applicationContext)
         permissionChecker = AndroidLocationPermissionChecker(applicationContext)
         locationEngine = FusedLocationEngine(applicationContext)
+        configStore = SharedPreferencesTrackingConfigStore(applicationContext)
         controller = TrackingServiceController(
             repository = TrackingRepository.create(applicationContext),
             locationEngine = locationEngine,
@@ -58,9 +66,17 @@ class WaylineLocationForegroundService : Service() {
             },
             onFatalInterruption = { error ->
                 Log.w(TAG, "Native tracking interrupted cleanly: ${error.message}", error.cause)
-                ServiceCompat.stopForeground(this@WaylineLocationForegroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
+                runOnMainThread {
+                    if (commandCoordinator.shouldDetachAfterFatalInterruption(isControllerActive())) {
+                        ServiceCompat.stopForeground(
+                            this@WaylineLocationForegroundService,
+                            ServiceCompat.STOP_FOREGROUND_REMOVE
+                        )
+                        stopSelf()
+                    }
+                }
+            },
+            configStore = configStore
         )
     }
 
@@ -73,13 +89,18 @@ class WaylineLocationForegroundService : Service() {
 
         return when (intent.action) {
             ACTION_STOP_TRACKING -> {
+                val stopSeq = commandCoordinator.registerStopCommand()
                 serviceScope.launch {
                     controller.stopSession(TrackingSessionStatus.COMPLETED)
-                    ServiceCompat.stopForeground(
-                        this@WaylineLocationForegroundService,
-                        ServiceCompat.STOP_FOREGROUND_REMOVE
-                    )
-                    stopSelfResult(startId)
+                    runOnMainThread {
+                        if (commandCoordinator.shouldDetachAfterStop(stopSeq, isControllerActive())) {
+                            ServiceCompat.stopForeground(
+                                this@WaylineLocationForegroundService,
+                                ServiceCompat.STOP_FOREGROUND_REMOVE
+                            )
+                            stopSelfResult(startId)
+                        }
+                    }
                 }
                 START_NOT_STICKY
             }
@@ -93,6 +114,7 @@ class WaylineLocationForegroundService : Service() {
                 Log.w(TAG, invalidError.message)
                 TrackingServiceStateRegistry.update { it.copy(lastError = invalidError) }
                 if (!isControllerActive()) {
+                    commandCoordinator.registerStopCommand()
                     stopSelfResult(startId)
                     START_NOT_STICKY
                 } else {
@@ -103,6 +125,7 @@ class WaylineLocationForegroundService : Service() {
     }
 
     private fun handleStartTracking(intent: Intent, startId: Int): Int {
+        val alreadyActive = isControllerActive()
         if (!permissionChecker.hasLocationPermission()) {
             val permissionError = TrackingServiceError.PermissionMissing(
                 "Cannot start location foreground service without ACCESS_FINE_LOCATION or ACCESS_COARSE_LOCATION."
@@ -110,11 +133,21 @@ class WaylineLocationForegroundService : Service() {
             Log.e(TAG, permissionError.message)
             TrackingServiceStateRegistry.update {
                 it.copy(
-                    phase = if (isControllerActive()) it.phase else TrackingServicePhase.ERROR,
+                    phase = if (alreadyActive) it.phase else TrackingServicePhase.ERROR,
                     lastError = permissionError
                 )
             }
-            if (!isControllerActive()) {
+            if (!alreadyActive) {
+                commandCoordinator.registerStopCommand()
+                // On Android 8-13 (< API 34), startForegroundService() requires entering foreground
+                // before stopping cleanly to avoid ForegroundServiceDidNotStartInTimeException.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                ) {
+                    if (promoteToForegroundSilently(sessionName = null)) {
+                        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    }
+                }
                 stopSelfResult(startId)
                 return START_NOT_STICKY
             }
@@ -122,11 +155,11 @@ class WaylineLocationForegroundService : Service() {
         }
 
         val request = parseStartRequest(intent)
-        val alreadyActive = isControllerActive()
         if (!alreadyActive) {
             val startedForeground = promoteToForegroundOrFail(
                 sessionName = request?.sessionName,
-                startId = startId
+                startId = startId,
+                stopSelfImmediately = true
             )
             if (!startedForeground) {
                 return START_NOT_STICKY
@@ -140,54 +173,79 @@ class WaylineLocationForegroundService : Service() {
             Log.w(TAG, invalidError.message)
             TrackingServiceStateRegistry.update { it.copy(lastError = invalidError) }
             if (!alreadyActive) {
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                stopSelfResult(startId)
+                val stopSeq = commandCoordinator.registerStopCommand()
+                if (commandCoordinator.shouldDetachAfterStop(stopSeq, isControllerActive())) {
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    stopSelfResult(startId)
+                }
                 return START_NOT_STICKY
             }
             return START_STICKY
         }
 
+        val startSeq = commandCoordinator.registerStartCommand()
         serviceScope.launch {
-            when (val outcome = controller.startSession(request)) {
-                is SessionStartOutcome.Started -> {
-                    // Actively recording; foreground notification already established.
-                }
-                is SessionStartOutcome.AlreadyActiveSameSession -> {
-                    Log.d(TAG, "Ignoring duplicate start for active session '${outcome.sessionId}'.")
-                }
-                is SessionStartOutcome.AlreadyActiveDifferentSession -> {
-                    Log.w(
-                        TAG,
-                        "Rejecting start for '${request.sessionId}' while '${outcome.activeSessionId}' is active."
-                    )
-                    TrackingServiceStateRegistry.update {
-                        it.copy(
-                            lastError = TrackingServiceError.SessionConflict(
-                                "Session '${outcome.activeSessionId}' is already active."
+            try {
+                when (val outcome = controller.startSession(request)) {
+                    is SessionStartOutcome.Started -> {
+                        commandCoordinator.markStartCommandFinished(startSeq)
+                    }
+                    is SessionStartOutcome.AlreadyActiveSameSession -> {
+                        commandCoordinator.markStartCommandFinished(startSeq)
+                        Log.d(TAG, "Ignoring duplicate start for active session '${outcome.sessionId}'.")
+                    }
+                    is SessionStartOutcome.AlreadyActiveDifferentSession -> {
+                        commandCoordinator.markStartCommandFinished(startSeq)
+                        Log.w(
+                            TAG,
+                            "Rejecting start for '${request.sessionId}' while '${outcome.activeSessionId}' is active."
+                        )
+                        TrackingServiceStateRegistry.update {
+                            it.copy(
+                                lastError = TrackingServiceError.SessionConflict(
+                                    "Session '${outcome.activeSessionId}' is already active."
+                                )
                             )
-                        )
+                        }
+                    }
+                    is SessionStartOutcome.Cancelled -> {
+                        runOnMainThread {
+                            if (commandCoordinator.shouldDetachAfterStartFailure(startSeq, isControllerActive())) {
+                                ServiceCompat.stopForeground(
+                                    this@WaylineLocationForegroundService,
+                                    ServiceCompat.STOP_FOREGROUND_REMOVE
+                                )
+                                stopSelfResult(startId)
+                            }
+                        }
+                    }
+                    is SessionStartOutcome.InvalidRequest -> {
+                        Log.w(TAG, outcome.error.message)
+                        runOnMainThread {
+                            if (commandCoordinator.shouldDetachAfterStartFailure(startSeq, isControllerActive())) {
+                                ServiceCompat.stopForeground(
+                                    this@WaylineLocationForegroundService,
+                                    ServiceCompat.STOP_FOREGROUND_REMOVE
+                                )
+                                stopSelfResult(startId)
+                            }
+                        }
+                    }
+                    is SessionStartOutcome.Failed -> {
+                        Log.e(TAG, "Native tracking failed to start: ${outcome.error.message}", outcome.error.cause)
+                        runOnMainThread {
+                            if (commandCoordinator.shouldDetachAfterStartFailure(startSeq, isControllerActive())) {
+                                ServiceCompat.stopForeground(
+                                    this@WaylineLocationForegroundService,
+                                    ServiceCompat.STOP_FOREGROUND_REMOVE
+                                )
+                                stopSelfResult(startId)
+                            }
+                        }
                     }
                 }
-                is SessionStartOutcome.InvalidRequest -> {
-                    Log.w(TAG, outcome.error.message)
-                    if (!isControllerActive()) {
-                        ServiceCompat.stopForeground(
-                            this@WaylineLocationForegroundService,
-                            ServiceCompat.STOP_FOREGROUND_REMOVE
-                        )
-                        stopSelfResult(startId)
-                    }
-                }
-                is SessionStartOutcome.Failed -> {
-                    Log.e(TAG, "Native tracking failed to start: ${outcome.error.message}", outcome.error.cause)
-                    if (!isControllerActive()) {
-                        ServiceCompat.stopForeground(
-                            this@WaylineLocationForegroundService,
-                            ServiceCompat.STOP_FOREGROUND_REMOVE
-                        )
-                        stopSelfResult(startId)
-                    }
-                }
+            } finally {
+                commandCoordinator.markStartCommandFinished(startSeq)
             }
         }
 
@@ -203,28 +261,81 @@ class WaylineLocationForegroundService : Service() {
             TrackingServiceStateRegistry.update {
                 it.copy(phase = TrackingServicePhase.ERROR, lastError = error)
             }
-            stopSelfResult(startId)
+            markUnrecoverableStickySessionsInterruptedAndStop(startId)
             return START_NOT_STICKY
         }
 
-        if (!promoteToForegroundOrFail(sessionName = null, startId = startId)) {
+        if (!promoteToForegroundOrFail(sessionName = null, startId = startId, stopSelfImmediately = false)) {
+            markUnrecoverableStickySessionsInterruptedAndStop(startId)
             return START_NOT_STICKY
         }
 
+        val startSeq = commandCoordinator.registerStartCommand()
         serviceScope.launch {
-            val outcome = controller.recoverUnfinishedRecordingSession()
-            if (outcome !is SessionStartOutcome.Started && !isControllerActive()) {
-                ServiceCompat.stopForeground(
-                    this@WaylineLocationForegroundService,
-                    ServiceCompat.STOP_FOREGROUND_REMOVE
-                )
-                stopSelfResult(startId)
+            try {
+                val outcome = controller.recoverUnfinishedRecordingSession()
+                if (outcome !is SessionStartOutcome.Started) {
+                    runOnMainThread {
+                        if (commandCoordinator.shouldDetachAfterStartFailure(startSeq, isControllerActive())) {
+                            ServiceCompat.stopForeground(
+                                this@WaylineLocationForegroundService,
+                                ServiceCompat.STOP_FOREGROUND_REMOVE
+                            )
+                            stopSelfResult(startId)
+                        }
+                    }
+                } else {
+                    commandCoordinator.markStartCommandFinished(startSeq)
+                }
+            } finally {
+                commandCoordinator.markStartCommandFinished(startSeq)
             }
         }
         return START_STICKY
     }
 
-    private fun promoteToForegroundOrFail(sessionName: String?, startId: Int): Boolean {
+    private fun markUnrecoverableStickySessionsInterruptedAndStop(startId: Int) {
+        val stickySeq = commandCoordinator.registerRecoveryFailureCommand()
+        serviceScope.launch {
+            try {
+                controller.markUnrecoverableNativeSessionsInterrupted()
+            } finally {
+                runOnMainThread {
+                    if (commandCoordinator.shouldStopAfterStickyFailure(stickySeq, isControllerActive())) {
+                        stopSelfResult(startId)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun promoteToForegroundSilently(sessionName: String?): Boolean {
+        val notification = notificationManager.buildTrackingNotification(
+            sessionName = sessionName,
+            sampleCount = 0,
+            isLocationAvailable = true
+        )
+        return runCatching {
+            val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(
+                this,
+                TrackingNotificationManager.NOTIFICATION_ID,
+                notification,
+                serviceType
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun promoteToForegroundOrFail(
+        sessionName: String?,
+        startId: Int,
+        stopSelfImmediately: Boolean
+    ): Boolean {
         val notification = notificationManager.buildTrackingNotification(
             sessionName = sessionName,
             sampleCount = 0,
@@ -253,7 +364,9 @@ class WaylineLocationForegroundService : Service() {
             TrackingServiceStateRegistry.update {
                 it.copy(phase = TrackingServicePhase.ERROR, lastError = error)
             }
-            stopSelfResult(startId)
+            if (stopSelfImmediately) {
+                stopSelfResult(startId)
+            }
             false
         } catch (notAllowed: Throwable) {
             val error = if (
@@ -275,59 +388,15 @@ class WaylineLocationForegroundService : Service() {
             TrackingServiceStateRegistry.update {
                 it.copy(phase = TrackingServicePhase.ERROR, lastError = error)
             }
-            stopSelfResult(startId)
+            if (stopSelfImmediately) {
+                stopSelfResult(startId)
+            }
             false
         }
     }
 
     private fun parseStartRequest(intent: Intent): TrackingStartRequest? {
-        val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)?.trim().orEmpty()
-        if (sessionId.isEmpty()) {
-            return null
-        }
-        val sessionName = intent.getStringExtra(EXTRA_SESSION_NAME)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: TrackingStartRequest.DEFAULT_SESSION_NAME
-        val sourceWire = intent.getStringExtra(EXTRA_SESSION_SOURCE)
-            ?: TrackingSessionSource.GPS.wireValue
-        val source = runCatching { TrackingSessionSource.fromWireValue(sourceWire) }
-            .getOrDefault(TrackingSessionSource.GPS)
-        val intervalMs = intent.getLongExtra(
-            EXTRA_INTERVAL_MS,
-            LocationEngineConfig.DEFAULT_INTERVAL_MILLIS
-        )
-        val minUpdateIntervalMs = intent.getLongExtra(
-            EXTRA_MIN_UPDATE_INTERVAL_MS,
-            minOf(LocationEngineConfig.DEFAULT_MIN_UPDATE_INTERVAL_MILLIS, intervalMs)
-        )
-        val minDistanceMeters = intent.getFloatExtra(
-            EXTRA_MIN_DISTANCE_METERS,
-            LocationEngineConfig.DEFAULT_MIN_DISTANCE_METERS
-        )
-        val priority = intent.getIntExtra(
-            EXTRA_PRIORITY,
-            com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY
-        )
-        val createdAtMs = if (intent.hasExtra(EXTRA_CREATED_AT_MS)) {
-            intent.getLongExtra(EXTRA_CREATED_AT_MS, 0L).takeIf { it > 0L }
-        } else {
-            null
-        }
-
-        val candidate = TrackingStartRequest(
-            sessionId = sessionId,
-            sessionName = sessionName,
-            source = source,
-            locationConfig = LocationEngineConfig(
-                intervalMillis = intervalMs,
-                minUpdateIntervalMillis = minUpdateIntervalMs,
-                minUpdateDistanceMeters = minDistanceMeters,
-                priority = priority
-            ),
-            createdAtMs = createdAtMs
-        )
-        return runCatching { candidate.validate() }.getOrNull()
+        return parseStartRequestFromIntent(intent)
     }
 
     private fun isControllerActive(): Boolean {
@@ -335,16 +404,29 @@ class WaylineLocationForegroundService : Service() {
         return currentPhase == TrackingServicePhase.STARTING || currentPhase == TrackingServicePhase.RECORDING
     }
 
+    private fun runOnMainThread(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     override fun onDestroy() {
-        val pendingInterruptedSession = controller.beginImmediateTeardown()
-        if (pendingInterruptedSession != null) {
-            runCatching {
-                runBlocking(Dispatchers.IO) {
+        val pendingSession = controller.beginImmediateTeardown()
+        if (pendingSession == null) {
+            serviceScope.cancel()
+            teardownScope.cancel()
+        } else {
+            teardownScope.launch {
+                try {
                     controller.handleServiceDestroyed()
+                } finally {
+                    serviceScope.cancel()
+                    teardownScope.cancel()
                 }
             }
         }
-        serviceScope.cancel()
         super.onDestroy()
     }
 
@@ -359,8 +441,70 @@ class WaylineLocationForegroundService : Service() {
         const val EXTRA_SESSION_SOURCE = "com.wayline.gps.tracking.extra.SESSION_SOURCE"
         const val EXTRA_INTERVAL_MS = "com.wayline.gps.tracking.extra.INTERVAL_MS"
         const val EXTRA_MIN_UPDATE_INTERVAL_MS = "com.wayline.gps.tracking.extra.MIN_UPDATE_INTERVAL_MS"
+        const val EXTRA_MAX_UPDATE_DELAY_MS = "com.wayline.gps.tracking.extra.MAX_UPDATE_DELAY_MS"
         const val EXTRA_MIN_DISTANCE_METERS = "com.wayline.gps.tracking.extra.MIN_DISTANCE_METERS"
         const val EXTRA_PRIORITY = "com.wayline.gps.tracking.extra.PRIORITY"
+        const val EXTRA_WAIT_FOR_ACCURATE_LOCATION = "com.wayline.gps.tracking.extra.WAIT_FOR_ACCURATE_LOCATION"
         const val EXTRA_CREATED_AT_MS = "com.wayline.gps.tracking.extra.CREATED_AT_MS"
+
+        internal fun parseStartRequestFromIntent(intent: Intent): TrackingStartRequest? {
+            val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)?.trim().orEmpty()
+            if (sessionId.isEmpty()) {
+                return null
+            }
+            val sessionName = intent.getStringExtra(EXTRA_SESSION_NAME)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: TrackingStartRequest.DEFAULT_SESSION_NAME
+            val sourceWire = intent.getStringExtra(EXTRA_SESSION_SOURCE)
+                ?: TrackingSessionSource.GPS.wireValue
+            val source = runCatching { TrackingSessionSource.fromWireValue(sourceWire) }
+                .getOrDefault(TrackingSessionSource.GPS)
+            val intervalMs = intent.getLongExtra(
+                EXTRA_INTERVAL_MS,
+                LocationEngineConfig.DEFAULT_INTERVAL_MILLIS
+            )
+            val minUpdateIntervalMs = intent.getLongExtra(
+                EXTRA_MIN_UPDATE_INTERVAL_MS,
+                minOf(LocationEngineConfig.DEFAULT_MIN_UPDATE_INTERVAL_MILLIS, intervalMs)
+            )
+            val maxUpdateDelayMs = intent.getLongExtra(
+                EXTRA_MAX_UPDATE_DELAY_MS,
+                0L
+            )
+            val minDistanceMeters = intent.getFloatExtra(
+                EXTRA_MIN_DISTANCE_METERS,
+                LocationEngineConfig.DEFAULT_MIN_DISTANCE_METERS
+            )
+            val priority = intent.getIntExtra(
+                EXTRA_PRIORITY,
+                com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY
+            )
+            val waitForAccurateLocation = intent.getBooleanExtra(
+                EXTRA_WAIT_FOR_ACCURATE_LOCATION,
+                false
+            )
+            val createdAtMs = if (intent.hasExtra(EXTRA_CREATED_AT_MS)) {
+                intent.getLongExtra(EXTRA_CREATED_AT_MS, 0L).takeIf { it > 0L }
+            } else {
+                null
+            }
+
+            val candidate = TrackingStartRequest(
+                sessionId = sessionId,
+                sessionName = sessionName,
+                source = source,
+                locationConfig = LocationEngineConfig(
+                    intervalMillis = intervalMs,
+                    minUpdateIntervalMillis = minUpdateIntervalMs,
+                    maxUpdateDelayMillis = maxUpdateDelayMs,
+                    minUpdateDistanceMeters = minDistanceMeters,
+                    priority = priority,
+                    waitForAccurateLocation = waitForAccurateLocation
+                ),
+                createdAtMs = createdAtMs
+            )
+            return runCatching { candidate.validate() }.getOrNull()
+        }
     }
 }

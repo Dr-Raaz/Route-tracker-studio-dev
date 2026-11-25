@@ -198,6 +198,93 @@ class FusedLocationEngineTest {
         assertFalse(engine.isActive())
     }
 
+    @Test
+    fun listenerReentryIntoStopAndGetStateInsideCallbacksDoesNotDeadlock() = runTest {
+        val gateway = FakeLocationClientGateway()
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = FixedPermissionChecker(granted = true),
+            settingsInspector = FixedSettingsInspector(enabled = true)
+        )
+        val statesSeen = mutableListOf<LocationEngineState>()
+        var stoppedOnFirstMeasurement = false
+        engine.setListener(object : LocationEngineListener {
+            override fun onStateChanged(state: LocationEngineState) {
+                statesSeen.add(engine.getState())
+            }
+
+            override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {
+                // Re-enter engine.stop() and engine.getState() from inside measurement callback
+                engine.stop()
+                stoppedOnFirstMeasurement = (engine.getState() == LocationEngineState.STOPPED)
+            }
+        })
+
+        assertTrue(engine.start() is LocationEngineStartResult.Started)
+        gateway.emitBatch(
+            listOf(
+                sampleMeasurement(37.8049, -122.4440, 1_000L),
+                sampleMeasurement(37.8050, -122.4441, 2_000L) // Second item must be skipped mid-batch after stop()
+            )
+        )
+
+        assertTrue(stoppedOnFirstMeasurement)
+        assertEquals(1, gateway.unregisterCount)
+        assertEquals(
+            listOf(LocationEngineState.STARTING, LocationEngineState.ACTIVE, LocationEngineState.STOPPED),
+            statesSeen
+        )
+    }
+
+    @Test
+    fun invalidConfigurationAndProviderRegistrationFailureReportExpectedErrors() = runTest {
+        val gateway = FakeLocationClientGateway(
+            registrationError = IllegalStateException("Play Services binder unavailable")
+        )
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = FixedPermissionChecker(granted = true),
+            settingsInspector = FixedSettingsInspector(enabled = true)
+        )
+        val errors = mutableListOf<LocationEngineError>()
+        engine.setListener(object : LocationEngineListener {
+            override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {}
+            override fun onError(error: LocationEngineError) {
+                errors.add(error)
+            }
+        })
+
+        val invalidStart = engine.start(LocationEngineConfig(intervalMillis = 0L))
+        assertTrue(invalidStart is LocationEngineStartResult.Rejected)
+        assertTrue((invalidStart as LocationEngineStartResult.Rejected).error is LocationEngineError.InvalidConfiguration)
+        assertEquals(0, gateway.registerCount)
+
+        val failedReg = engine.start(LocationEngineConfig())
+        assertTrue(failedReg is LocationEngineStartResult.Rejected)
+        assertTrue((failedReg as LocationEngineStartResult.Rejected).error is LocationEngineError.ProviderFailure)
+        assertEquals(LocationEngineState.ERROR, engine.getState())
+
+        // Reset via stop() and verify async non-security ProviderFailure also unregisters
+        engine.stop()
+        val healthyGateway = FakeLocationClientGateway()
+        val healthyEngine = FusedLocationEngine(
+            clientGateway = healthyGateway,
+            permissionChecker = FixedPermissionChecker(granted = true),
+            settingsInspector = FixedSettingsInspector(enabled = true)
+        )
+        val asyncErrors = mutableListOf<LocationEngineError>()
+        healthyEngine.setListener(object : LocationEngineListener {
+            override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {}
+            override fun onError(error: LocationEngineError) {
+                asyncErrors.add(error)
+            }
+        })
+        assertTrue(healthyEngine.start() is LocationEngineStartResult.Started)
+        healthyGateway.emitFailure(IllegalStateException("Provider crashed"))
+        assertEquals(1, healthyGateway.unregisterCount)
+        assertTrue(asyncErrors.single() is LocationEngineError.ProviderFailure)
+    }
+
     private class FixedPermissionChecker(var granted: Boolean) : LocationPermissionChecker {
         override fun hasLocationPermission(): Boolean = granted
     }
@@ -207,7 +294,8 @@ class FusedLocationEngineTest {
     }
 
     private class FakeLocationClientGateway(
-        private val registrationGate: CompletableDeferred<Unit>? = null
+        private val registrationGate: CompletableDeferred<Unit>? = null,
+        private val registrationError: Throwable? = null
     ) : LocationClientGateway {
         var registerCount = 0
         var unregisterCount = 0
@@ -225,6 +313,7 @@ class FusedLocationEngineTest {
             registerCount += 1
             lastConfig = config
             registrationGate?.await()
+            registrationError?.let { return Result.failure(it) }
             onLocationsCb = onLocations
             onAvailabilityCb = onAvailability
             onFailureCb = onFailure
@@ -239,6 +328,10 @@ class FusedLocationEngineTest {
 
         fun emitLocation(measurement: NativeLocationMeasurement) {
             onLocationsCb?.invoke(listOf(measurement))
+        }
+
+        fun emitBatch(measurements: List<NativeLocationMeasurement>) {
+            onLocationsCb?.invoke(measurements)
         }
 
         fun emitAvailability(available: Boolean) {

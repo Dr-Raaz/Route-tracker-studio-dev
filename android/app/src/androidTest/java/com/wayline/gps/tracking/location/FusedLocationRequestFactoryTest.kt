@@ -31,14 +31,18 @@ class FusedLocationRequestFactoryTest {
             LocationEngineConfig(
                 intervalMillis = 10_000L,
                 minUpdateIntervalMillis = 5_000L,
+                maxUpdateDelayMillis = 20_000L,
                 minUpdateDistanceMeters = 15f,
-                priority = Priority.PRIORITY_HIGH_ACCURACY
+                priority = Priority.PRIORITY_HIGH_ACCURACY,
+                waitForAccurateLocation = true
             )
         )
 
         assertEquals(10_000L, request.intervalMillis)
         assertEquals(5_000L, request.minUpdateIntervalMillis)
+        assertEquals(20_000L, request.maxUpdateDelayMillis)
         assertEquals(15f, request.minUpdateDistanceMeters, 0f)
+        assertTrue(request.isWaitForAccurateLocation)
     }
 
     @Test
@@ -85,5 +89,21 @@ class FusedLocationRequestFactoryTest {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             assertTrue(mapped.isMock)
         }
+    }
+
+    @Test
+    fun mapsAndroidLocationWithoutHorizontalAccuracyToUnknownSentinel() {
+        val noAccuracyLocation = Location("fused").apply {
+            latitude = 37.8055
+            longitude = -122.4435
+            time = 1_760_000_010_000L
+        }
+
+        val mapped = LocationSampleMapper.fromAndroidLocation(
+            noAccuracyLocation,
+            capturedAtMs = 1_760_000_010_050L
+        )
+        assertNotNull(mapped)
+        assertEquals(LocationSampleMapper.UNKNOWN_ACCURACY_METERS, mapped!!.accuracyMeters, 0.0)
     }
 }
