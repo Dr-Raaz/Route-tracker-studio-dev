@@ -1,0 +1,701 @@
+package com.wayline.gps.tracking.bridge
+
+import com.google.android.gms.location.Priority
+import com.wayline.gps.tracking.db.TrackingSessionSource
+import com.wayline.gps.tracking.location.LocationEngineConfig
+import com.wayline.gps.tracking.service.ServiceStartOutcome
+import com.wayline.gps.tracking.service.ServiceStopOutcome
+import com.wayline.gps.tracking.service.TrackingServiceError
+import com.wayline.gps.tracking.service.TrackingServicePhase
+import com.wayline.gps.tracking.service.TrackingServiceSnapshotState
+import com.wayline.gps.tracking.service.TrackingStartRequest
+import kotlin.math.floor
+
+/**
+ * Pure Kotlin contract mapper, validator, permission-state evaluator, and serializer
+ * for the [WaylineTrackingPlugin] Capacitor bridge.
+ *
+ * Intentionally free of Android framework UI and org.json/JSObject types so all validation,
+ * version-specific permission semantics, and error/state serialization are deterministic and
+ * testable on the JVM.
+ */
+object WaylineTrackingBridgeMapper {
+
+    const val PLUGIN_NAME = "WaylineTracking"
+
+    const val EVENT_TRACKING_STATE_CHANGED = "trackingStateChanged"
+    const val EVENT_TRACKING_ERROR = "trackingError"
+
+    const val PERMISSION_ALIAS_LOCATION = "location"
+    const val PERMISSION_ALIAS_FINE_LOCATION = "fineLocation"
+    const val PERMISSION_ALIAS_COARSE_LOCATION = "coarseLocation"
+    const val PERMISSION_ALIAS_NOTIFICATIONS = "notifications"
+
+    const val PERMISSION_STATE_GRANTED = "granted"
+    const val PERMISSION_STATE_DENIED = "denied"
+    const val PERMISSION_STATE_PROMPT = "prompt"
+    const val PERMISSION_STATE_PROMPT_WITH_RATIONALE = "prompt-with-rationale"
+
+    const val ERROR_PERMISSION_MISSING = "PERMISSION_MISSING"
+    const val ERROR_FOREGROUND_START_NOT_ALLOWED = "FOREGROUND_START_NOT_ALLOWED"
+    const val ERROR_INVALID_START_REQUEST = "INVALID_START_REQUEST"
+    const val ERROR_SESSION_CONFLICT = "SESSION_CONFLICT"
+    const val ERROR_LOCATION_ENGINE_FAILURE = "LOCATION_ENGINE_FAILURE"
+    const val ERROR_PERSISTENCE_FAILURE = "PERSISTENCE_FAILURE"
+    const val ERROR_SERVICE_START_FAILED = "SERVICE_START_FAILED"
+    const val ERROR_SERVICE_STOP_FAILED = "SERVICE_STOP_FAILED"
+    const val ERROR_INVALID_PERMISSION_ALIAS = "INVALID_PERMISSION_ALIAS"
+    const val ERROR_PERMISSION_REQUEST_IN_PROGRESS = "PERMISSION_REQUEST_IN_PROGRESS"
+    const val ERROR_UNAVAILABLE = "UNAVAILABLE"
+
+    const val ANDROID_API_TIRAMISU = 33
+
+    val SUPPORTED_PERMISSION_ALIASES: Set<String> = setOf(
+        PERMISSION_ALIAS_LOCATION,
+        PERMISSION_ALIAS_FINE_LOCATION,
+        PERMISSION_ALIAS_COARSE_LOCATION,
+        PERMISSION_ALIAS_NOTIFICATIONS
+    )
+
+    data class PermissionEvaluationInput(
+        val sdkInt: Int,
+        val fineLocationGranted: Boolean,
+        val coarseLocationGranted: Boolean,
+        val fineShouldShowRationale: Boolean = false,
+        val coarseShouldShowRationale: Boolean = false,
+        val fineCachedDenialState: String? = null,
+        val coarseCachedDenialState: String? = null,
+        val notificationPermissionGranted: Boolean = false,
+        val notificationShouldShowRationale: Boolean = false,
+        val notificationCachedDenialState: String? = null,
+        val notificationsEnabledCompat: Boolean = true,
+        val locationServicesEnabled: Boolean = true
+    )
+
+    data class PermissionStatusSnapshot(
+        val fineLocation: String,
+        val coarseLocation: String,
+        val locationGranted: Boolean,
+        val notifications: String,
+        val notificationsRequiredByPlatform: Boolean,
+        val locationServicesEnabled: Boolean
+    )
+
+    data class RequestedPermissionScopes(
+        val requestFineLocation: Boolean,
+        val requestCoarseLocation: Boolean,
+        val requestNotifications: Boolean
+    )
+
+    sealed class PermissionAliasParseResult {
+        data class Valid(val scopes: RequestedPermissionScopes) : PermissionAliasParseResult()
+        data class Invalid(val code: String, val message: String) : PermissionAliasParseResult()
+    }
+
+    sealed class StartRequestParseResult {
+        data class Valid(val request: TrackingStartRequest) : StartRequestParseResult()
+        data class Invalid(val code: String, val message: String) : StartRequestParseResult()
+    }
+
+    sealed class BridgedCallOutcome {
+        data class Resolve(val payload: Map<String, Any?>) : BridgedCallOutcome()
+        data class Reject(
+            val code: String,
+            val message: String,
+            val data: Map<String, Any?>? = null
+        ) : BridgedCallOutcome()
+    }
+
+    fun evaluatePermissionStatus(input: PermissionEvaluationInput): PermissionStatusSnapshot {
+        val fineState = resolveRuntimePermissionState(
+            granted = input.fineLocationGranted,
+            shouldShowRationale = input.fineShouldShowRationale,
+            cachedDenialState = input.fineCachedDenialState
+        )
+        val coarseState = resolveRuntimePermissionState(
+            granted = input.coarseLocationGranted,
+            shouldShowRationale = input.coarseShouldShowRationale,
+            cachedDenialState = input.coarseCachedDenialState
+        )
+        val notificationsRequired = input.sdkInt >= ANDROID_API_TIRAMISU
+        val notificationState = if (notificationsRequired) {
+            resolveRuntimePermissionState(
+                granted = input.notificationPermissionGranted,
+                shouldShowRationale = input.notificationShouldShowRationale,
+                cachedDenialState = input.notificationCachedDenialState
+            )
+        } else {
+            if (input.notificationsEnabledCompat) PERMISSION_STATE_GRANTED else PERMISSION_STATE_DENIED
+        }
+
+        return PermissionStatusSnapshot(
+            fineLocation = fineState,
+            coarseLocation = coarseState,
+            locationGranted = fineState == PERMISSION_STATE_GRANTED || coarseState == PERMISSION_STATE_GRANTED,
+            notifications = notificationState,
+            notificationsRequiredByPlatform = notificationsRequired,
+            locationServicesEnabled = input.locationServicesEnabled
+        )
+    }
+
+    fun resolveRuntimePermissionState(
+        granted: Boolean,
+        shouldShowRationale: Boolean,
+        cachedDenialState: String?
+    ): String {
+        if (granted) return PERMISSION_STATE_GRANTED
+        if (shouldShowRationale) return PERMISSION_STATE_PROMPT_WITH_RATIONALE
+        if (cachedDenialState == PERMISSION_STATE_DENIED) return PERMISSION_STATE_DENIED
+        return PERMISSION_STATE_PROMPT
+    }
+
+    fun serializePermissionStatus(status: PermissionStatusSnapshot): Map<String, Any?> {
+        return linkedMapOf(
+            "fineLocation" to status.fineLocation,
+            "coarseLocation" to status.coarseLocation,
+            "locationGranted" to status.locationGranted,
+            "notifications" to status.notifications,
+            "notificationsRequiredByPlatform" to status.notificationsRequiredByPlatform,
+            "locationServicesEnabled" to status.locationServicesEnabled
+        )
+    }
+
+    fun parseRequestedPermissionAliases(rawAliases: List<Any?>?): PermissionAliasParseResult {
+        if (rawAliases == null || rawAliases.isEmpty()) {
+            return PermissionAliasParseResult.Valid(
+                RequestedPermissionScopes(
+                    requestFineLocation = true,
+                    requestCoarseLocation = true,
+                    requestNotifications = true
+                )
+            )
+        }
+
+        var requestFine = false
+        var requestCoarse = false
+        var requestNotifications = false
+
+        for (item in rawAliases) {
+            val alias = (item as? String)?.trim()
+                ?: return PermissionAliasParseResult.Invalid(
+                    code = ERROR_INVALID_PERMISSION_ALIAS,
+                    message = "Permission aliases must be non-empty strings."
+                )
+            when (alias) {
+                PERMISSION_ALIAS_LOCATION -> {
+                    requestFine = true
+                    requestCoarse = true
+                }
+                PERMISSION_ALIAS_FINE_LOCATION -> {
+                    requestFine = true
+                    // Android 12+ requires COARSE when requesting FINE in the runtime sheet
+                    requestCoarse = true
+                }
+                PERMISSION_ALIAS_COARSE_LOCATION -> {
+                    requestCoarse = true
+                }
+                PERMISSION_ALIAS_NOTIFICATIONS -> {
+                    requestNotifications = true
+                }
+                else -> {
+                    return PermissionAliasParseResult.Invalid(
+                        code = ERROR_INVALID_PERMISSION_ALIAS,
+                        message = "Unsupported permission alias '$alias'. Allowed: location, fineLocation, coarseLocation, notifications."
+                    )
+                }
+            }
+        }
+
+        return PermissionAliasParseResult.Valid(
+            RequestedPermissionScopes(
+                requestFineLocation = requestFine,
+                requestCoarseLocation = requestCoarse,
+                requestNotifications = requestNotifications
+            )
+        )
+    }
+
+    fun parseStartRequest(options: Map<String, Any?>?): StartRequestParseResult {
+        if (options == null) {
+            return StartRequestParseResult.Invalid(
+                code = ERROR_INVALID_START_REQUEST,
+                message = "Tracking start options with a non-blank sessionId are required."
+            )
+        }
+
+        val rawSessionId = options["sessionId"]
+        if (rawSessionId !is String || rawSessionId.trim().isEmpty()) {
+            return StartRequestParseResult.Invalid(
+                code = ERROR_INVALID_START_REQUEST,
+                message = "Tracking start option 'sessionId' must be a non-blank string."
+            )
+        }
+        val sessionId = rawSessionId.trim()
+
+        val rawSessionName = options["sessionName"]
+        val sessionName = when {
+            !options.containsKey("sessionName") || rawSessionName == null -> {
+                TrackingStartRequest.DEFAULT_SESSION_NAME
+            }
+            rawSessionName is String && rawSessionName.trim().isNotEmpty() -> {
+                rawSessionName.trim()
+            }
+            else -> {
+                return StartRequestParseResult.Invalid(
+                    code = ERROR_INVALID_START_REQUEST,
+                    message = "Tracking start option 'sessionName' must be a non-blank string when provided."
+                )
+            }
+        }
+
+        val rawSource = options["source"]
+        val source = when {
+            !options.containsKey("source") || rawSource == null -> TrackingSessionSource.GPS
+            rawSource is String && rawSource.trim() == TrackingSessionSource.GPS.wireValue -> TrackingSessionSource.GPS
+            else -> {
+                return StartRequestParseResult.Invalid(
+                    code = ERROR_INVALID_START_REQUEST,
+                    message = "Native foreground tracking only supports source '${TrackingSessionSource.GPS.wireValue}'."
+                )
+            }
+        }
+
+        val createdAtMs = if (options.containsKey("createdAtMs") && options["createdAtMs"] != null) {
+            val parsed = parseStrictLong(options["createdAtMs"], "createdAtMs")
+                ?: return StartRequestParseResult.Invalid(
+                    code = ERROR_INVALID_START_REQUEST,
+                    message = "Tracking start option 'createdAtMs' must be an integer timestamp in milliseconds."
+                )
+            if (parsed <= 0L) {
+                return StartRequestParseResult.Invalid(
+                    code = ERROR_INVALID_START_REQUEST,
+                    message = "Tracking start option 'createdAtMs' must be greater than zero."
+                )
+            }
+            parsed
+        } else {
+            null
+        }
+
+        val configSource: Map<String, Any?> = when {
+            options.containsKey("locationConfig") && options["locationConfig"] != null -> {
+                @Suppress("UNCHECKED_CAST")
+                val nested = options["locationConfig"] as? Map<String, Any?>
+                    ?: return StartRequestParseResult.Invalid(
+                        code = ERROR_INVALID_START_REQUEST,
+                        message = "Tracking start option 'locationConfig' must be an object."
+                    )
+                nested
+            }
+            else -> options
+        }
+
+        val intervalMillis = if (hasNonNullValue(configSource, "intervalMillis")) {
+            parseStrictLong(configSource["intervalMillis"], "intervalMillis")
+                ?: return StartRequestParseResult.Invalid(
+                    code = ERROR_INVALID_START_REQUEST,
+                    message = "Location config 'intervalMillis' must be a positive integer."
+                )
+        } else {
+            LocationEngineConfig.DEFAULT_INTERVAL_MILLIS
+        }
+
+        val minUpdateIntervalMillis = if (hasNonNullValue(configSource, "minUpdateIntervalMillis")) {
+            parseStrictLong(configSource["minUpdateIntervalMillis"], "minUpdateIntervalMillis")
+                ?: return StartRequestParseResult.Invalid(
+                    code = ERROR_INVALID_START_REQUEST,
+                    message = "Location config 'minUpdateIntervalMillis' must be a positive integer."
+                )
+        } else {
+            minOf(LocationEngineConfig.DEFAULT_MIN_UPDATE_INTERVAL_MILLIS, intervalMillis)
+        }
+
+        val maxUpdateDelayMillis = if (hasNonNullValue(configSource, "maxUpdateDelayMillis")) {
+            parseStrictLong(configSource["maxUpdateDelayMillis"], "maxUpdateDelayMillis")
+                ?: return StartRequestParseResult.Invalid(
+                    code = ERROR_INVALID_START_REQUEST,
+                    message = "Location config 'maxUpdateDelayMillis' must be a non-negative integer."
+                )
+        } else {
+            0L
+        }
+
+        val minUpdateDistanceMeters = if (hasNonNullValue(configSource, "minUpdateDistanceMeters")) {
+            parseStrictFloat(configSource["minUpdateDistanceMeters"])
+                ?: return StartRequestParseResult.Invalid(
+                    code = ERROR_INVALID_START_REQUEST,
+                    message = "Location config 'minUpdateDistanceMeters' must be a finite non-negative number."
+                )
+        } else {
+            LocationEngineConfig.DEFAULT_MIN_DISTANCE_METERS
+        }
+
+        val priority = if (hasNonNullValue(configSource, "priority")) {
+            parsePriority(configSource["priority"])
+                ?: return StartRequestParseResult.Invalid(
+                    code = ERROR_INVALID_START_REQUEST,
+                    message = "Location config 'priority' must be one of highAccuracy, balancedPower, lowPower, passive, or a supported FusedLocation Priority constant."
+                )
+        } else {
+            Priority.PRIORITY_HIGH_ACCURACY
+        }
+
+        val waitForAccurateLocation = if (hasNonNullValue(configSource, "waitForAccurateLocation")) {
+            configSource["waitForAccurateLocation"] as? Boolean
+                ?: return StartRequestParseResult.Invalid(
+                    code = ERROR_INVALID_START_REQUEST,
+                    message = "Location config 'waitForAccurateLocation' must be a boolean."
+                )
+        } else {
+            false
+        }
+
+        val candidate = TrackingStartRequest(
+            sessionId = sessionId,
+            sessionName = sessionName,
+            source = source,
+            locationConfig = LocationEngineConfig(
+                intervalMillis = intervalMillis,
+                minUpdateIntervalMillis = minUpdateIntervalMillis,
+                maxUpdateDelayMillis = maxUpdateDelayMillis,
+                minUpdateDistanceMeters = minUpdateDistanceMeters,
+                priority = priority,
+                waitForAccurateLocation = waitForAccurateLocation
+            ),
+            createdAtMs = createdAtMs
+        )
+
+        return try {
+            StartRequestParseResult.Valid(candidate.validate())
+        } catch (invalid: IllegalArgumentException) {
+            StartRequestParseResult.Invalid(
+                code = ERROR_INVALID_START_REQUEST,
+                message = sanitizeErrorMessage(invalid.message, "Invalid tracking start configuration.")
+            )
+        }
+    }
+
+    fun mapStartOutcome(
+        outcome: ServiceStartOutcome,
+        requestedSessionId: String,
+        currentState: TrackingServiceSnapshotState
+    ): BridgedCallOutcome {
+        val serializedState = serializeTrackingState(currentState)
+        return when (outcome) {
+            is ServiceStartOutcome.Dispatched -> {
+                val isConfirmedStarted = isSessionActiveInState(
+                    state = currentState,
+                    sessionId = outcome.request.sessionId
+                )
+                BridgedCallOutcome.Resolve(
+                    linkedMapOf(
+                        "dispatched" to true,
+                        "started" to isConfirmedStarted,
+                        "alreadyActive" to false,
+                        "outcome" to "dispatched",
+                        "sessionId" to outcome.request.sessionId,
+                        "sessionName" to outcome.request.sessionName,
+                        "state" to serializedState
+                    )
+                )
+            }
+            is ServiceStartOutcome.AlreadyActive -> {
+                if (outcome.activeSessionId == requestedSessionId) {
+                    if (isSessionActiveInState(currentState, outcome.activeSessionId)) {
+                        BridgedCallOutcome.Resolve(
+                            linkedMapOf(
+                                "dispatched" to false,
+                                "started" to true,
+                                "alreadyActive" to true,
+                                "outcome" to "already_active",
+                                "sessionId" to outcome.activeSessionId,
+                                "activeSessionId" to outcome.activeSessionId,
+                                "state" to serializedState
+                            )
+                        )
+                    } else if (
+                        isAnySessionActiveInState(currentState) &&
+                        currentState.activeSessionId != requestedSessionId
+                    ) {
+                        val conflictingId = currentState.activeSessionId!!
+                        val message = "Tracking session '$conflictingId' is already active."
+                        BridgedCallOutcome.Reject(
+                            code = ERROR_SESSION_CONFLICT,
+                            message = message,
+                            data = linkedMapOf(
+                                "outcome" to "session_conflict",
+                                "activeSessionId" to conflictingId,
+                                "requestedSessionId" to requestedSessionId,
+                                "error" to linkedMapOf(
+                                    "code" to ERROR_SESSION_CONFLICT,
+                                    "message" to message
+                                ),
+                                "state" to serializedState
+                            )
+                        )
+                    } else {
+                        BridgedCallOutcome.Resolve(
+                            linkedMapOf(
+                                "dispatched" to false,
+                                "started" to false,
+                                "alreadyActive" to false,
+                                "outcome" to "not_active",
+                                "sessionId" to requestedSessionId,
+                                "activeSessionId" to currentState.activeSessionId,
+                                "state" to serializedState
+                            )
+                        )
+                    }
+                } else {
+                    val conflictingId = if (
+                        isAnySessionActiveInState(currentState) &&
+                        currentState.activeSessionId != null
+                    ) {
+                        currentState.activeSessionId!!
+                    } else {
+                        outcome.activeSessionId
+                    }
+                    val message = "Tracking session '$conflictingId' is already active."
+                    BridgedCallOutcome.Reject(
+                        code = ERROR_SESSION_CONFLICT,
+                        message = message,
+                        data = linkedMapOf(
+                            "outcome" to "session_conflict",
+                            "activeSessionId" to conflictingId,
+                            "requestedSessionId" to requestedSessionId,
+                            "error" to linkedMapOf(
+                                "code" to ERROR_SESSION_CONFLICT,
+                                "message" to message
+                            ),
+                            "state" to serializedState
+                        )
+                    )
+                }
+            }
+            is ServiceStartOutcome.PermissionMissing -> {
+                val serializedError = serializeTrackingError(outcome.error)
+                BridgedCallOutcome.Reject(
+                    code = ERROR_PERMISSION_MISSING,
+                    message = serializedError["message"] as String,
+                    data = linkedMapOf(
+                        "outcome" to "permission_missing",
+                        "error" to serializedError,
+                        "state" to serializedState
+                    )
+                )
+            }
+            is ServiceStartOutcome.BackgroundStartRestricted -> {
+                val serializedError = serializeTrackingError(outcome.error)
+                BridgedCallOutcome.Reject(
+                    code = ERROR_FOREGROUND_START_NOT_ALLOWED,
+                    message = serializedError["message"] as String,
+                    data = linkedMapOf(
+                        "outcome" to "background_start_restricted",
+                        "error" to serializedError,
+                        "state" to serializedState
+                    )
+                )
+            }
+            is ServiceStartOutcome.InvalidRequest -> {
+                val serializedError = serializeTrackingError(outcome.error)
+                BridgedCallOutcome.Reject(
+                    code = ERROR_INVALID_START_REQUEST,
+                    message = serializedError["message"] as String,
+                    data = linkedMapOf(
+                        "outcome" to "invalid_request",
+                        "error" to serializedError,
+                        "state" to serializedState
+                    )
+                )
+            }
+            is ServiceStartOutcome.Failed -> {
+                val serializedError = serializeTrackingError(outcome.error)
+                val code = serializedError["code"] as String
+                BridgedCallOutcome.Reject(
+                    code = code,
+                    message = serializedError["message"] as String,
+                    data = linkedMapOf(
+                        "outcome" to "failed",
+                        "error" to serializedError,
+                        "state" to serializedState
+                    )
+                )
+            }
+        }
+    }
+
+    fun mapStopOutcome(
+        outcome: ServiceStopOutcome,
+        currentState: TrackingServiceSnapshotState
+    ): BridgedCallOutcome {
+        val serializedState = serializeTrackingState(currentState)
+        return when (outcome) {
+            is ServiceStopOutcome.Dispatched -> BridgedCallOutcome.Resolve(
+                linkedMapOf(
+                    "stopped" to true,
+                    "outcome" to "dispatched",
+                    "state" to serializedState
+                )
+            )
+            is ServiceStopOutcome.ServiceNotRunning -> BridgedCallOutcome.Resolve(
+                linkedMapOf(
+                    "stopped" to false,
+                    "outcome" to "service_not_running",
+                    "state" to serializedState
+                )
+            )
+            is ServiceStopOutcome.Failed -> {
+                val serializedError = serializeTrackingError(outcome.error)
+                val code = serializedError["code"] as? String ?: ERROR_SERVICE_STOP_FAILED
+                BridgedCallOutcome.Reject(
+                    code = code,
+                    message = serializedError["message"] as String,
+                    data = linkedMapOf(
+                        "outcome" to "failed",
+                        "error" to serializedError,
+                        "state" to serializedState
+                    )
+                )
+            }
+        }
+    }
+
+    fun serializeTrackingState(snapshot: TrackingServiceSnapshotState): Map<String, Any?> {
+        return linkedMapOf(
+            "phase" to serializePhase(snapshot.phase),
+            "activeSessionId" to snapshot.activeSessionId,
+            "sampleCount" to snapshot.sampleCount,
+            "lastSampleTimestampMs" to snapshot.lastSampleTimestampMs,
+            "isLocationAvailable" to snapshot.isLocationAvailable,
+            "lastError" to snapshot.lastError?.let(::serializeTrackingError)
+        )
+    }
+
+    fun serializePhase(phase: TrackingServicePhase): String {
+        return when (phase) {
+            TrackingServicePhase.IDLE -> "idle"
+            TrackingServicePhase.STARTING -> "starting"
+            TrackingServicePhase.RECORDING -> "recording"
+            TrackingServicePhase.STOPPING -> "stopping"
+            TrackingServicePhase.ERROR -> "error"
+        }
+    }
+
+    fun serializeTrackingError(error: TrackingServiceError): Map<String, Any?> {
+        val code = when (error) {
+            is TrackingServiceError.PermissionMissing -> ERROR_PERMISSION_MISSING
+            is TrackingServiceError.ForegroundStartNotAllowed -> ERROR_FOREGROUND_START_NOT_ALLOWED
+            is TrackingServiceError.InvalidStartRequest -> ERROR_INVALID_START_REQUEST
+            is TrackingServiceError.SessionConflict -> ERROR_SESSION_CONFLICT
+            is TrackingServiceError.LocationEngineFailure -> ERROR_LOCATION_ENGINE_FAILURE
+            is TrackingServiceError.PersistenceFailure -> ERROR_PERSISTENCE_FAILURE
+        }
+        return linkedMapOf(
+            "code" to code,
+            "message" to sanitizeErrorMessage(error.message, defaultMessageForErrorCode(code))
+        )
+    }
+
+    fun serializeErrorEvent(error: TrackingServiceError, snapshot: TrackingServiceSnapshotState): Map<String, Any?> {
+        val serialized = LinkedHashMap<String, Any?>(serializeTrackingError(error))
+        serialized["phase"] = serializePhase(snapshot.phase)
+        serialized["activeSessionId"] = snapshot.activeSessionId
+        return serialized
+    }
+
+    private fun isSessionActiveInState(
+        state: TrackingServiceSnapshotState,
+        sessionId: String
+    ): Boolean {
+        return isAnySessionActiveInState(state) && state.activeSessionId == sessionId
+    }
+
+    private fun isAnySessionActiveInState(state: TrackingServiceSnapshotState): Boolean {
+        return (state.phase == TrackingServicePhase.STARTING ||
+            state.phase == TrackingServicePhase.RECORDING) &&
+            state.activeSessionId != null
+    }
+
+    private fun defaultMessageForErrorCode(code: String): String {
+        return when (code) {
+            ERROR_PERMISSION_MISSING -> "Location permission is required for tracking."
+            ERROR_FOREGROUND_START_NOT_ALLOWED -> "Foreground location service start is restricted by Android policy."
+            ERROR_INVALID_START_REQUEST -> "Invalid tracking start request."
+            ERROR_SESSION_CONFLICT -> "Another tracking session is already active."
+            ERROR_LOCATION_ENGINE_FAILURE -> "Native location engine error occurred."
+            ERROR_PERSISTENCE_FAILURE -> "Failed to persist tracking data."
+            else -> "Tracking operation failed."
+        }
+    }
+
+    private fun sanitizeErrorMessage(raw: String?, fallback: String): String {
+        val singleLine = raw
+            ?.lineSequence()
+            ?.firstOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return fallback
+        return singleLine.take(280)
+    }
+
+    private fun hasNonNullValue(map: Map<String, Any?>, key: String): Boolean {
+        return map.containsKey(key) && map[key] != null
+    }
+
+    private fun parseStrictLong(value: Any?, @Suppress("UNUSED_PARAMETER") fieldName: String): Long? {
+        return when (value) {
+            is Byte -> value.toLong()
+            is Short -> value.toLong()
+            is Int -> value.toLong()
+            is Long -> value
+            is Float -> parseFiniteIntegralLong(value.toDouble())
+            is Double -> parseFiniteIntegralLong(value)
+            else -> null
+        }
+    }
+
+    private fun parseFiniteIntegralLong(number: Double): Long? {
+        if (!number.isFinite()) return null
+        if (floor(number) != number) return null
+        if (number < Long.MIN_VALUE.toDouble() || number > Long.MAX_VALUE.toDouble()) return null
+        return number.toLong()
+    }
+
+    private fun parseStrictFloat(value: Any?): Float? {
+        val asDouble = when (value) {
+            is Byte -> value.toDouble()
+            is Short -> value.toDouble()
+            is Int -> value.toDouble()
+            is Long -> value.toDouble()
+            is Float -> value.toDouble()
+            is Double -> value
+            else -> return null
+        }
+        if (!asDouble.isFinite()) return null
+        val asFloat = asDouble.toFloat()
+        return if (asFloat.isFinite()) asFloat else null
+    }
+
+    private fun parsePriority(value: Any?): Int? {
+        return when (value) {
+            is String -> when (value.trim().lowercase()) {
+                "highaccuracy", "high_accuracy", "high-accuracy", "priority_high_accuracy" ->
+                    Priority.PRIORITY_HIGH_ACCURACY
+                "balancedpower", "balanced_power", "balanced-power", "balanced", "priority_balanced_power_accuracy" ->
+                    Priority.PRIORITY_BALANCED_POWER_ACCURACY
+                "lowpower", "low_power", "low-power", "priority_low_power" ->
+                    Priority.PRIORITY_LOW_POWER
+                "passive", "priority_passive" ->
+                    Priority.PRIORITY_PASSIVE
+                else -> null
+            }
+            is Number -> {
+                val asInt = parseStrictLong(value, "priority")?.let {
+                    if (it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) it.toInt() else null
+                } ?: return null
+                if (asInt in LocationEngineConfig.SUPPORTED_PRIORITIES) asInt else null
+            }
+            else -> null
+        }
+    }
+}
