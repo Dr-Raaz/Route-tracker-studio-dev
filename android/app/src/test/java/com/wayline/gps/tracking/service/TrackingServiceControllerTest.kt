@@ -695,6 +695,52 @@ class TrackingServiceControllerTest {
         controllerScope.cancel()
     }
 
+    @Test
+    fun stopSessionDrainsQueuedPreStopSamplesIntoFinalizedSessionAndRejectsPostStopWrites() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now }
+        )
+
+        assertTrue(controller.startSession(TrackingStartRequest("jrn-drain-1", "Drain Check")) is SessionStartOutcome.Started)
+
+        now += 3_000L
+        gateway.emitSample(37.8049, -122.4440, now)
+        now += 3_000L
+        gateway.emitSample(37.8054, -122.4435, now)
+
+        // Stop immediately before StandardTestDispatcher has executed the queued sample coroutines
+        now += 4_000L
+        val stopOutcome = controller.stopSession(TrackingSessionStatus.COMPLETED)
+
+        assertTrue(stopOutcome is SessionStopOutcome.Stopped)
+        val stoppedSession = (stopOutcome as SessionStopOutcome.Stopped).session
+        assertNotNull(stoppedSession)
+        assertEquals(TrackingSessionStatus.COMPLETED, stoppedSession!!.status)
+        assertEquals(2, stoppedSession.sampleCount)
+        assertEquals(2, repository.getSampleCount("jrn-drain-1"))
+
+        // Post-stop emission must still be rejected
+        now += 5_000L
+        gateway.emitSample(37.8099, -122.4400, now)
+        advanceUntilIdle()
+
+        assertEquals(2, repository.getSampleCount("jrn-drain-1"))
+        assertEquals(TrackingSessionStatus.COMPLETED, repository.getSession("jrn-drain-1")!!.status)
+
+        controllerScope.cancel()
+    }
+
     private class FakePermissions(var granted: Boolean) : LocationPermissionChecker {
         override fun hasLocationPermission(): Boolean = granted
     }
