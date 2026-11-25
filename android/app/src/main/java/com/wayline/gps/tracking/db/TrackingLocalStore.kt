@@ -24,6 +24,13 @@ internal interface TrackingLocalStore {
         finalizationBoundary: Long?,
         updatedAt: Long
     ): TrackingSession
+    suspend fun finalizeSession(
+        sessionId: String,
+        status: TrackingSessionStatus,
+        endedAt: Long,
+        startedAtHintMs: Long?,
+        updatedAt: Long
+    ): TrackingSession
     suspend fun updateSessionMetadata(
         sessionId: String,
         update: TrackingSessionMetadataUpdate,
@@ -114,6 +121,9 @@ internal class RoomTrackingLocalStore(
             database.withTransaction {
                 val existing = sessionDao.getSessionById(sessionId)
                     ?: throw SessionNotFoundException(sessionId)
+                if (existing.status == TrackingSessionStatus.COMPLETED && status == TrackingSessionStatus.INTERRUPTED) {
+                    return@withTransaction existing.toDomain()
+                }
                 val resolvedEndedAt = if (clearEndedAt) null else (endedAt ?: existing.endedAt)
                 val resolvedToken = if (clearFinalizationToken) null else (finalizationToken ?: existing.finalizationToken)
                 val resolvedBoundary = finalizationBoundary ?: existing.finalizationBoundary
@@ -141,6 +151,54 @@ internal class RoomTrackingLocalStore(
                     endedAt = resolvedEndedAt,
                     finalizationToken = resolvedToken,
                     finalizationBoundary = resolvedBoundary,
+                    updatedAt = updatedAt
+                ).toDomain()
+            }
+        }
+    }
+
+    override suspend fun finalizeSession(
+        sessionId: String,
+        status: TrackingSessionStatus,
+        endedAt: Long,
+        startedAtHintMs: Long?,
+        updatedAt: Long
+    ): TrackingSession {
+        return wrapDatabaseErrors("finalize tracking session '$sessionId'") {
+            database.withTransaction {
+                val existing = sessionDao.getSessionById(sessionId)
+                    ?: throw SessionNotFoundException(sessionId)
+                if (existing.status == TrackingSessionStatus.COMPLETED && status == TrackingSessionStatus.INTERRUPTED) {
+                    return@withTransaction existing.toDomain()
+                }
+                val resolvedStartAt = if (startedAtHintMs != null && startedAtHintMs > 0L) {
+                    minOf(startedAtHintMs, existing.startedAt)
+                } else {
+                    existing.startedAt
+                }
+                val resolvedEndedAt = maxOf(endedAt, resolvedStartAt)
+                val durationMs = maxOf(0L, resolvedEndedAt - resolvedStartAt)
+                if (
+                    existing.status == status &&
+                    existing.endedAt == resolvedEndedAt &&
+                    existing.durationMs == durationMs
+                ) {
+                    return@withTransaction existing.toDomain()
+                }
+                val rowsUpdated = sessionDao.finalizeSession(
+                    sessionId = sessionId,
+                    status = status,
+                    endedAt = resolvedEndedAt,
+                    durationMs = durationMs,
+                    updatedAt = updatedAt
+                )
+                if (rowsUpdated == 0) {
+                    throw SessionNotFoundException(sessionId)
+                }
+                existing.copy(
+                    status = status,
+                    endedAt = resolvedEndedAt,
+                    durationMs = durationMs,
                     updatedAt = updatedAt
                 ).toDomain()
             }
