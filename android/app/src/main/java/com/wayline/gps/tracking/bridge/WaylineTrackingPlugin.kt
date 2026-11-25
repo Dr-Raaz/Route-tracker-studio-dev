@@ -53,7 +53,7 @@ import org.json.JSONObject
 open class WaylineTrackingPlugin : Plugin() {
 
     private var stateObserver: WaylineTrackingStateObserver? = null
-    private var permissionLauncher: ActivityResultLauncher<String[]>? = null
+    private var permissionLauncher: ActivityResultLauncher<Array<String>>? = null
     private val permissionCallLock = Any()
     private var pendingPermissionCall: PluginCall? = null
     @Volatile
