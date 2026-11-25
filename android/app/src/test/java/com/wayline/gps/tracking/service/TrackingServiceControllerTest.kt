@@ -7,6 +7,7 @@ import com.wayline.gps.tracking.db.NewGpsSample
 import com.wayline.gps.tracking.db.NewTrackingSession
 import com.wayline.gps.tracking.db.SessionConflictException
 import com.wayline.gps.tracking.db.SessionNotFoundException
+import com.wayline.gps.tracking.db.TrackingDatabaseException
 import com.wayline.gps.tracking.db.TrackingLocalStore
 import com.wayline.gps.tracking.db.TrackingRepository
 import com.wayline.gps.tracking.db.TrackingSession
@@ -15,6 +16,7 @@ import com.wayline.gps.tracking.db.TrackingSessionMetadataUpdate
 import com.wayline.gps.tracking.db.TrackingSessionSnapshot
 import com.wayline.gps.tracking.db.TrackingSessionSource
 import com.wayline.gps.tracking.db.TrackingSessionStatus
+import com.wayline.gps.tracking.db.TrackingStorageException
 import com.wayline.gps.tracking.db.toDomain
 import com.wayline.gps.tracking.db.toEntity
 import com.wayline.gps.tracking.location.FusedLocationEngine
@@ -489,6 +491,210 @@ class TrackingServiceControllerTest {
         controllerScope.cancel()
     }
 
+    @Test
+    fun recoveryFailureMarksExistingNativeSessionInterruptedWithoutModifyingNonNativeSessions() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-native-recover-fail",
+                name = "Recovered Native",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now
+            )
+        )
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-gpx-sibling",
+                name = "GPX Import",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPX,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now + 1
+            )
+        )
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-dev-sibling",
+                name = "Dev Sim",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.DEV_TEST,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now + 2
+            )
+        )
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-web-sibling",
+                name = "Web GPS",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = "capacitor-web",
+                createdAt = now + 3
+            )
+        )
+
+        val configStore = InMemoryTrackingConfigStore().apply {
+            saveConfig("jrn-native-recover-fail", LocationEngineConfig(intervalMillis = 4_000L))
+        }
+        val gateway = FakeGateway(
+            registrationError = IllegalStateException("Fused location client unavailable during recovery")
+        )
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore
+        )
+
+        now += 6_000L
+        val outcome = controller.recoverUnfinishedRecordingSession()
+
+        assertTrue(outcome is SessionStartOutcome.Failed)
+        assertTrue((outcome as SessionStartOutcome.Failed).error is TrackingServiceError.LocationEngineFailure)
+        assertEquals(TrackingServicePhase.ERROR, controller.getPhase())
+
+        val recoveredSession = repository.getSession("jrn-native-recover-fail")!!
+        assertEquals(TrackingSessionStatus.INTERRUPTED, recoveredSession.status)
+        assertEquals(1_760_000_006_000L, recoveredSession.endedAt)
+        assertEquals(6_000L, recoveredSession.durationMs)
+        assertEquals(null, configStore.loadConfig("jrn-native-recover-fail"))
+
+        // Non-native sessions remain completely untouched
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-gpx-sibling")!!.status)
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-dev-sibling")!!.status)
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-web-sibling")!!.status)
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun configIsRetainedIfTerminalFinalizationFailsWithStorageException() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-retain-cfg",
+                name = "Retain Config",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now
+            )
+        )
+
+        val savedConfig = LocationEngineConfig(intervalMillis = 2_500L)
+        val configStore = InMemoryTrackingConfigStore().apply {
+            saveConfig("jrn-retain-cfg", savedConfig)
+        }
+        val gateway = FakeGateway(
+            registrationError = IllegalStateException("Transient provider failure")
+        )
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore
+        )
+
+        store.finalizeFailure = TrackingDatabaseException("Simulated SQLite write error")
+        now += 5_000L
+        val outcome = controller.recoverUnfinishedRecordingSession()
+
+        assertTrue(outcome is SessionStartOutcome.Failed)
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-retain-cfg")!!.status)
+        assertEquals(savedConfig, configStore.loadConfig("jrn-retain-cfg"))
+
+        // Once storage recovers, cleanup marks the session INTERRUPTED and clears config
+        store.finalizeFailure = null
+        val marked = controller.markUnrecoverableNativeSessionsInterrupted()
+        assertEquals(1, marked)
+        assertEquals(TrackingSessionStatus.INTERRUPTED, repository.getSession("jrn-retain-cfg")!!.status)
+        assertEquals(null, configStore.loadConfig("jrn-retain-cfg"))
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun intentionalStopDuringSuspendedRecoveryAndRejectedRegistrationCompletesAsCompleted() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-recover-stop",
+                name = "Suspended Recovery",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now
+            )
+        )
+
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gateway = FakeGateway(
+            registrationGate = gate,
+            registrationError = IllegalStateException("Provider rejected after user stopped")
+        )
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val configStore = InMemoryTrackingConfigStore().apply {
+            saveConfig("jrn-recover-stop", LocationEngineConfig(intervalMillis = 3_000L))
+        }
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore
+        )
+
+        var recoverOutcome: SessionStartOutcome? = null
+        val recoverJob = launch {
+            recoverOutcome = controller.recoverUnfinishedRecordingSession()
+        }
+        testScheduler.runCurrent()
+        assertEquals(TrackingServicePhase.STARTING, controller.getPhase())
+
+        now += 4_000L
+        var stopOutcome: SessionStopOutcome? = null
+        val stopJob = launch {
+            stopOutcome = controller.stopSession(TrackingSessionStatus.COMPLETED)
+        }
+        testScheduler.runCurrent()
+
+        gate.complete(Unit)
+        recoverJob.join()
+        stopJob.join()
+
+        assertTrue(recoverOutcome is SessionStartOutcome.Cancelled)
+        assertTrue(stopOutcome is SessionStopOutcome.Stopped)
+        assertEquals(TrackingServicePhase.IDLE, controller.getPhase())
+        assertEquals(null, TrackingServiceStateRegistry.current().lastError)
+        assertEquals(null, configStore.loadConfig("jrn-recover-stop"))
+        assertEquals(TrackingSessionStatus.COMPLETED, repository.getSession("jrn-recover-stop")!!.status)
+
+        controllerScope.cancel()
+    }
+
     private class FakePermissions(var granted: Boolean) : LocationPermissionChecker {
         override fun hasLocationPermission(): Boolean = granted
     }
@@ -498,7 +704,8 @@ class TrackingServiceControllerTest {
     }
 
     private class FakeGateway(
-        private val registrationGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        private val registrationGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null,
+        var registrationError: Throwable? = null
     ) : LocationClientGateway {
         var registerCount = 0
         var unregisterCount = 0
@@ -516,6 +723,9 @@ class TrackingServiceControllerTest {
             registerCount += 1
             lastConfig = config
             registrationGate?.await()
+            registrationError?.let { err ->
+                return Result.failure(err)
+            }
             onLocationsCb = onLocations
             onAvailabilityCb = onAvailability
             onFailureCb = onFailure
@@ -565,6 +775,7 @@ class TrackingServiceControllerTest {
         private val samples = ArrayList<GpsSampleEntity>()
         private var nextSampleId = 1L
         var createSessionCount = 0
+        var finalizeFailure: TrackingStorageException? = null
 
         override suspend fun createSession(input: NewTrackingSession): TrackingSession {
             if (sessions.containsKey(input.id)) {
@@ -621,6 +832,7 @@ class TrackingServiceControllerTest {
             startedAtHintMs: Long?,
             updatedAt: Long
         ): TrackingSession {
+            finalizeFailure?.let { throw it }
             val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
             if (existing.status == TrackingSessionStatus.COMPLETED && status == TrackingSessionStatus.INTERRUPTED) {
                 return existing.toDomain()

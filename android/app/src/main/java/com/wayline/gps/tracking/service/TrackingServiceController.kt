@@ -174,6 +174,13 @@ class TrackingServiceController(
                         resetToErrorLockedState(conflict)
                         return@withLock SessionStartOutcome.Failed(conflict)
                     }
+                    if (!isNativeSession(existing)) {
+                        val conflict = TrackingServiceError.SessionConflict(
+                            "Session '${validRequest.sessionId}' is managed externally (${existing.source.wireValue}/${existing.providerKind}) and cannot be resumed by native tracking."
+                        )
+                        resetToErrorLockedState(conflict)
+                        return@withLock SessionStartOutcome.Failed(conflict)
+                    }
                     existing
                 } else {
                     val createdAt = validRequest.createdAtMs ?: clockMs()
@@ -229,7 +236,9 @@ class TrackingServiceController(
                     targetStatus = cancelledBeforeEngine,
                     ignoreNotFound = true
                 )
-                configStore.clearConfig(session.id)
+                if (finalizeResult.confirmedGoneOrTerminal) {
+                    configStore.clearConfig(session.id)
+                }
                 resetToIdleLockedState(clearTransientError = finalizeResult.error == null)
                 return@withLock SessionStartOutcome.Cancelled("Tracking start was cancelled before location updates started.")
             }
@@ -254,20 +263,25 @@ class TrackingServiceController(
                             targetStatus = cancelledStatus,
                             ignoreNotFound = true
                         )
-                        configStore.clearConfig(session.id)
+                        if (finalizeResult.confirmedGoneOrTerminal) {
+                            configStore.clearConfig(session.id)
+                        }
                         resetToIdleLockedState(clearTransientError = finalizeResult.error == null)
                         return@withLock SessionStartOutcome.Cancelled("Tracking start was stopped before location registration completed.")
                     }
 
-                    if (createdNewSession) {
-                        finalizeSessionInRepository(
+                    // Genuine engine failure: finalize both newly created and recovered native sessions as INTERRUPTED.
+                    if (createdNewSession || isNativeSession(session)) {
+                        val finalizeResult = finalizeSessionInRepository(
                             sessionId = session.id,
                             startedAtMs = session.startedAt,
                             targetStatus = TrackingSessionStatus.INTERRUPTED,
                             ignoreNotFound = true
                         )
+                        if (finalizeResult.confirmedGoneOrTerminal) {
+                            configStore.clearConfig(session.id)
+                        }
                     }
-                    configStore.clearConfig(session.id)
                     val mappedError = mapEngineError(engineResult.error)
                     resetToErrorLockedState(mappedError)
                     return@withLock SessionStartOutcome.Failed(mappedError)
@@ -295,7 +309,9 @@ class TrackingServiceController(
                             targetStatus = cancelledAfterStart,
                             ignoreNotFound = true
                         )
-                        configStore.clearConfig(session.id)
+                        if (finalizeResult.confirmedGoneOrTerminal) {
+                            configStore.clearConfig(session.id)
+                        }
                         resetToIdleLockedState(clearTransientError = finalizeResult.error == null)
                         return@withLock SessionStartOutcome.Cancelled("Tracking start was cancelled upon completion.")
                     }
@@ -346,14 +362,12 @@ class TrackingServiceController(
 
         // Only resume active native GPS recording sessions owned by this service.
         val recoverable = unfinished.firstOrNull {
-            it.status == TrackingSessionStatus.RECORDING &&
-                it.source == TrackingSessionSource.GPS &&
-                it.providerKind == NATIVE_PROVIDER_KIND
+            it.status == TrackingSessionStatus.RECORDING && isNativeSession(it)
         } ?: return null
 
         val restoredConfig = configStore.loadConfig(recoverable.id) ?: fallbackConfig
 
-        return startSession(
+        val outcome = startSession(
             TrackingStartRequest(
                 sessionId = recoverable.id,
                 sessionName = recoverable.name,
@@ -362,6 +376,27 @@ class TrackingServiceController(
                 createdAtMs = recoverable.createdAt
             )
         )
+        if (outcome is SessionStartOutcome.Failed && outcome.error is TrackingServiceError.PermissionMissing) {
+            lifecycleMutex.withLock {
+                val controllerNotActive = synchronized(stateLock) {
+                    phase == TrackingServicePhase.IDLE || phase == TrackingServicePhase.ERROR
+                }
+                if (controllerNotActive) {
+                    val finalizeResult = writeMutex.withLock {
+                        finalizeSessionInRepository(
+                            sessionId = recoverable.id,
+                            startedAtMs = recoverable.startedAt,
+                            targetStatus = TrackingSessionStatus.INTERRUPTED,
+                            ignoreNotFound = true
+                        )
+                    }
+                    if (finalizeResult.confirmedGoneOrTerminal) {
+                        configStore.clearConfig(recoverable.id)
+                    }
+                }
+            }
+        }
+        return outcome
     }
 
     /**
@@ -369,39 +404,54 @@ class TrackingServiceController(
      * cannot resume due to revoked permission or Android 14+ foreground service restriction.
      */
     suspend fun markUnrecoverableNativeSessionsInterrupted(): Int {
-        val unfinished = try {
-            repository.getUnfinishedSessions()
-        } catch (storage: TrackingStorageException) {
-            recordNonInterruptingError(
-                TrackingServiceError.PersistenceFailure(
-                    message = storage.message ?: "Failed to inspect unrecoverable sessions.",
-                    cause = storage
+        return lifecycleMutex.withLock {
+            val activeId = synchronized(stateLock) {
+                if (
+                    phase == TrackingServicePhase.STARTING ||
+                    phase == TrackingServicePhase.RECORDING ||
+                    phase == TrackingServicePhase.STOPPING
+                ) {
+                    activeSessionId
+                } else {
+                    null
+                }
+            }
+            val unfinished = try {
+                repository.getUnfinishedSessions()
+            } catch (storage: TrackingStorageException) {
+                recordNonInterruptingError(
+                    TrackingServiceError.PersistenceFailure(
+                        message = storage.message ?: "Failed to inspect unrecoverable sessions.",
+                        cause = storage
+                    )
                 )
-            )
-            return 0
-        }
+                return@withLock 0
+            }
 
-        val nativeRecording = unfinished.filter {
-            it.status == TrackingSessionStatus.RECORDING &&
-                it.source == TrackingSessionSource.GPS &&
-                it.providerKind == NATIVE_PROVIDER_KIND
-        }
-        var markedCount = 0
-        for (session in nativeRecording) {
-            val result = writeMutex.withLock {
-                finalizeSessionInRepository(
-                    sessionId = session.id,
-                    startedAtMs = session.startedAt,
-                    targetStatus = TrackingSessionStatus.INTERRUPTED,
-                    ignoreNotFound = true
-                )
+            val nativeRecording = unfinished.filter {
+                it.status == TrackingSessionStatus.RECORDING &&
+                    isNativeSession(it) &&
+                    it.id != activeId
             }
-            configStore.clearConfig(session.id)
-            if (result.session != null) {
-                markedCount += 1
+            var markedCount = 0
+            for (session in nativeRecording) {
+                val result = writeMutex.withLock {
+                    finalizeSessionInRepository(
+                        sessionId = session.id,
+                        startedAtMs = session.startedAt,
+                        targetStatus = TrackingSessionStatus.INTERRUPTED,
+                        ignoreNotFound = true
+                    )
+                }
+                if (result.confirmedGoneOrTerminal) {
+                    configStore.clearConfig(session.id)
+                }
+                if (result.session != null) {
+                    markedCount += 1
+                }
             }
+            markedCount
         }
-        return markedCount
     }
 
     suspend fun stopSession(
@@ -451,7 +501,9 @@ class TrackingServiceController(
                     )
                 }
 
-                configStore.clearConfig(resolvedId)
+                if (finalizeResult.confirmedGoneOrTerminal) {
+                    configStore.clearConfig(resolvedId)
+                }
                 resetToIdleLockedState(clearTransientError = finalizeResult.error == null)
                 SessionStopOutcome.Stopped(finalizeResult.session)
             }
@@ -511,7 +563,9 @@ class TrackingServiceController(
                                 ignoreNotFound = true
                             )
                         }
-                        configStore.clearConfig(sessionToInterrupt)
+                        if (finalizeResult.confirmedGoneOrTerminal) {
+                            configStore.clearConfig(sessionToInterrupt)
+                        }
                         resetToIdleLockedState(clearTransientError = finalizeResult.error == null)
                     }
                 }
@@ -666,7 +720,7 @@ class TrackingServiceController(
             lifecycleMutex.withLock {
                 if (sessionIdToInterrupt != null) {
                     val startedAt = synchronized(stateLock) { activeSessionStartedAtMs }
-                    writeMutex.withLock {
+                    val finalizeResult = writeMutex.withLock {
                         finalizeSessionInRepository(
                             sessionId = sessionIdToInterrupt,
                             startedAtMs = startedAt,
@@ -674,7 +728,9 @@ class TrackingServiceController(
                             ignoreNotFound = true
                         )
                     }
-                    configStore.clearConfig(sessionIdToInterrupt)
+                    if (finalizeResult.confirmedGoneOrTerminal) {
+                        configStore.clearConfig(sessionIdToInterrupt)
+                    }
                 }
                 resetToErrorLockedState(error)
                 onFatalInterruption(error)
@@ -682,8 +738,14 @@ class TrackingServiceController(
         }
     }
 
+    private fun isNativeSession(session: TrackingSession): Boolean {
+        return session.source == TrackingSessionSource.GPS &&
+            session.providerKind == NATIVE_PROVIDER_KIND
+    }
+
     private data class FinalizeResult(
         val session: TrackingSession?,
+        val confirmedGoneOrTerminal: Boolean = false,
         val error: TrackingServiceError.PersistenceFailure? = null
     )
 
@@ -700,16 +762,19 @@ class TrackingServiceController(
                 endedAt = clockMs(),
                 startedAtHintMs = startedAtMs.takeIf { it > 0L }
             )
-            FinalizeResult(session = finalized)
+            FinalizeResult(
+                session = finalized,
+                confirmedGoneOrTerminal = !finalized.status.isUnfinished
+            )
         } catch (_: SessionNotFoundException) {
             if (ignoreNotFound) {
-                FinalizeResult(session = null)
+                FinalizeResult(session = null, confirmedGoneOrTerminal = true)
             } else {
                 val error = TrackingServiceError.PersistenceFailure(
                     message = "Tracking session '$sessionId' does not exist."
                 )
                 recordNonInterruptingError(error)
-                FinalizeResult(session = null, error = error)
+                FinalizeResult(session = null, confirmedGoneOrTerminal = true, error = error)
             }
         } catch (storage: TrackingStorageException) {
             val error = TrackingServiceError.PersistenceFailure(
@@ -717,7 +782,7 @@ class TrackingServiceController(
                 cause = storage
             )
             recordNonInterruptingError(error)
-            FinalizeResult(session = null, error = error)
+            FinalizeResult(session = null, confirmedGoneOrTerminal = false, error = error)
         }
     }
 

@@ -4,9 +4,11 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.wayline.gps.tracking.db.NewTrackingSession
 import com.wayline.gps.tracking.db.TrackingDatabase
 import com.wayline.gps.tracking.db.TrackingDatabaseMigrations
 import com.wayline.gps.tracking.db.TrackingRepository
+import com.wayline.gps.tracking.db.TrackingSessionSource
 import com.wayline.gps.tracking.db.TrackingSessionStatus
 import com.wayline.gps.tracking.location.FusedLocationEngine
 import com.wayline.gps.tracking.location.LocationClientGateway
@@ -15,10 +17,12 @@ import com.wayline.gps.tracking.location.LocationEngineConfig
 import com.wayline.gps.tracking.location.LocationPermissionChecker
 import com.wayline.gps.tracking.location.LocationSettingsInspector
 import com.wayline.gps.tracking.location.NativeLocationMeasurement
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -212,7 +216,158 @@ class TrackingServiceDatabaseIntegrationTest {
         configStore.clearAll()
     }
 
-    private class FakeGateway : LocationClientGateway {
+    @Test
+    fun recoveryProviderFailureFinalizesNativeSessionAsInterruptedInRoom() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val configStore = SharedPreferencesTrackingConfigStore(context)
+        configStore.clearAll()
+
+        var now = 1_760_000_000_000L
+        val controllerRepository = TrackingRepository(
+            database = database,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { now }
+        )
+
+        controllerRepository.createSession(
+            NewTrackingSession(
+                id = "jrn-room-recover-fail",
+                name = "Native Recovery Fail",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now
+            )
+        )
+        controllerRepository.createSession(
+            NewTrackingSession(
+                id = "jrn-room-gpx",
+                name = "GPX Sibling",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPX,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now + 1
+            )
+        )
+        configStore.saveConfig("jrn-room-recover-fail", LocationEngineConfig(intervalMillis = 3_000L))
+
+        val gateway = FakeGateway(
+            registrationError = IllegalStateException("Provider registration rejected on restart")
+        )
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            settingsInspector = object : LocationSettingsInspector {
+                override fun isLocationEnabled(): Boolean = true
+            },
+            clockMs = { now }
+        )
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = controllerRepository,
+            locationEngine = engine,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore
+        )
+
+        now += 7_000L
+        val outcome = controller.recoverUnfinishedRecordingSession()
+
+        assertTrue(outcome is SessionStartOutcome.Failed)
+        assertEquals(TrackingServicePhase.ERROR, controller.getPhase())
+
+        val recovered = repository.getSession("jrn-room-recover-fail")!!
+        assertEquals(TrackingSessionStatus.INTERRUPTED, recovered.status)
+        assertEquals(7_000L, recovered.durationMs)
+        assertEquals(null, configStore.loadConfig("jrn-room-recover-fail"))
+
+        // Non-native GPX session remains RECORDING
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-room-gpx")!!.status)
+
+        controllerScope.cancel()
+        configStore.clearAll()
+    }
+
+    @Test
+    fun intentionalStopDuringSuspendedStartCompletesCleanlyInRoom() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val configStore = SharedPreferencesTrackingConfigStore(context)
+        configStore.clearAll()
+
+        var now = 1_760_000_000_000L
+        val gate = CompletableDeferred<Unit>()
+        val gateway = FakeGateway(registrationGate = gate)
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            settingsInspector = object : LocationSettingsInspector {
+                override fun isLocationEnabled(): Boolean = true
+            },
+            clockMs = { now }
+        )
+        val controllerRepository = TrackingRepository(
+            database = database,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { now }
+        )
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = controllerRepository,
+            locationEngine = engine,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore
+        )
+
+        var startOutcome: SessionStartOutcome? = null
+        val startJob = launch {
+            startOutcome = controller.startSession(
+                TrackingStartRequest(sessionId = "jrn-room-suspend-stop", sessionName = "Suspended Run")
+            )
+        }
+        testScheduler.runCurrent()
+        assertEquals(TrackingServicePhase.STARTING, controller.getPhase())
+
+        now += 5_000L
+        var stopOutcome: SessionStopOutcome? = null
+        val stopJob = launch {
+            stopOutcome = controller.stopSession(TrackingSessionStatus.COMPLETED)
+        }
+        testScheduler.runCurrent()
+
+        gate.complete(Unit)
+        startJob.join()
+        stopJob.join()
+
+        assertTrue(startOutcome is SessionStartOutcome.Cancelled)
+        assertTrue(stopOutcome is SessionStopOutcome.Stopped)
+        assertEquals(TrackingServicePhase.IDLE, controller.getPhase())
+        assertEquals(null, TrackingServiceStateRegistry.current().lastError)
+        assertEquals(null, configStore.loadConfig("jrn-room-suspend-stop"))
+
+        val persisted = repository.getSession("jrn-room-suspend-stop")!!
+        assertEquals(TrackingSessionStatus.COMPLETED, persisted.status)
+        assertEquals(5_000L, persisted.durationMs)
+
+        controllerScope.cancel()
+        configStore.clearAll()
+    }
+
+    private class FakeGateway(
+        private val registrationGate: CompletableDeferred<Unit>? = null,
+        private val registrationError: Throwable? = null
+    ) : LocationClientGateway {
         var unregisterCount = 0
         var lastConfig: LocationEngineConfig? = null
         private var onLocationsCb: ((List<NativeLocationMeasurement>) -> Unit)? = null
@@ -224,6 +379,10 @@ class TrackingServiceDatabaseIntegrationTest {
             onFailure: (Throwable) -> Unit
         ): Result<LocationClientSubscription> {
             lastConfig = config
+            registrationGate?.await()
+            registrationError?.let { err ->
+                return Result.failure(err)
+            }
             onLocationsCb = onLocations
             return Result.success(
                 object : LocationClientSubscription {

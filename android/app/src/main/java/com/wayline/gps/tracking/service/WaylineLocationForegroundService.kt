@@ -275,6 +275,9 @@ class WaylineLocationForegroundService : Service() {
             try {
                 val outcome = controller.recoverUnfinishedRecordingSession()
                 if (outcome !is SessionStartOutcome.Started) {
+                    if (outcome is SessionStartOutcome.Failed || outcome is SessionStartOutcome.InvalidRequest) {
+                        controller.markUnrecoverableNativeSessionsInterrupted()
+                    }
                     runOnMainThread {
                         if (commandCoordinator.shouldDetachAfterStartFailure(startSeq, isControllerActive())) {
                             ServiceCompat.stopForeground(
