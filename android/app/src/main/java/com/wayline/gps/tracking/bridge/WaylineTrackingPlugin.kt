@@ -1,0 +1,479 @@
+package com.wayline.gps.tracking.bridge
+
+import android.Manifest
+import android.content.Context
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.getcapacitor.JSArray
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+import com.getcapacitor.annotation.Permission
+import com.wayline.gps.tracking.location.AndroidLocationSettingsInspector
+import com.wayline.gps.tracking.service.TrackingServiceLauncher
+import com.wayline.gps.tracking.service.TrackingServiceStateRegistry
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+/**
+ * Custom Capacitor bridge plugin exposing the Stage 2.4 native Android foreground GPS
+ * tracking service and Android 10–14+ runtime permission flows to Capacitor.
+ *
+ * Delegates exclusively to [TrackingServiceLauncher], [TrackingServiceStateRegistry],
+ * and [AndroidLocationSettingsInspector]. Does not implement a second location engine or store.
+ */
+@CapacitorPlugin(
+    name = WaylineTrackingBridgeMapper.PLUGIN_NAME,
+    permissions = [
+        Permission(
+            alias = WaylineTrackingBridgeMapper.PERMISSION_ALIAS_COARSE_LOCATION,
+            strings = [Manifest.permission.ACCESS_COARSE_LOCATION]
+        ),
+        Permission(
+            alias = WaylineTrackingBridgeMapper.PERMISSION_ALIAS_FINE_LOCATION,
+            strings = [Manifest.permission.ACCESS_FINE_LOCATION]
+        ),
+        Permission(
+            alias = WaylineTrackingBridgeMapper.PERMISSION_ALIAS_NOTIFICATIONS,
+            strings = [Manifest.permission.POST_NOTIFICATIONS]
+        )
+    ]
+)
+class WaylineTrackingPlugin : Plugin() {
+
+    private var stateObserver: WaylineTrackingStateObserver? = null
+    private var permissionLauncher: ActivityResultLauncher<String[]>? = null
+    private val permissionCallLock = Any()
+    private var pendingPermissionCall: PluginCall? = null
+    @Volatile
+    private var isPluginDestroyed: Boolean = false
+
+    override fun load() {
+        super.load()
+        isPluginDestroyed = false
+
+        permissionLauncher = bridge.registerForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions()
+        ) { results ->
+            handlePermissionLauncherResult(results)
+        }
+
+        val observer = WaylineTrackingStateObserver(
+            stateFlow = TrackingServiceStateRegistry.state,
+            emitInitialSnapshotOnStart = false,
+            onStateChanged = { payload ->
+                execute {
+                    if (!isPluginDestroyed && hasListeners(WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED)) {
+                        notifyListeners(
+                            WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED,
+                            WaylineTrackingJsonAdapter.mapToJSObject(payload)
+                        )
+                    }
+                }
+            },
+            onError = { payload ->
+                execute {
+                    if (!isPluginDestroyed && hasListeners(WaylineTrackingBridgeMapper.EVENT_TRACKING_ERROR)) {
+                        notifyListeners(
+                            WaylineTrackingBridgeMapper.EVENT_TRACKING_ERROR,
+                            WaylineTrackingJsonAdapter.mapToJSObject(payload)
+                        )
+                    }
+                }
+            }
+        )
+        stateObserver = observer
+        observer.startIfNeeded()
+    }
+
+    @PluginMethod
+    override fun checkPermissions(call: PluginCall) {
+        val status = evaluateCurrentPermissionStatus()
+        call.resolve(
+            WaylineTrackingJsonAdapter.mapToJSObject(
+                WaylineTrackingBridgeMapper.serializePermissionStatus(status)
+            )
+        )
+    }
+
+    @PluginMethod
+    override fun requestPermissions(call: PluginCall) {
+        val rawAliases = extractRequestedAliases(call)
+        val parsed = WaylineTrackingBridgeMapper.parseRequestedPermissionAliases(rawAliases)
+        if (parsed is WaylineTrackingBridgeMapper.PermissionAliasParseResult.Invalid) {
+            call.reject(parsed.message, parsed.code)
+            return
+        }
+
+        val scopes = (parsed as WaylineTrackingBridgeMapper.PermissionAliasParseResult.Valid).scopes
+        val permissionsToRequest = buildList {
+            if (scopes.requestFineLocation) {
+                add(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+            if (scopes.requestCoarseLocation) {
+                add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
+            if (scopes.requestNotifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        // E.g. caller requested only "notifications" on Android < 13 where POST_NOTIFICATIONS
+        // has no runtime prompt; resolve immediately with current evaluated status.
+        if (permissionsToRequest.isEmpty()) {
+            val status = evaluateCurrentPermissionStatus()
+            call.resolve(
+                WaylineTrackingJsonAdapter.mapToJSObject(
+                    WaylineTrackingBridgeMapper.serializePermissionStatus(status)
+                )
+            )
+            return
+        }
+
+        val launcher = permissionLauncher
+        if (launcher == null || activity == null || activity.isFinishing || activity.isDestroyed) {
+            call.reject(
+                "Android activity is unavailable to present runtime permission dialog.",
+                WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE
+            )
+            return
+        }
+
+        synchronized(permissionCallLock) {
+            if (pendingPermissionCall != null) {
+                call.reject(
+                    "Another WaylineTracking permission request is already in progress.",
+                    WaylineTrackingBridgeMapper.ERROR_PERMISSION_REQUEST_IN_PROGRESS
+                )
+                return
+            }
+            pendingPermissionCall = call
+        }
+
+        try {
+            launcher.launch(permissionsToRequest.toTypedArray())
+        } catch (failure: Throwable) {
+            synchronized(permissionCallLock) {
+                if (pendingPermissionCall === call) {
+                    pendingPermissionCall = null
+                }
+            }
+            call.reject(
+                failure.message ?: "Failed to launch Android runtime permission prompt.",
+                WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE
+            )
+        }
+    }
+
+    @PluginMethod
+    fun startTracking(call: PluginCall) {
+        val optionsMap = WaylineTrackingJsonAdapter.jsObjectToMap(call.data)
+        val parsed = WaylineTrackingBridgeMapper.parseStartRequest(optionsMap)
+        if (parsed is WaylineTrackingBridgeMapper.StartRequestParseResult.Invalid) {
+            call.reject(parsed.message, parsed.code)
+            return
+        }
+
+        val request = (parsed as WaylineTrackingBridgeMapper.StartRequestParseResult.Valid).request
+        val appContext = context.applicationContext
+        val outcome = TrackingServiceLauncher.startTracking(appContext, request)
+        val currentState = TrackingServiceStateRegistry.current()
+        val bridged = WaylineTrackingBridgeMapper.mapStartOutcome(
+            outcome = outcome,
+            requestedSessionId = request.sessionId,
+            currentState = currentState
+        )
+        resolveOrRejectCall(call, bridged)
+    }
+
+    @PluginMethod
+    fun stopTracking(call: PluginCall) {
+        val appContext = context.applicationContext
+        val outcome = TrackingServiceLauncher.dispatchStop(appContext)
+        val currentState = TrackingServiceStateRegistry.current()
+        val bridged = WaylineTrackingBridgeMapper.mapStopOutcome(
+            outcome = outcome,
+            currentState = currentState
+        )
+        resolveOrRejectCall(call, bridged)
+    }
+
+    @PluginMethod
+    fun getTrackingState(call: PluginCall) {
+        val payload = WaylineTrackingBridgeMapper.serializeTrackingState(
+            TrackingServiceStateRegistry.current()
+        )
+        call.resolve(WaylineTrackingJsonAdapter.mapToJSObject(payload))
+    }
+
+    @PluginMethod(returnType = PluginMethod.RETURN_NONE)
+    override fun addListener(call: PluginCall) {
+        super.addListener(call)
+        stateObserver?.startIfNeeded()
+        val eventName = call.getString("eventName")
+        if (eventName == WaylineTrackingBridgeMapper.EVENT_TRACKING_STATE_CHANGED && !isPluginDestroyed) {
+            val snapshot = TrackingServiceStateRegistry.current()
+            val payload = WaylineTrackingBridgeMapper.serializeTrackingState(snapshot)
+            call.resolve(WaylineTrackingJsonAdapter.mapToJSObject(payload))
+        }
+    }
+
+    override fun handleOnDestroy() {
+        isPluginDestroyed = true
+        val orphanedCall = synchronized(permissionCallLock) {
+            pendingPermissionCall.also { pendingPermissionCall = null }
+        }
+        if (orphanedCall != null) {
+            orphanedCall.reject(
+                "Plugin destroyed before permission request completed.",
+                WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE
+            )
+        }
+        stateObserver?.destroy()
+        stateObserver = null
+        permissionLauncher = null
+        super.handleOnDestroy()
+    }
+
+    private fun handlePermissionLauncherResult(results: Map<String, Boolean>) {
+        val activeCall = synchronized(permissionCallLock) {
+            pendingPermissionCall.also { pendingPermissionCall = null }
+        } ?: return
+
+        val appContext = context.applicationContext
+        val prefs = permissionPrefs(appContext)
+        val currentActivity = activity
+
+        if (results.isNotEmpty()) {
+            val editor = prefs.edit()
+            for ((permission, isGranted) in results) {
+                if (isGranted) {
+                    editor.remove(permission)
+                } else {
+                    val showRationale = currentActivity != null &&
+                        ActivityCompat.shouldShowRequestPermissionRationale(currentActivity, permission)
+                    val cached = if (showRationale) {
+                        WaylineTrackingBridgeMapper.PERMISSION_STATE_PROMPT_WITH_RATIONALE
+                    } else {
+                        WaylineTrackingBridgeMapper.PERMISSION_STATE_DENIED
+                    }
+                    editor.putString(permission, cached)
+                }
+            }
+            editor.apply()
+        }
+
+        val status = evaluateCurrentPermissionStatus()
+        activeCall.resolve(
+            WaylineTrackingJsonAdapter.mapToJSObject(
+                WaylineTrackingBridgeMapper.serializePermissionStatus(status)
+            )
+        )
+    }
+
+    private fun evaluateCurrentPermissionStatus(): WaylineTrackingBridgeMapper.PermissionStatusSnapshot {
+        val appContext = context.applicationContext
+        val prefs = permissionPrefs(appContext)
+        val currentActivity = activity
+
+        val fineGranted = isPermissionGranted(appContext, Manifest.permission.ACCESS_FINE_LOCATION)
+        val coarseGranted = isPermissionGranted(appContext, Manifest.permission.ACCESS_COARSE_LOCATION)
+        val fineRationale = !fineGranted && currentActivity != null &&
+            ActivityCompat.shouldShowRequestPermissionRationale(
+                currentActivity,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            )
+        val coarseRationale = !coarseGranted && currentActivity != null &&
+            ActivityCompat.shouldShowRequestPermissionRationale(
+                currentActivity,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            )
+
+        val notificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            isPermissionGranted(appContext, Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            false
+        }
+        val notificationRationale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsGranted) {
+            currentActivity != null && ActivityCompat.shouldShowRequestPermissionRationale(
+                currentActivity,
+                Manifest.permission.POST_NOTIFICATIONS
+            )
+        } else {
+            false
+        }
+
+        // Clear stale cached denials if user granted permission via OS Settings.
+        val prefsEditor = prefs.edit()
+        var prefsDirty = false
+        if (fineGranted && prefs.contains(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            prefsEditor.remove(Manifest.permission.ACCESS_FINE_LOCATION)
+            prefsDirty = true
+        }
+        if (coarseGranted && prefs.contains(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+            prefsEditor.remove(Manifest.permission.ACCESS_COARSE_LOCATION)
+            prefsDirty = true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            notificationsGranted &&
+            prefs.contains(Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+            prefsEditor.remove(Manifest.permission.POST_NOTIFICATIONS)
+            prefsDirty = true
+        }
+        if (prefsDirty) {
+            prefsEditor.apply()
+        }
+
+        val notificationsEnabledCompat = runCatching {
+            NotificationManagerCompat.from(appContext).areNotificationsEnabled()
+        }.getOrDefault(true)
+        val locationServicesEnabled = AndroidLocationSettingsInspector(appContext).isLocationEnabled()
+
+        val input = WaylineTrackingBridgeMapper.PermissionEvaluationInput(
+            sdkInt = Build.VERSION.SDK_INT,
+            fineLocationGranted = fineGranted,
+            coarseLocationGranted = coarseGranted,
+            fineShouldShowRationale = fineRationale,
+            coarseShouldShowRationale = coarseRationale,
+            fineCachedDenialState = prefs.getString(Manifest.permission.ACCESS_FINE_LOCATION, null),
+            coarseCachedDenialState = prefs.getString(Manifest.permission.ACCESS_COARSE_LOCATION, null),
+            notificationPermissionGranted = notificationsGranted,
+            notificationShouldShowRationale = notificationRationale,
+            notificationCachedDenialState = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                prefs.getString(Manifest.permission.POST_NOTIFICATIONS, null)
+            } else {
+                null
+            },
+            notificationsEnabledCompat = notificationsEnabledCompat,
+            locationServicesEnabled = locationServicesEnabled
+        )
+
+        return WaylineTrackingBridgeMapper.evaluatePermissionStatus(input)
+    }
+
+    private fun extractRequestedAliases(call: PluginCall): List<Any?>? {
+        val array = call.getArray("permissions") ?: return null
+        val list = ArrayList<Any?>(array.length())
+        for (i in 0 until array.length()) {
+            val value = array.opt(i)
+            list.add(if (value === JSONObject.NULL) null else value)
+        }
+        return list
+    }
+
+    private fun resolveOrRejectCall(
+        call: PluginCall,
+        outcome: WaylineTrackingBridgeMapper.BridgedCallOutcome
+    ) {
+        when (outcome) {
+            is WaylineTrackingBridgeMapper.BridgedCallOutcome.Resolve -> {
+                call.resolve(WaylineTrackingJsonAdapter.mapToJSObject(outcome.payload))
+            }
+            is WaylineTrackingBridgeMapper.BridgedCallOutcome.Reject -> {
+                val dataObj = outcome.data?.let(WaylineTrackingJsonAdapter::mapToJSObject)
+                if (dataObj != null) {
+                    call.reject(outcome.message, outcome.code, dataObj)
+                } else {
+                    call.reject(outcome.message, outcome.code)
+                }
+            }
+        }
+    }
+
+    private fun isPermissionGranted(context: Context, permission: String): Boolean {
+        return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun permissionPrefs(context: Context): SharedPreferences {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    companion object {
+        private const val PREFS_NAME = "wayline_tracking_permission_prefs"
+    }
+}
+
+internal object WaylineTrackingJsonAdapter {
+
+    fun jsObjectToMap(obj: JSObject?): Map<String, Any?>? {
+        if (obj == null) return null
+        return jsonObjectToMap(obj)
+    }
+
+    fun jsonObjectToMap(obj: JSONObject): Map<String, Any?> {
+        val result = LinkedHashMap<String, Any?>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            result[key] = convertJsonValue(obj.opt(key))
+        }
+        return result
+    }
+
+    fun mapToJSObject(map: Map<String, Any?>): JSObject {
+        val jsObject = JSObject()
+        for ((key, value) in map) {
+            putSafeValue(jsObject, key, value)
+        }
+        return jsObject
+    }
+
+    private fun convertJsonValue(value: Any?): Any? {
+        return when (value) {
+            null, JSONObject.NULL -> null
+            is JSONObject -> jsonObjectToMap(value)
+            is JSONArray -> {
+                val list = ArrayList<Any?>(value.length())
+                for (i in 0 until value.length()) {
+                    list.add(convertJsonValue(value.opt(i)))
+                }
+                list
+            }
+            else -> value
+        }
+    }
+
+    private fun listToJSArray(list: List<*>): JSArray {
+        val jsArray = JSArray()
+        for (item in list) {
+            jsArray.put(toJsonElement(item))
+        }
+        return jsArray
+    }
+
+    private fun toJsonElement(value: Any?): Any {
+        return when (value) {
+            null -> JSONObject.NULL
+            is Map<*, *> -> {
+                val nested = LinkedHashMap<String, Any?>()
+                for ((k, v) in value) {
+                    if (k is String) {
+                        nested[k] = v
+                    }
+                }
+                mapToJSObject(nested)
+            }
+            is List<*> -> listToJSArray(value)
+            else -> value
+        }
+    }
+
+    private fun putSafeValue(target: JSObject, key: String, value: Any?) {
+        try {
+            target.putSafe(key, toJsonElement(value))
+        } catch (_: JSONException) {
+            // Unrepresentable values (such as non-finite floats) should not survive mapper validation
+            target.put(key, JSONObject.NULL)
+        }
+    }
+}
