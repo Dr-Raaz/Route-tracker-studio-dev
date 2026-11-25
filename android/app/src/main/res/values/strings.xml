@@ -11,4 +11,9 @@
     <string name="capacitor_background_geolocation_notification_channel_name">Wayline GPS Tracking</string>
     <string name="wayline_tracking_channel_name">Wayline GPS Tracking</string>
     <string name="wayline_tracking_channel_description">Persistent notification shown while Wayline GPS records or shares your live route.</string>
+    <string name="wayline_tracking_notification_title">Wayline GPS is recording</string>
+    <string name="wayline_tracking_notification_text_waiting">Acquiring GPS location…</string>
+    <string name="wayline_tracking_notification_text_recording">Recording active route (%1$d samples)</string>
+    <string name="wayline_tracking_notification_text_paused">Location services unavailable</string>
+    <string name="wayline_tracking_notification_action_stop">Stop</string>
 </resources>

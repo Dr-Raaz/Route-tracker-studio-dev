@@ -1,0 +1,136 @@
+package com.wayline.gps.tracking.location
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationAvailability
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.tasks.await
+
+interface LocationPermissionChecker {
+    fun hasLocationPermission(): Boolean
+}
+
+interface LocationSettingsInspector {
+    fun isLocationEnabled(): Boolean
+}
+
+interface LocationClientSubscription {
+    fun unregister()
+}
+
+interface LocationClientGateway {
+    suspend fun registerUpdates(
+        config: LocationEngineConfig,
+        onLocations: (List<NativeLocationMeasurement>) -> Unit,
+        onAvailability: (Boolean) -> Unit,
+        onFailure: (Throwable) -> Unit
+    ): Result<LocationClientSubscription>
+}
+
+class AndroidLocationPermissionChecker(
+    context: Context
+) : LocationPermissionChecker {
+    private val appContext = context.applicationContext
+
+    override fun hasLocationPermission(): Boolean {
+        val fineGranted = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarseGranted = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        return fineGranted || coarseGranted
+    }
+}
+
+class AndroidLocationSettingsInspector(
+    context: Context
+) : LocationSettingsInspector {
+    private val appContext = context.applicationContext
+
+    override fun isLocationEnabled(): Boolean {
+        val locationManager = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            ?: return false
+        return runCatching { LocationManagerCompat.isLocationEnabled(locationManager) }
+            .getOrDefault(false)
+    }
+}
+
+object FusedLocationRequestFactory {
+    fun build(config: LocationEngineConfig): LocationRequest {
+        val valid = config.validate()
+        return LocationRequest.Builder(valid.priority, valid.intervalMillis)
+            .setMinUpdateIntervalMillis(valid.minUpdateIntervalMillis)
+            .setMinUpdateDistanceMeters(valid.minUpdateDistanceMeters)
+            .setMaxUpdateDelayMillis(valid.maxUpdateDelayMillis)
+            .setWaitForAccurateLocation(valid.waitForAccurateLocation)
+            .build()
+    }
+}
+
+class PlayServicesLocationClientGateway(
+    context: Context,
+    private val fusedClient: FusedLocationProviderClient = LocationServices.getFusedLocationProviderClient(context.applicationContext),
+    private val looper: Looper = Looper.getMainLooper(),
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
+) : LocationClientGateway {
+
+    @SuppressLint("MissingPermission")
+    override suspend fun registerUpdates(
+        config: LocationEngineConfig,
+        onLocations: (List<NativeLocationMeasurement>) -> Unit,
+        onAvailability: (Boolean) -> Unit,
+        onFailure: (Throwable) -> Unit
+    ): Result<LocationClientSubscription> {
+        val request = FusedLocationRequestFactory.build(config)
+        val callback = object : LocationCallback() {
+            override fun onLocationResult(result: LocationResult) {
+                val capturedAt = clockMs()
+                val mapped = result.locations.mapNotNull { location ->
+                    LocationSampleMapper.fromAndroidLocation(location, capturedAt)
+                }
+                if (mapped.isNotEmpty()) {
+                    onLocations(mapped)
+                }
+            }
+
+            override fun onLocationAvailability(availability: LocationAvailability) {
+                onAvailability(availability.isLocationAvailable)
+            }
+        }
+
+        return try {
+            fusedClient.requestLocationUpdates(request, callback, looper).await()
+            Result.success(
+                object : LocationClientSubscription {
+                    override fun unregister() {
+                        runCatching { fusedClient.removeLocationUpdates(callback) }
+                    }
+                }
+            )
+        } catch (cancelled: CancellationException) {
+            runCatching { fusedClient.removeLocationUpdates(callback) }
+            throw cancelled
+        } catch (security: SecurityException) {
+            runCatching { fusedClient.removeLocationUpdates(callback) }
+            onFailure(security)
+            Result.failure(security)
+        } catch (failure: Throwable) {
+            runCatching { fusedClient.removeLocationUpdates(callback) }
+            Result.failure(failure)
+        }
+    }
+}
