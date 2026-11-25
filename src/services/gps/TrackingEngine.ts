@@ -1,8 +1,11 @@
-import type {
-  GpsError,
-  GpsPermissionStatus,
-  GpsProvider,
-  GpsSample,
+import {
+  isManagedGpsProvider,
+  type GpsError,
+  type GpsPermissionStatus,
+  type GpsProvider,
+  type GpsSample,
+  type GpsWatchOptions,
+  type ManagedGpsWatchHandle,
 } from '../../types/gps';
 import type {
   FilteredRoutePoint,
@@ -127,6 +130,7 @@ export class TrackingEngine {
   };
   private subscribers = new Set<Subscriber>();
   private stopWatchFn: (() => void) | null = null;
+  private managedWatchHandle: ManagedGpsWatchHandle | null = null;
   private durationTimerId: ReturnType<typeof setInterval> | null = null;
   private signalWatchdogId: ReturnType<typeof setInterval> | null = null;
   private lastSampleWallTime = 0;
@@ -136,6 +140,8 @@ export class TrackingEngine {
   private persistedRevision = 0;
   private callbackGateOpen = false;
   private sessionGeneration = 0;
+  private activeWatchGeneration: number | null = null;
+  private stopInitiated = false;
   private startInFlight = false;
   private drainPromise: Promise<void> | null = null;
   private stopPromise: Promise<Journey | null> | null = null;
@@ -240,10 +246,67 @@ export class TrackingEngine {
         previewCoordinates: [], sampleRevision: 0,
         statisticsVersion: CURRENT_STATISTICS_VERSION, finalizationToken: null,
       };
+      const watchOptions: GpsWatchOptions = {
+        targetIntervalMs: TARGET_RECORDING_INTERVAL_MS,
+        highAccuracy: true,
+        background: provider.supportsReliableBackgroundTracking,
+        backgroundTitle: 'Wayline GPS is recording',
+        backgroundMessage: 'Your journey is being recorded. Open Wayline GPS to stop recording.',
+        distanceFilterMeters: 2,
+        sessionId: journeyId,
+        sessionName: name,
+        createdAtMs: startedAt,
+      };
+
+      const useManagedWatch = isManagedGpsProvider(provider);
+      let preStartedManagedHandle: ManagedGpsWatchHandle | null = null;
+      let managedBufferReady = false;
+      const bufferedManagedSamples: GpsSample[] = [];
+      const bufferedManagedErrors: GpsError[] = [];
+
+      if (useManagedWatch) {
+        preStartedManagedHandle = await provider.startManagedWatch(watchOptions, {
+          onSample: (sample) => {
+            if (!managedBufferReady) {
+              bufferedManagedSamples.push(sample);
+              return;
+            }
+            this.handleIncomingSample(sample, generation);
+          },
+          onError: (error) => {
+            if (!managedBufferReady) {
+              bufferedManagedErrors.push(error);
+              return;
+            }
+            this.handleWatchError(error, generation);
+          },
+        });
+
+        if (generation !== this.sessionGeneration) {
+          await preStartedManagedHandle.stopAndDrain().catch(() => {});
+          preStartedManagedHandle.dispose();
+          await this.releasePendingOwnership(acquiredLease);
+          return false;
+        }
+      }
+
       this.pendingJourneyCreationId = journeyId;
-      await this.storage.createRecording(meta);
+      try {
+        await this.storage.createRecording(meta);
+      } catch (createError) {
+        this.pendingJourneyCreationId = null;
+        if (preStartedManagedHandle) {
+          await preStartedManagedHandle.stopAndDrain().catch(() => {});
+          preStartedManagedHandle.dispose();
+        }
+        throw createError;
+      }
       this.pendingJourneyCreationId = null;
       if (generation !== this.sessionGeneration) {
+        if (preStartedManagedHandle) {
+          await preStartedManagedHandle.stopAndDrain().catch(() => {});
+          preStartedManagedHandle.dispose();
+        }
         try {
           await this.storage.cancelEmptyRecording(journeyId);
           if (this.pendingOwnershipLease === acquiredLease) this.pendingOwnershipLease = null;
@@ -275,6 +338,8 @@ export class TrackingEngine {
         this.seenAheadTimestamps.add(initialSample.timestamp);
       }
       this.callbackGateOpen = true;
+      this.activeWatchGeneration = generation;
+      this.stopInitiated = false;
       this.lastSampleWallTime = capturedAt;
       this.emit({
         phase: 'recording', permissionStatus, activeJourneyId: journeyId,
@@ -286,20 +351,22 @@ export class TrackingEngine {
       });
       this.activeMeta = checkpoint;
       this.startTimers();
-      this.stopWatchFn = provider.startWatching(
-        {
-          targetIntervalMs: TARGET_RECORDING_INTERVAL_MS,
-          highAccuracy: true,
-          background: provider.supportsReliableBackgroundTracking,
-          backgroundTitle: 'Wayline GPS is recording',
-          backgroundMessage: 'Your journey is being recorded. Open Wayline GPS to stop recording.',
-          distanceFilterMeters: 2,
-        },
-        {
+      if (preStartedManagedHandle) {
+        this.managedWatchHandle = preStartedManagedHandle;
+        this.stopWatchFn = () => preStartedManagedHandle.dispose();
+        managedBufferReady = true;
+        for (const bufferedSample of bufferedManagedSamples) {
+          this.handleIncomingSample(bufferedSample, generation);
+        }
+        for (const bufferedError of bufferedManagedErrors) {
+          this.handleWatchError(bufferedError, generation);
+        }
+      } else {
+        this.stopWatchFn = provider.startWatching(watchOptions, {
           onSample: (sample) => this.handleIncomingSample(sample, generation),
           onError: (error) => this.handleWatchError(error, generation),
-        }
-      );
+        });
+      }
       await this.drainWrites();
       return true;
     } catch (error) {
@@ -313,7 +380,14 @@ export class TrackingEngine {
       }
       if (this.activeMeta && this.capturedSamples.length > 0) {
         this.callbackGateOpen = false;
-        this.stopWatchFn?.();
+        this.activeWatchGeneration = null;
+        if (this.managedWatchHandle) {
+          const handle = this.managedWatchHandle;
+          this.managedWatchHandle = null;
+          void handle.stopAndDrain().catch(() => {}).finally(() => handle.dispose());
+        } else {
+          this.stopWatchFn?.();
+        }
         this.stopWatchFn = null;
         this.clearTimers();
         this.emit({ phase: 'error', persistenceError: gpsErr.message, finalizationPending: false });
@@ -353,15 +427,20 @@ export class TrackingEngine {
   }
 
   private handleIncomingSample(sample: GpsSample, generation: number): void {
-    // The gate is closed synchronously before watch cleanup on Stop.
-    if (!this.callbackGateOpen || generation !== this.sessionGeneration || !this.activeMeta || !this.statsAccumulator) return;
+    // The gate is closed synchronously before watch cleanup on Stop (and after final drain for managed providers).
+    if (!this.callbackGateOpen || generation !== this.activeWatchGeneration || !this.activeMeta || !this.statsAccumulator) return;
     const now = this.now();
     const invalid = validateGpsSample(sample);
     if (invalid) {
       this.emit({ error: { code: 'INVALID_SAMPLE', message: invalid, timestamp: now } });
       return;
     }
-    if (isGpsSampleOutOfFreshnessWindow(sample, now)) {
+    const isInSessionManagedCatchUp =
+      this.managedWatchHandle !== null && sample.timestamp >= this.activeMeta.startedAt;
+    const sampleOutOfFreshnessWindow = isInSessionManagedCatchUp
+      ? sample.timestamp > now + LIVE_GPS_FUTURE_TOLERANCE_MS
+      : isGpsSampleOutOfFreshnessWindow(sample, now);
+    if (sampleOutOfFreshnessWindow) {
       this.emit({
         isSignalLost: true,
         error: {
@@ -430,10 +509,12 @@ export class TrackingEngine {
   }
 
   private handleWatchError(gpsError: GpsError, generation: number): void {
-    if (!this.callbackGateOpen || generation !== this.sessionGeneration) return;
+    if (!this.callbackGateOpen || generation !== this.activeWatchGeneration) return;
     if (gpsError.code === 'PERMISSION_DENIED') {
       this.emit({ permissionStatus: 'denied', error: gpsError });
-      void this.stopTracking().catch(() => {});
+      if (this.state.phase !== 'stopping') {
+        void this.stopTracking().catch(() => {});
+      }
       return;
     }
     this.emit({ isSignalLost: true, error: gpsError });
@@ -444,6 +525,8 @@ export class TrackingEngine {
     if (this.state.phase === 'requesting-permission') {
       // Cancel an in-flight location request. Its completion observes the generation change.
       this.callbackGateOpen = false;
+      this.activeWatchGeneration = null;
+      this.stopInitiated = false;
       this.sessionGeneration++;
       this.startInFlight = false;
       this.emit({ phase: 'idle', error: null, persistenceError: null });
@@ -459,17 +542,21 @@ export class TrackingEngine {
     }
     if (!this.activeMeta || !['recording', 'error', 'stopping'].includes(this.state.phase)) return Promise.resolve(null);
 
-    // Shutdown order is intentional: close the gate, then stop GPS, then drain.
-    this.callbackGateOpen = false;
+    this.stopInitiated = true;
     this.sessionGeneration++;
     this.emit({ phase: 'stopping' });
-    try {
-      this.stopWatchFn?.();
-    } catch (error) {
-      this.emit({ persistenceError: `GPS watch cleanup failed: ${error instanceof Error ? error.message : 'unknown error'}` });
-    }
-    this.stopWatchFn = null;
     this.clearTimers();
+    if (!this.managedWatchHandle) {
+      // Non-managed shutdown order: close the gate synchronously, then stop GPS, then drain.
+      this.callbackGateOpen = false;
+      this.activeWatchGeneration = null;
+      try {
+        this.stopWatchFn?.();
+      } catch (error) {
+        this.emit({ persistenceError: `GPS watch cleanup failed: ${error instanceof Error ? error.message : 'unknown error'}` });
+      }
+      this.stopWatchFn = null;
+    }
     if (customName?.trim()) this.customFinalName = customName.trim();
     const operation = this.finishStop();
     this.stopPromise = operation;
@@ -481,6 +568,15 @@ export class TrackingEngine {
 
   private async finishStop(): Promise<Journey | null> {
     try {
+      if (this.managedWatchHandle) {
+        const handle = this.managedWatchHandle;
+        await handle.stopAndDrain();
+        this.callbackGateOpen = false;
+        this.activeWatchGeneration = null;
+        handle.dispose();
+        this.managedWatchHandle = null;
+        this.stopWatchFn = null;
+      }
       await this.drainWrites();
       if (!this.activeMeta) return null;
       if (this.persistedRevision !== this.capturedSamples.length) throw new StorageConflictError('Persisted sample revision does not match the frozen recording sequence.');
@@ -532,6 +628,9 @@ export class TrackingEngine {
     this.finalizationBoundary = null;
     this.customFinalName = undefined;
     this.callbackGateOpen = false;
+    this.activeWatchGeneration = null;
+    this.stopInitiated = false;
+    this.managedWatchHandle = null;
     this.seenAheadTimestamps.clear();
     this.emit({
       phase: 'idle', activeJourneyId: null, activeJourneyName: null, startedAt: null,
@@ -546,7 +645,7 @@ export class TrackingEngine {
     if (this.emptyCancellationPendingId) {
       return this.retryEmptyCancellation();
     }
-    if (this.callbackGateOpen) {
+    if (this.callbackGateOpen && !this.stopInitiated) {
       this.emit({ persistenceError: null });
       return this.drainWrites().then(() => null);
     }
@@ -583,7 +682,10 @@ export class TrackingEngine {
 
   cleanup(): void {
     this.callbackGateOpen = false;
+    this.activeWatchGeneration = null;
+    this.stopInitiated = false;
     this.sessionGeneration++;
+    this.managedWatchHandle = null;
     this.stopWatchFn?.();
     this.stopWatchFn = null;
     this.clearTimers();

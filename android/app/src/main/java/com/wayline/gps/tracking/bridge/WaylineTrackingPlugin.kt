@@ -17,11 +17,17 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
+import com.wayline.gps.tracking.db.TrackingRepository
 import com.wayline.gps.tracking.location.AndroidLocationSettingsInspector
 import com.wayline.gps.tracking.service.TrackingServiceLauncher
 import com.wayline.gps.tracking.service.TrackingServiceStateRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -56,12 +62,18 @@ open class WaylineTrackingPlugin : Plugin() {
     private var permissionLauncher: ActivityResultLauncher<Array<String>>? = null
     private val permissionCallLock = Any()
     private var pendingPermissionCall: PluginCall? = null
+    private val repositoryLock = Any()
+    @Volatile
+    private var repositoryOverride: TrackingRepository? = null
+    private var pluginIoScope: CoroutineScope? = null
     @Volatile
     private var isPluginDestroyed: Boolean = false
 
     override fun load() {
         super.load()
         isPluginDestroyed = false
+        pluginIoScope?.cancel()
+        pluginIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         permissionLauncher = bridge.registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
@@ -70,6 +82,22 @@ open class WaylineTrackingPlugin : Plugin() {
         }
 
         initializeStateObserver(Dispatchers.Main.immediate)
+    }
+
+    protected open fun getTrackingRepository(): TrackingRepository {
+        val existing = repositoryOverride
+        if (existing != null) return existing
+        return synchronized(repositoryLock) {
+            repositoryOverride ?: TrackingRepository.create(context.applicationContext).also { created ->
+                repositoryOverride = created
+            }
+        }
+    }
+
+    internal fun setRepositoryForTesting(repository: TrackingRepository?) {
+        synchronized(repositoryLock) {
+            repositoryOverride = repository
+        }
     }
 
     protected fun initializeStateObserver(
@@ -243,6 +271,55 @@ open class WaylineTrackingPlugin : Plugin() {
         call.resolve(WaylineTrackingJsonAdapter.mapToJSObject(payload))
     }
 
+    @PluginMethod
+    fun getSamples(call: PluginCall) {
+        val optionsMap = WaylineTrackingJsonAdapter.jsObjectToMap(call.data)
+        val parsed = WaylineTrackingBridgeMapper.parseGetSamplesRequest(optionsMap)
+        if (parsed is WaylineTrackingBridgeMapper.GetSamplesRequestParseResult.Invalid) {
+            call.reject(parsed.message, parsed.code)
+            return
+        }
+
+        if (isPluginDestroyed) {
+            call.reject(
+                "WaylineTracking plugin is no longer active.",
+                WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE
+            )
+            return
+        }
+
+        val request = (parsed as WaylineTrackingBridgeMapper.GetSamplesRequestParseResult.Valid).request
+        val scope = pluginIoScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO).also {
+            pluginIoScope = it
+        }
+        val repository = getTrackingRepository()
+
+        scope.launch {
+            try {
+                val page = repository.getSamplesPage(
+                    sessionId = request.sessionId,
+                    afterSampleId = request.afterSampleId,
+                    limit = request.limit
+                )
+                if (isPluginDestroyed) {
+                    return@launch
+                }
+                val payload = WaylineTrackingBridgeMapper.serializeSamplePage(page)
+                call.resolve(WaylineTrackingJsonAdapter.mapToJSObject(payload))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                if (isPluginDestroyed) {
+                    return@launch
+                }
+                resolveOrRejectCall(
+                    call = call,
+                    outcome = WaylineTrackingBridgeMapper.mapGetSamplesFailure(failure)
+                )
+            }
+        }
+    }
+
     @PluginMethod(returnType = PluginMethod.RETURN_NONE)
     override fun addListener(call: PluginCall) {
         super.addListener(call)
@@ -268,6 +345,8 @@ open class WaylineTrackingPlugin : Plugin() {
         }
         stateObserver?.destroy()
         stateObserver = null
+        pluginIoScope?.cancel()
+        pluginIoScope = null
         permissionLauncher = null
         super.handleOnDestroy()
     }

@@ -470,6 +470,37 @@ class TrackingRepositoryTest {
         override suspend fun getSamplesForSessionAfterId(sessionId: String, afterSampleId: Long): List<GpsSampleRecord> =
             getSamplesForSessionChronological(sessionId).filter { it.id > afterSampleId }
 
+        override suspend fun getSamplesPageForSession(
+            sessionId: String,
+            afterSampleId: Long,
+            limit: Int
+        ): GpsSamplePage {
+            sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
+            val rows = samples
+                .filter { it.sessionId == sessionId && it.id > afterSampleId }
+                .sortedBy { it.id }
+                .take(limit + 1)
+            val hasMore = rows.size > limit
+            val pageEntities = if (hasMore) rows.subList(0, limit) else rows
+            val nextAfterSampleId = pageEntities.maxOfOrNull { it.id } ?: afterSampleId
+            val chronological = pageEntities
+                .map { it.toDomain() }
+                .sortedWith(
+                    compareBy<GpsSampleRecord>(
+                        { it.timestamp },
+                        { it.ordinal ?: Int.MAX_VALUE },
+                        { it.id }
+                    )
+                )
+            return GpsSamplePage(
+                sessionId = sessionId,
+                afterSampleId = afterSampleId,
+                nextAfterSampleId = nextAfterSampleId,
+                hasMore = hasMore,
+                samples = chronological
+            )
+        }
+
         override suspend fun getSamplesForSessionInTimeRange(
             sessionId: String,
             fromTimestampMs: Long,
@@ -492,5 +523,97 @@ class TrackingRepositoryTest {
             samples.removeAll { it.sessionId == sessionId }
             return true
         }
+    }
+
+    @Test
+    fun repositoryGetSamplesPagePaginatesByCursorHandlesEmptyOutOfOrderAndRejectsInvalidArguments() = runTest {
+        val fakeStore = InMemoryTrackingLocalStore()
+        val repository = TrackingRepository(
+            localStore = fakeStore,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { 1_760_000_050_000L }
+        )
+
+        // Missing session throws SessionNotFoundException
+        var missingThrown = false
+        try {
+            repository.getSamplesPage("does-not-exist", afterSampleId = 0L, limit = 10)
+        } catch (_: SessionNotFoundException) {
+            missingThrown = true
+        }
+        assertTrue(missingThrown)
+
+        // Empty existing session returns empty page preserving cursor
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-empty",
+                name = "Empty",
+                createdAt = 1_760_000_000_000L
+            )
+        )
+        val emptyPage = repository.getSamplesPage("jrn-empty", afterSampleId = 0L, limit = 10)
+        assertTrue(emptyPage.samples.isEmpty())
+        assertEquals(0L, emptyPage.nextAfterSampleId)
+        assertFalse(emptyPage.hasMore)
+
+        // Validation bounds
+        for ((badSession, badAfter, badLimit) in listOf(
+            Triple("   ", 0L, 10),
+            Triple("jrn-empty", -1L, 10),
+            Triple("jrn-empty", 0L, 0),
+            Triple("jrn-empty", 0L, TrackingRepository.MAX_SAMPLE_PAGE_LIMIT + 1)
+        )) {
+            var invalidThrown = false
+            try {
+                repository.getSamplesPage(badSession, badAfter, badLimit)
+            } catch (_: InvalidTrackingDataException) {
+                invalidThrown = true
+            }
+            assertTrue("Expected InvalidTrackingDataException for ($badSession, $badAfter, $badLimit)", invalidThrown)
+        }
+
+        // Unrelated session isolation + out-of-order timestamps across multi-page cursor pagination
+        repository.createSession(
+            NewTrackingSession(id = "jrn-other", name = "Other", createdAt = 1_760_000_000_000L)
+        )
+        repository.appendSample(
+            "jrn-other",
+            NewGpsSample(latitude = 10.0, longitude = 10.0, timestamp = 500L, accuracyMeters = 4.0)
+        )
+
+        repository.createSession(
+            NewTrackingSession(id = "jrn-paged", name = "Paged", createdAt = 1_760_000_000_000L)
+        )
+        repository.appendSamples(
+            "jrn-paged",
+            listOf(
+                NewGpsSample(latitude = 37.801, longitude = -122.401, timestamp = 3_000L, accuracyMeters = 4.0),
+                NewGpsSample(latitude = 37.802, longitude = -122.402, timestamp = 1_000L, accuracyMeters = 5.0),
+                NewGpsSample(latitude = 37.803, longitude = -122.403, timestamp = 2_000L, accuracyMeters = 6.0),
+                NewGpsSample(latitude = 37.804, longitude = -122.404, timestamp = 4_000L, accuracyMeters = 7.0),
+                NewGpsSample(latitude = 37.805, longitude = -122.405, timestamp = 5_000L, accuracyMeters = 8.0)
+            )
+        )
+
+        val page1 = repository.getSamplesPage("jrn-paged", afterSampleId = 0L, limit = 2)
+        assertTrue(page1.hasMore)
+        assertEquals(listOf(1_000L, 3_000L), page1.samples.map { it.timestamp })
+        assertTrue(page1.samples.all { it.sessionId == "jrn-paged" })
+
+        val page2 = repository.getSamplesPage("jrn-paged", afterSampleId = page1.nextAfterSampleId, limit = 2)
+        assertTrue(page2.hasMore)
+        assertEquals(listOf(2_000L, 4_000L), page2.samples.map { it.timestamp })
+
+        val page3 = repository.getSamplesPage("jrn-paged", afterSampleId = page2.nextAfterSampleId, limit = 2)
+        assertFalse(page3.hasMore)
+        assertEquals(listOf(5_000L), page3.samples.map { it.timestamp })
+
+        val afterEnd = repository.getSamplesPage("jrn-paged", afterSampleId = page3.nextAfterSampleId, limit = 2)
+        assertFalse(afterEnd.hasMore)
+        assertTrue(afterEnd.samples.isEmpty())
+        assertEquals(page3.nextAfterSampleId, afterEnd.nextAfterSampleId)
+
+        val collectedIds = (page1.samples + page2.samples + page3.samples).map { it.id }
+        assertEquals(5, collectedIds.toSet().size)
     }
 }

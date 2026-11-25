@@ -43,6 +43,7 @@ internal interface TrackingLocalStore {
     ): BatchSampleInsertResult
     suspend fun getSamplesForSessionChronological(sessionId: String): List<GpsSampleRecord>
     suspend fun getSamplesForSessionAfterId(sessionId: String, afterSampleId: Long): List<GpsSampleRecord>
+    suspend fun getSamplesPageForSession(sessionId: String, afterSampleId: Long, limit: Int): GpsSamplePage
     suspend fun getSamplesForSessionInTimeRange(
         sessionId: String,
         fromTimestampMs: Long,
@@ -344,6 +345,42 @@ internal class RoomTrackingLocalStore(
     ): List<GpsSampleRecord> {
         return wrapDatabaseErrors("load samples after id $afterSampleId for session '$sessionId'") {
             sampleDao.getSamplesForSessionAfterId(sessionId, afterSampleId).map { it.toDomain() }
+        }
+    }
+
+    override suspend fun getSamplesPageForSession(
+        sessionId: String,
+        afterSampleId: Long,
+        limit: Int
+    ): GpsSamplePage {
+        return wrapDatabaseErrors("load sample page after id $afterSampleId for session '$sessionId'") {
+            database.withTransaction {
+                sessionDao.getSessionById(sessionId) ?: throw SessionNotFoundException(sessionId)
+                val rows = sampleDao.getSamplesForSessionPageAfterId(
+                    sessionId = sessionId,
+                    afterSampleId = afterSampleId,
+                    limit = limit + 1
+                )
+                val hasMore = rows.size > limit
+                val pageEntities = if (hasMore) rows.subList(0, limit) else rows
+                val nextAfterSampleId = pageEntities.maxOfOrNull { it.id } ?: afterSampleId
+                val chronological = pageEntities
+                    .map { it.toDomain() }
+                    .sortedWith(
+                        compareBy<GpsSampleRecord>(
+                            { it.timestamp },
+                            { it.ordinal ?: Int.MAX_VALUE },
+                            { it.id }
+                        )
+                    )
+                GpsSamplePage(
+                    sessionId = sessionId,
+                    afterSampleId = afterSampleId,
+                    nextAfterSampleId = nextAfterSampleId,
+                    hasMore = hasMore,
+                    samples = chronological
+                )
+            }
         }
     }
 

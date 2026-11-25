@@ -28,6 +28,7 @@ export interface GpsError {
   code: GpsErrorCode;
   message: string;
   timestamp: number;
+  nativeCode?: string;
 }
 
 export type GpsProviderKind = 'browser-geolocation' | 'dev-test-route' | 'capacitor-native';
@@ -40,11 +41,19 @@ export interface GpsWatchOptions {
   backgroundTitle?: string;
   backgroundMessage?: string;
   distanceFilterMeters?: number;
+  sessionId?: string;
+  sessionName?: string;
+  createdAtMs?: number;
 }
 
 export interface GpsWatchCallbacks {
   onSample: (sample: GpsSample) => void;
   onError: (error: GpsError) => void;
+}
+
+export interface ManagedGpsWatchHandle {
+  stopAndDrain(): Promise<void>;
+  dispose(): void;
 }
 
 /**
@@ -59,3 +68,20 @@ export interface GpsProvider {
   requestInitialPosition(): Promise<GpsSample>;
   startWatching(options: GpsWatchOptions, callbacks: GpsWatchCallbacks): () => void;
 }
+
+export interface ManagedGpsProvider extends GpsProvider {
+  startManagedWatch(
+    options: GpsWatchOptions,
+    callbacks: GpsWatchCallbacks
+  ): Promise<ManagedGpsWatchHandle>;
+}
+
+export function isManagedGpsProvider(provider: GpsProvider): provider is ManagedGpsProvider {
+  return (
+    typeof provider === 'object' &&
+    provider !== null &&
+    'startManagedWatch' in provider &&
+    typeof (provider as Partial<ManagedGpsProvider>).startManagedWatch === 'function'
+  );
+}
+

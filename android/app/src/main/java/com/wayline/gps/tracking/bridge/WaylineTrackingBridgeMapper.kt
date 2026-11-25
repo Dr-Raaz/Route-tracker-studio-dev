@@ -1,7 +1,13 @@
 package com.wayline.gps.tracking.bridge
 
 import com.google.android.gms.location.Priority
+import com.wayline.gps.tracking.db.GpsSamplePage
+import com.wayline.gps.tracking.db.GpsSampleRecord
+import com.wayline.gps.tracking.db.InvalidTrackingDataException
+import com.wayline.gps.tracking.db.SessionNotFoundException
+import com.wayline.gps.tracking.db.TrackingRepository
 import com.wayline.gps.tracking.db.TrackingSessionSource
+import com.wayline.gps.tracking.db.TrackingStorageException
 import com.wayline.gps.tracking.location.LocationEngineConfig
 import com.wayline.gps.tracking.service.ServiceStartOutcome
 import com.wayline.gps.tracking.service.ServiceStopOutcome
@@ -46,9 +52,13 @@ object WaylineTrackingBridgeMapper {
     const val ERROR_SERVICE_STOP_FAILED = "SERVICE_STOP_FAILED"
     const val ERROR_INVALID_PERMISSION_ALIAS = "INVALID_PERMISSION_ALIAS"
     const val ERROR_PERMISSION_REQUEST_IN_PROGRESS = "PERMISSION_REQUEST_IN_PROGRESS"
+    const val ERROR_INVALID_SAMPLES_REQUEST = "INVALID_SAMPLES_REQUEST"
+    const val ERROR_SESSION_NOT_FOUND = "SESSION_NOT_FOUND"
     const val ERROR_UNAVAILABLE = "UNAVAILABLE"
 
     const val ANDROID_API_TIRAMISU = 33
+    const val DEFAULT_SAMPLES_LIMIT = TrackingRepository.DEFAULT_SAMPLE_PAGE_LIMIT
+    const val MAX_SAMPLES_LIMIT = TrackingRepository.MAX_SAMPLE_PAGE_LIMIT
 
     val SUPPORTED_PERMISSION_ALIASES: Set<String> = setOf(
         PERMISSION_ALIAS_LOCATION,
@@ -95,6 +105,17 @@ object WaylineTrackingBridgeMapper {
     sealed class StartRequestParseResult {
         data class Valid(val request: TrackingStartRequest) : StartRequestParseResult()
         data class Invalid(val code: String, val message: String) : StartRequestParseResult()
+    }
+
+    data class GetSamplesRequest(
+        val sessionId: String,
+        val afterSampleId: Long = 0L,
+        val limit: Int = DEFAULT_SAMPLES_LIMIT
+    )
+
+    sealed class GetSamplesRequestParseResult {
+        data class Valid(val request: GetSamplesRequest) : GetSamplesRequestParseResult()
+        data class Invalid(val code: String, val message: String) : GetSamplesRequestParseResult()
     }
 
     sealed class BridgedCallOutcome {
@@ -372,6 +393,171 @@ object WaylineTrackingBridgeMapper {
                 code = ERROR_INVALID_START_REQUEST,
                 message = sanitizeErrorMessage(invalid.message, "Invalid tracking start configuration.")
             )
+        }
+    }
+
+    fun parseGetSamplesRequest(options: Map<String, Any?>?): GetSamplesRequestParseResult {
+        if (options == null) {
+            return GetSamplesRequestParseResult.Invalid(
+                code = ERROR_INVALID_SAMPLES_REQUEST,
+                message = "getSamples options with a non-blank sessionId are required."
+            )
+        }
+
+        val rawSessionId = options["sessionId"]
+        if (rawSessionId !is String || rawSessionId.trim().isEmpty()) {
+            return GetSamplesRequestParseResult.Invalid(
+                code = ERROR_INVALID_SAMPLES_REQUEST,
+                message = "getSamples option 'sessionId' must be a non-blank string."
+            )
+        }
+        val sessionId = rawSessionId.trim()
+
+        val afterSampleId = if (hasNonNullValue(options, "afterSampleId")) {
+            val parsed = parseStrictLong(options["afterSampleId"], "afterSampleId")
+                ?: return GetSamplesRequestParseResult.Invalid(
+                    code = ERROR_INVALID_SAMPLES_REQUEST,
+                    message = "getSamples option 'afterSampleId' must be a non-negative integer."
+                )
+            if (parsed < 0L) {
+                return GetSamplesRequestParseResult.Invalid(
+                    code = ERROR_INVALID_SAMPLES_REQUEST,
+                    message = "getSamples option 'afterSampleId' must be non-negative."
+                )
+            }
+            parsed
+        } else {
+            0L
+        }
+
+        val limit = if (hasNonNullValue(options, "limit")) {
+            val parsed = parseStrictLong(options["limit"], "limit")
+                ?: return GetSamplesRequestParseResult.Invalid(
+                    code = ERROR_INVALID_SAMPLES_REQUEST,
+                    message = "getSamples option 'limit' must be an integer between 1 and $MAX_SAMPLES_LIMIT."
+                )
+            if (parsed < 1L || parsed > MAX_SAMPLES_LIMIT.toLong()) {
+                return GetSamplesRequestParseResult.Invalid(
+                    code = ERROR_INVALID_SAMPLES_REQUEST,
+                    message = "getSamples option 'limit' must be between 1 and $MAX_SAMPLES_LIMIT."
+                )
+            }
+            parsed.toInt()
+        } else {
+            DEFAULT_SAMPLES_LIMIT
+        }
+
+        return GetSamplesRequestParseResult.Valid(
+            GetSamplesRequest(
+                sessionId = sessionId,
+                afterSampleId = afterSampleId,
+                limit = limit
+            )
+        )
+    }
+
+    fun serializeSample(record: GpsSampleRecord): Map<String, Any?> {
+        return linkedMapOf(
+            "id" to record.id,
+            "sessionId" to record.sessionId,
+            "ordinal" to record.ordinal,
+            "sampleKey" to record.sampleKey,
+            "latitude" to record.latitude,
+            "longitude" to record.longitude,
+            "timestamp" to record.timestamp,
+            "capturedAt" to record.capturedAt,
+            "elapsedRealtimeNanos" to record.elapsedRealtimeNanos,
+            "accuracy" to record.accuracyMeters,
+            "altitude" to record.altitudeMeters,
+            "verticalAccuracy" to record.verticalAccuracyMeters,
+            "speed" to record.speedMps,
+            "speedAccuracy" to record.speedAccuracyMps,
+            "bearing" to record.bearingDegrees,
+            "bearingAccuracy" to record.bearingAccuracyDegrees,
+            "provider" to record.provider,
+            "source" to record.source,
+            "isMock" to record.isMock
+        )
+    }
+
+    fun serializeSamplePage(page: GpsSamplePage): Map<String, Any?> {
+        return linkedMapOf(
+            "sessionId" to page.sessionId,
+            "afterSampleId" to page.afterSampleId,
+            "nextAfterSampleId" to page.nextAfterSampleId,
+            "hasMore" to page.hasMore,
+            "count" to page.samples.size,
+            "samples" to page.samples.map(::serializeSample)
+        )
+    }
+
+    fun mapGetSamplesFailure(error: Throwable): BridgedCallOutcome.Reject {
+        return when (error) {
+            is SessionNotFoundException -> {
+                val message = sanitizeErrorMessage(
+                    error.message,
+                    "Tracking session '${error.sessionId}' does not exist."
+                )
+                BridgedCallOutcome.Reject(
+                    code = ERROR_SESSION_NOT_FOUND,
+                    message = message,
+                    data = linkedMapOf(
+                        "sessionId" to error.sessionId,
+                        "error" to linkedMapOf(
+                            "code" to ERROR_SESSION_NOT_FOUND,
+                            "message" to message
+                        )
+                    )
+                )
+            }
+            is InvalidTrackingDataException -> {
+                val message = sanitizeErrorMessage(
+                    error.message,
+                    "Invalid sample query parameters."
+                )
+                BridgedCallOutcome.Reject(
+                    code = ERROR_INVALID_SAMPLES_REQUEST,
+                    message = message,
+                    data = linkedMapOf(
+                        "error" to linkedMapOf(
+                            "code" to ERROR_INVALID_SAMPLES_REQUEST,
+                            "message" to message
+                        )
+                    )
+                )
+            }
+            is TrackingStorageException -> {
+                val message = sanitizeErrorMessage(
+                    error.message,
+                    defaultMessageForErrorCode(ERROR_PERSISTENCE_FAILURE)
+                )
+                BridgedCallOutcome.Reject(
+                    code = ERROR_PERSISTENCE_FAILURE,
+                    message = message,
+                    data = linkedMapOf(
+                        "error" to linkedMapOf(
+                            "code" to ERROR_PERSISTENCE_FAILURE,
+                            "message" to message
+                        )
+                    )
+                )
+            }
+            else -> {
+                val message = sanitizeErrorMessage(
+                    error.message,
+                    defaultMessageForErrorCode(ERROR_PERSISTENCE_FAILURE)
+                )
+                BridgedCallOutcome.Reject(
+                    code = ERROR_PERSISTENCE_FAILURE,
+                    message = message,
+                    data = linkedMapOf(
+                        "error" to linkedMapOf(
+                            "code" to ERROR_PERSISTENCE_FAILURE,
+                            "message" to message
+                        )
+                    )
+                )
+            }
         }
     }
 

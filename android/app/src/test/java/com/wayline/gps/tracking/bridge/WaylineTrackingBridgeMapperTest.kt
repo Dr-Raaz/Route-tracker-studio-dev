@@ -1,6 +1,11 @@
 package com.wayline.gps.tracking.bridge
 
 import com.google.android.gms.location.Priority
+import com.wayline.gps.tracking.db.GpsSamplePage
+import com.wayline.gps.tracking.db.GpsSampleRecord
+import com.wayline.gps.tracking.db.InvalidTrackingDataException
+import com.wayline.gps.tracking.db.SessionNotFoundException
+import com.wayline.gps.tracking.db.TrackingDatabaseException
 import com.wayline.gps.tracking.location.LocationEngineConfig
 import com.wayline.gps.tracking.service.ServiceStartOutcome
 import com.wayline.gps.tracking.service.ServiceStopOutcome
@@ -423,5 +428,124 @@ class WaylineTrackingBridgeMapperTest {
         assertEquals("Provider unavailable", serialized["message"])
         assertFalse(serialized.containsKey("cause"))
         assertFalse(serialized.containsKey("stackTrace"))
+    }
+
+    @Test
+    fun parseGetSamplesRequestValidatesBoundsDefaultsAndInvalidInputs() {
+        val validDefault = WaylineTrackingBridgeMapper.parseGetSamplesRequest(
+            mapOf("sessionId" to "  jrn-1  ")
+        ) as WaylineTrackingBridgeMapper.GetSamplesRequestParseResult.Valid
+        assertEquals("jrn-1", validDefault.request.sessionId)
+        assertEquals(0L, validDefault.request.afterSampleId)
+        assertEquals(WaylineTrackingBridgeMapper.DEFAULT_SAMPLES_LIMIT, validDefault.request.limit)
+
+        val validCustom = WaylineTrackingBridgeMapper.parseGetSamplesRequest(
+            mapOf(
+                "sessionId" to "jrn-2",
+                "afterSampleId" to 42.0,
+                "limit" to WaylineTrackingBridgeMapper.MAX_SAMPLES_LIMIT
+            )
+        ) as WaylineTrackingBridgeMapper.GetSamplesRequestParseResult.Valid
+        assertEquals("jrn-2", validCustom.request.sessionId)
+        assertEquals(42L, validCustom.request.afterSampleId)
+        assertEquals(WaylineTrackingBridgeMapper.MAX_SAMPLES_LIMIT, validCustom.request.limit)
+
+        val invalidPayloads: List<Map<String, Any?>?> = listOf(
+            null,
+            emptyMap(),
+            mapOf("sessionId" to "  "),
+            mapOf("sessionId" to 42),
+            mapOf("sessionId" to "jrn-1", "afterSampleId" to -1),
+            mapOf("sessionId" to "jrn-1", "afterSampleId" to 12.5),
+            mapOf("sessionId" to "jrn-1", "afterSampleId" to "5"),
+            mapOf("sessionId" to "jrn-1", "limit" to 0),
+            mapOf("sessionId" to "jrn-1", "limit" to -10),
+            mapOf("sessionId" to "jrn-1", "limit" to WaylineTrackingBridgeMapper.MAX_SAMPLES_LIMIT + 1),
+            mapOf("sessionId" to "jrn-1", "limit" to 10.25),
+            mapOf("sessionId" to "jrn-1", "limit" to "10")
+        )
+        for (payload in invalidPayloads) {
+            val result = WaylineTrackingBridgeMapper.parseGetSamplesRequest(payload)
+            assertTrue("Expected Invalid for $payload", result is WaylineTrackingBridgeMapper.GetSamplesRequestParseResult.Invalid)
+            assertEquals(
+                WaylineTrackingBridgeMapper.ERROR_INVALID_SAMPLES_REQUEST,
+                (result as WaylineTrackingBridgeMapper.GetSamplesRequestParseResult.Invalid).code
+            )
+        }
+    }
+
+    @Test
+    fun serializeSamplePagePreservesAllMetadataAndMapsErrorsCleanly() {
+        val sample = GpsSampleRecord(
+            id = 17L,
+            sessionId = "jrn-meta",
+            ordinal = 3,
+            sampleKey = "journey:jrn-meta:3",
+            latitude = 37.8049,
+            longitude = -122.444,
+            timestamp = 1_760_000_010_000L,
+            capturedAt = 1_760_000_010_250L,
+            elapsedRealtimeNanos = 999_888_777L,
+            accuracyMeters = 4.5,
+            altitudeMeters = 18.2,
+            verticalAccuracyMeters = 2.1,
+            speedMps = 3.2,
+            speedAccuracyMps = 0.4,
+            bearingDegrees = 270.0,
+            bearingAccuracyDegrees = 6.0,
+            provider = "fused",
+            source = "gps",
+            isMock = true
+        )
+        val page = GpsSamplePage(
+            sessionId = "jrn-meta",
+            afterSampleId = 10L,
+            nextAfterSampleId = 17L,
+            hasMore = true,
+            samples = listOf(sample)
+        )
+
+        val serialized = WaylineTrackingBridgeMapper.serializeSamplePage(page)
+        assertEquals("jrn-meta", serialized["sessionId"])
+        assertEquals(10L, serialized["afterSampleId"])
+        assertEquals(17L, serialized["nextAfterSampleId"])
+        assertEquals(true, serialized["hasMore"])
+        assertEquals(1, serialized["count"])
+
+        @Suppress("UNCHECKED_CAST")
+        val serializedSamples = serialized["samples"] as List<Map<String, Any?>>
+        assertEquals(1, serializedSamples.size)
+        val item = serializedSamples.single()
+        assertEquals(17L, item["id"])
+        assertEquals("jrn-meta", item["sessionId"])
+        assertEquals(3, item["ordinal"])
+        assertEquals("journey:jrn-meta:3", item["sampleKey"])
+        assertEquals(37.8049, item["latitude"])
+        assertEquals(-122.444, item["longitude"])
+        assertEquals(1_760_000_010_000L, item["timestamp"])
+        assertEquals(1_760_000_010_250L, item["capturedAt"])
+        assertEquals(999_888_777L, item["elapsedRealtimeNanos"])
+        assertEquals(4.5, item["accuracy"])
+        assertEquals(18.2, item["altitude"])
+        assertEquals(2.1, item["verticalAccuracy"])
+        assertEquals(3.2, item["speed"])
+        assertEquals(0.4, item["speedAccuracy"])
+        assertEquals(270.0, item["bearing"])
+        assertEquals(6.0, item["bearingAccuracy"])
+        assertEquals("fused", item["provider"])
+        assertEquals("gps", item["source"])
+        assertEquals(true, item["isMock"])
+
+        val notFound = WaylineTrackingBridgeMapper.mapGetSamplesFailure(SessionNotFoundException("jrn-missing"))
+        assertEquals(WaylineTrackingBridgeMapper.ERROR_SESSION_NOT_FOUND, notFound.code)
+
+        val invalid = WaylineTrackingBridgeMapper.mapGetSamplesFailure(InvalidTrackingDataException("bad cursor"))
+        assertEquals(WaylineTrackingBridgeMapper.ERROR_INVALID_SAMPLES_REQUEST, invalid.code)
+
+        val dbError = WaylineTrackingBridgeMapper.mapGetSamplesFailure(
+            TrackingDatabaseException("SQLite error\n\tat trace")
+        )
+        assertEquals(WaylineTrackingBridgeMapper.ERROR_PERSISTENCE_FAILURE, dbError.code)
+        assertEquals("SQLite error", dbError.message)
     }
 }

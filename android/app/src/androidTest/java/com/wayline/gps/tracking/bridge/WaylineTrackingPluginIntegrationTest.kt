@@ -3,24 +3,43 @@ package com.wayline.gps.tracking.bridge
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.getcapacitor.JSObject
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import com.wayline.gps.tracking.db.TrackingDatabase
+import com.wayline.gps.tracking.db.TrackingDatabaseMigrations
+import com.wayline.gps.tracking.db.TrackingRepository
+import com.wayline.gps.tracking.db.TrackingSessionStatus
+import com.wayline.gps.tracking.location.FusedLocationEngine
+import com.wayline.gps.tracking.location.LocationClientGateway
+import com.wayline.gps.tracking.location.LocationClientSubscription
 import com.wayline.gps.tracking.location.LocationEngineConfig
 import com.wayline.gps.tracking.location.LocationPermissionChecker
+import com.wayline.gps.tracking.location.LocationSettingsInspector
+import com.wayline.gps.tracking.location.NativeLocationMeasurement
 import com.wayline.gps.tracking.service.ServiceStartOutcome
 import com.wayline.gps.tracking.service.ServiceStopOutcome
+import com.wayline.gps.tracking.service.SessionStartOutcome
+import com.wayline.gps.tracking.service.SessionStopOutcome
+import com.wayline.gps.tracking.service.TrackingServiceController
 import com.wayline.gps.tracking.service.TrackingServiceError
 import com.wayline.gps.tracking.service.TrackingServiceLauncher
 import com.wayline.gps.tracking.service.TrackingServicePhase
 import com.wayline.gps.tracking.service.TrackingServiceSnapshotState
 import com.wayline.gps.tracking.service.TrackingServiceStateRegistry
 import com.wayline.gps.tracking.service.TrackingStartRequest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -64,6 +83,7 @@ class WaylineTrackingPluginIntegrationTest {
         assertTrue(pluginMethodNames.contains("startTracking"))
         assertTrue(pluginMethodNames.contains("stopTracking"))
         assertTrue(pluginMethodNames.contains("getTrackingState"))
+        assertTrue(pluginMethodNames.contains("getSamples"))
         assertTrue(pluginMethodNames.contains("addListener"))
     }
 
@@ -294,6 +314,154 @@ class WaylineTrackingPluginIntegrationTest {
         }
     }
 
+    @Test
+    fun persistedServiceSamplesCanBeRetrievedThroughPluginWithCursorPaginationAndMetadata() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = Room.inMemoryDatabaseBuilder(context, TrackingDatabase::class.java)
+            .addMigrations(*TrackingDatabaseMigrations.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        val repository = TrackingRepository(database)
+        val gateway = TestLocationGateway()
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            settingsInspector = object : LocationSettingsInspector {
+                override fun isLocationEnabled(): Boolean = true
+            }
+        )
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher())
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            serviceScope = controllerScope
+        )
+        val plugin = RecordingWaylineTrackingPlugin()
+        plugin.setRepositoryForTesting(repository)
+
+        try {
+            val started = controller.startSession(
+                TrackingStartRequest(sessionId = "jrn-plugin-samples", sessionName = "Plugin Page Run")
+            )
+            assertTrue(started is SessionStartOutcome.Started)
+
+            gateway.emit(
+                NativeLocationMeasurement(
+                    latitude = 37.801,
+                    longitude = -122.401,
+                    timestampMs = 1_760_000_001_000L,
+                    capturedAtMs = 1_760_000_001_050L,
+                    elapsedRealtimeNanos = 10_001L,
+                    accuracyMeters = 4.0,
+                    altitudeMeters = 11.0,
+                    verticalAccuracyMeters = 1.5,
+                    speedMps = 2.5,
+                    speedAccuracyMps = 0.2,
+                    bearingDegrees = 45.0,
+                    bearingAccuracyDegrees = 3.0,
+                    provider = "fused",
+                    isMock = false
+                )
+            )
+            gateway.emit(
+                NativeLocationMeasurement(
+                    latitude = 37.802,
+                    longitude = -122.402,
+                    timestampMs = 1_760_000_002_000L,
+                    capturedAtMs = 1_760_000_002_050L,
+                    elapsedRealtimeNanos = 20_002L,
+                    accuracyMeters = 5.0,
+                    altitudeMeters = 12.0,
+                    verticalAccuracyMeters = 1.8,
+                    speedMps = 3.0,
+                    speedAccuracyMps = 0.3,
+                    bearingDegrees = 90.0,
+                    bearingAccuracyDegrees = 4.0,
+                    provider = "fused",
+                    isMock = true
+                )
+            )
+            gateway.emit(
+                NativeLocationMeasurement(
+                    latitude = 37.803,
+                    longitude = -122.403,
+                    timestampMs = 1_760_000_003_000L,
+                    capturedAtMs = 1_760_000_003_050L,
+                    elapsedRealtimeNanos = 30_003L,
+                    accuracyMeters = 6.0,
+                    altitudeMeters = 13.0,
+                    verticalAccuracyMeters = 2.0,
+                    speedMps = 3.5,
+                    speedAccuracyMps = 0.4,
+                    bearingDegrees = 135.0,
+                    bearingAccuracyDegrees = 5.0,
+                    provider = "fused",
+                    isMock = false
+                )
+            )
+
+            controller.awaitPendingSampleWrites()
+            assertTrue(controller.stopSession(TrackingSessionStatus.COMPLETED) is SessionStopOutcome.Stopped)
+
+            // Page 1 (limit = 2)
+            val call1 = AwaitingSamplesCall(
+                JSObject().put("sessionId", "jrn-plugin-samples").put("afterSampleId", 0).put("limit", 2)
+            )
+            plugin.getSamples(call1)
+            val res1 = call1.awaitResolved()
+            assertEquals("jrn-plugin-samples", res1.getString("sessionId"))
+            assertEquals(true, res1.getBoolean("hasMore"))
+            assertEquals(2, res1.getInt("count"))
+            val page1Array = res1.getJSONArray("samples")
+            assertEquals(2, page1Array.length())
+            val first = page1Array.getJSONObject(0)
+            assertEquals(1_760_000_001_000L, first.getLong("timestamp"))
+            assertEquals("fused", first.getString("provider"))
+            assertEquals("gps", first.getString("source"))
+            assertEquals(false, first.getBoolean("isMock"))
+            assertEquals(45.0, first.getDouble("bearing"), 0.0)
+            val second = page1Array.getJSONObject(1)
+            assertEquals(true, second.getBoolean("isMock"))
+
+            // Page 2 using nextAfterSampleId
+            val cursor = res1.getLong("nextAfterSampleId")
+            val call2 = AwaitingSamplesCall(
+                JSObject().put("sessionId", "jrn-plugin-samples").put("afterSampleId", cursor).put("limit", 2)
+            )
+            plugin.getSamples(call2)
+            val res2 = call2.awaitResolved()
+            assertEquals(false, res2.getBoolean("hasMore"))
+            assertEquals(1, res2.getInt("count"))
+            val third = res2.getJSONArray("samples").getJSONObject(0)
+            assertEquals(1_760_000_003_000L, third.getLong("timestamp"))
+
+            // Missing session rejects with SESSION_NOT_FOUND
+            val missingCall = AwaitingSamplesCall(
+                JSObject().put("sessionId", "jrn-does-not-exist")
+            )
+            plugin.getSamples(missingCall)
+            val missingRejection = missingCall.awaitRejected()
+            assertEquals(WaylineTrackingBridgeMapper.ERROR_SESSION_NOT_FOUND, missingRejection.first)
+
+            // Invalid arguments reject with INVALID_SAMPLES_REQUEST
+            val invalidCall = AwaitingSamplesCall(
+                JSObject().put("sessionId", "jrn-plugin-samples").put("limit", 0)
+            )
+            plugin.getSamples(invalidCall)
+            val invalidRejection = invalidCall.awaitRejected()
+            assertEquals(WaylineTrackingBridgeMapper.ERROR_INVALID_SAMPLES_REQUEST, invalidRejection.first)
+        } finally {
+            plugin.destroyForTest()
+            controllerScope.cancel()
+            database.close()
+        }
+    }
+
     private class RecordingWaylineTrackingPlugin : WaylineTrackingPlugin() {
         val notifiedEvents = mutableListOf<Pair<String, JSObject>>()
 
@@ -334,5 +502,51 @@ class WaylineTrackingPluginIntegrationTest {
 
         @Suppress("DEPRECATION")
         fun isReleasedCompat(): Boolean = isReleased
+    }
+
+    private class AwaitingSamplesCall(
+        data: JSObject
+    ) : PluginCall(
+        null,
+        WaylineTrackingBridgeMapper.PLUGIN_NAME,
+        "cb-samples",
+        "getSamples",
+        data
+    ) {
+        private val resolved = CompletableDeferred<JSObject>()
+        private val rejected = CompletableDeferred<Pair<String?, String?>>()
+
+        override fun resolve(data: JSObject) {
+            resolved.complete(data)
+        }
+
+        override fun reject(msg: String?, code: String?, ex: Exception?, data: JSObject?) {
+            rejected.complete(code to msg)
+        }
+
+        suspend fun awaitResolved(): JSObject = withTimeout(5_000L) { resolved.await() }
+        suspend fun awaitRejected(): Pair<String?, String?> = withTimeout(5_000L) { rejected.await() }
+    }
+
+    private class TestLocationGateway : LocationClientGateway {
+        private var onLocationsCb: ((List<NativeLocationMeasurement>) -> Unit)? = null
+
+        override suspend fun registerUpdates(
+            config: LocationEngineConfig,
+            onLocations: (List<NativeLocationMeasurement>) -> Unit,
+            onAvailability: (Boolean) -> Unit,
+            onFailure: (Throwable) -> Unit
+        ): Result<LocationClientSubscription> {
+            onLocationsCb = onLocations
+            return Result.success(
+                object : LocationClientSubscription {
+                    override fun unregister() {}
+                }
+            )
+        }
+
+        fun emit(measurement: NativeLocationMeasurement) {
+            onLocationsCb?.invoke(listOf(measurement))
+        }
     }
 }

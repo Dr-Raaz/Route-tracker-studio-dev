@@ -172,6 +172,25 @@ class TrackingRepository internal constructor(
         }
     }
 
+    suspend fun getSamplesPage(
+        sessionId: String,
+        afterSampleId: Long = 0L,
+        limit: Int = DEFAULT_SAMPLE_PAGE_LIMIT
+    ): GpsSamplePage {
+        val id = requireValidSessionId(sessionId)
+        if (afterSampleId < 0L) {
+            throw InvalidTrackingDataException("afterSampleId must be non-negative.")
+        }
+        if (limit !in 1..MAX_SAMPLE_PAGE_LIMIT) {
+            throw InvalidTrackingDataException(
+                "limit must be between 1 and $MAX_SAMPLE_PAGE_LIMIT (was $limit)."
+            )
+        }
+        return withContext(ioDispatcher) {
+            localStore.getSamplesPageForSession(id, afterSampleId, limit)
+        }
+    }
+
     suspend fun getSamplesForSessionInTimeRange(
         sessionId: String,
         fromTimestampMs: Long,
@@ -317,6 +336,9 @@ class TrackingRepository internal constructor(
     }
 
     companion object {
+        const val DEFAULT_SAMPLE_PAGE_LIMIT = 100
+        const val MAX_SAMPLE_PAGE_LIMIT = 500
+
         fun create(context: Context): TrackingRepository {
             return TrackingRepository(TrackingDatabase.getInstance(context))
         }
