@@ -98,6 +98,7 @@ class TrackingServiceDatabaseIntegrationTest {
         now = 1_760_000_010_000L
         gateway.emitSample(37.8053, -122.4436, now)
         advanceUntilIdle()
+        controller.awaitPendingSampleWrites()
 
         val recorded = repository.getSamplesForSession("jrn-room-int")
         assertEquals(2, recorded.size)
@@ -110,6 +111,7 @@ class TrackingServiceDatabaseIntegrationTest {
         // Post-stop fix must not be written to SQLite
         gateway.emitSample(37.8099, -122.4499, 1_760_000_020_000L)
         advanceUntilIdle()
+        controller.awaitPendingSampleWrites()
 
         val finalSession = repository.getSession("jrn-room-int")
         assertNotNull(finalSession)
@@ -301,8 +303,12 @@ class TrackingServiceDatabaseIntegrationTest {
         configStore.clearAll()
 
         var now = 1_760_000_000_000L
+        val registrationStarted = CompletableDeferred<Unit>()
         val gate = CompletableDeferred<Unit>()
-        val gateway = FakeGateway(registrationGate = gate)
+        val gateway = FakeGateway(
+            registrationGate = gate,
+            registrationStarted = registrationStarted
+        )
         val engine = FusedLocationEngine(
             clientGateway = gateway,
             permissionChecker = object : LocationPermissionChecker {
@@ -336,6 +342,140 @@ class TrackingServiceDatabaseIntegrationTest {
                 TrackingStartRequest(sessionId = "jrn-room-suspend-stop", sessionName = "Suspended Run")
             )
         }
+        registrationStarted.await()
+        assertEquals(TrackingServicePhase.STARTING, controller.getPhase())
+
+        now += 5_000L
+        var stopOutcome: SessionStopOutcome? = null
+        val stopJob = launch {
+            stopOutcome = controller.stopSession(TrackingSessionStatus.COMPLETED)
+        }
+        testScheduler.runCurrent()
+
+        gate.complete(Unit)
+        startJob.join()
+        stopJob.join()
+
+        assertTrue(startOutcome is SessionStartOutcome.Cancelled)
+        assertTrue(stopOutcome is SessionStopOutcome.Stopped)
+        assertEquals(5_000L, (stopOutcome as SessionStopOutcome.Stopped).session?.durationMs)
+        assertEquals(TrackingServicePhase.IDLE, controller.getPhase())
+        assertEquals(null, TrackingServiceStateRegistry.current().lastError)
+        assertEquals(null, configStore.loadConfig("jrn-room-suspend-stop"))
+
+        val persisted = repository.getSession("jrn-room-suspend-stop")!!
+        assertEquals(TrackingSessionStatus.COMPLETED, persisted.status)
+        assertEquals(5_000L, persisted.durationMs)
+
+        controllerScope.cancel()
+        configStore.clearAll()
+    }
+
+    @Test
+    fun stopSessionDrainsPreStopQueuedSamplesToRealRoomDatabaseWithoutExplicitFlush() = runTest {
+        var now = 1_760_000_000_000L
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            settingsInspector = object : LocationSettingsInspector {
+                override fun isLocationEnabled(): Boolean = true
+            },
+            clockMs = { now }
+        )
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val controllerRepository = TrackingRepository(
+            database = database,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { now }
+        )
+        val controller = TrackingServiceController(
+            repository = controllerRepository,
+            locationEngine = engine,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            serviceScope = controllerScope,
+            clockMs = { now }
+        )
+
+        assertTrue(
+            controller.startSession(
+                TrackingStartRequest(sessionId = "jrn-room-drain", sessionName = "Room Pre-Stop Drain")
+            ) is SessionStartOutcome.Started
+        )
+
+        now = 1_760_000_004_000L
+        gateway.emitSample(37.8049, -122.4440, now)
+        now = 1_760_000_008_000L
+        gateway.emitSample(37.8053, -122.4436, now)
+
+        // Stop immediately before StandardTestDispatcher or Room executes the queued sample coroutines
+        now = 1_760_000_012_000L
+        val stopped = controller.stopSession(TrackingSessionStatus.COMPLETED)
+        assertTrue(stopped is SessionStopOutcome.Stopped)
+        val stoppedSession = (stopped as SessionStopOutcome.Stopped).session
+        assertNotNull(stoppedSession)
+        assertEquals(TrackingSessionStatus.COMPLETED, stoppedSession!!.status)
+        assertEquals(2, stoppedSession.sampleCount)
+        assertEquals(12_000L, stoppedSession.durationMs)
+        assertEquals(2, repository.getSampleCount("jrn-room-drain"))
+
+        // Post-stop fix must still be rejected
+        gateway.emitSample(37.8099, -122.4499, 1_760_000_020_000L)
+        advanceUntilIdle()
+        controller.awaitPendingSampleWrites()
+
+        assertEquals(2, repository.getSampleCount("jrn-room-drain"))
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun concurrentStopWhileStartIsPersistingInRoomPreservesDurationAndStatus() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val configStore = SharedPreferencesTrackingConfigStore(context)
+        configStore.clearAll()
+
+        var now = 1_760_000_000_000L
+        val gate = CompletableDeferred<Unit>()
+        val gateway = FakeGateway(registrationGate = gate)
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            settingsInspector = object : LocationSettingsInspector {
+                override fun isLocationEnabled(): Boolean = true
+            },
+            clockMs = { now }
+        )
+        val controllerRepository = TrackingRepository(
+            database = database,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { now }
+        )
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = controllerRepository,
+            locationEngine = engine,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore
+        )
+
+        var startOutcome: SessionStartOutcome? = null
+        val startJob = launch {
+            startOutcome = controller.startSession(
+                TrackingStartRequest(sessionId = "jrn-room-early-stop", sessionName = "Early Stop")
+            )
+        }
+        // Only run the synchronous STARTING prefix so Room session lookup/creation may still be in flight
         testScheduler.runCurrent()
         assertEquals(TrackingServicePhase.STARTING, controller.getPhase())
 
@@ -353,12 +493,12 @@ class TrackingServiceDatabaseIntegrationTest {
         assertTrue(startOutcome is SessionStartOutcome.Cancelled)
         assertTrue(stopOutcome is SessionStopOutcome.Stopped)
         assertEquals(TrackingServicePhase.IDLE, controller.getPhase())
-        assertEquals(null, TrackingServiceStateRegistry.current().lastError)
-        assertEquals(null, configStore.loadConfig("jrn-room-suspend-stop"))
+        assertEquals(null, configStore.loadConfig("jrn-room-early-stop"))
 
-        val persisted = repository.getSession("jrn-room-suspend-stop")!!
+        val persisted = repository.getSession("jrn-room-early-stop")!!
         assertEquals(TrackingSessionStatus.COMPLETED, persisted.status)
         assertEquals(5_000L, persisted.durationMs)
+        assertEquals(5_000L, (stopOutcome as SessionStopOutcome.Stopped).session?.durationMs)
 
         controllerScope.cancel()
         configStore.clearAll()
@@ -366,7 +506,8 @@ class TrackingServiceDatabaseIntegrationTest {
 
     private class FakeGateway(
         private val registrationGate: CompletableDeferred<Unit>? = null,
-        private val registrationError: Throwable? = null
+        private val registrationError: Throwable? = null,
+        private val registrationStarted: CompletableDeferred<Unit>? = null
     ) : LocationClientGateway {
         var unregisterCount = 0
         var lastConfig: LocationEngineConfig? = null
@@ -379,6 +520,7 @@ class TrackingServiceDatabaseIntegrationTest {
             onFailure: (Throwable) -> Unit
         ): Result<LocationClientSubscription> {
             lastConfig = config
+            registrationStarted?.complete(Unit)
             registrationGate?.await()
             registrationError?.let { err ->
                 return Result.failure(err)

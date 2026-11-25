@@ -426,9 +426,12 @@ class TrackingServiceControllerTest {
 
         assertTrue(startOutcome is SessionStartOutcome.Cancelled)
         assertTrue(stopOutcome is SessionStopOutcome.Stopped)
+        assertEquals(1, store.finalizeSessionCount)
         assertEquals(TrackingServicePhase.IDLE, controller.getPhase())
         assertEquals(null, TrackingServiceStateRegistry.current().lastError)
-        assertEquals(TrackingSessionStatus.COMPLETED, repository.getSession("jrn-suspend-stop")!!.status)
+        val stopped = repository.getSession("jrn-suspend-stop")!!
+        assertEquals(TrackingSessionStatus.COMPLETED, stopped.status)
+        assertEquals(3_000L, stopped.durationMs)
 
         controllerScope.cancel()
     }
@@ -741,6 +744,55 @@ class TrackingServiceControllerTest {
         controllerScope.cancel()
     }
 
+    @Test
+    fun concurrentStopDuringEarlyStartPersistenceCapturesStartTimeAndFinalizesOnce() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val getSessionGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val store = TestTrackingLocalStore(getSessionGate = getSessionGate)
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now }
+        )
+
+        var startOutcome: SessionStartOutcome? = null
+        val startJob = launch {
+            startOutcome = controller.startSession(TrackingStartRequest("jrn-early-persist-stop", "Early Stop"))
+        }
+        testScheduler.runCurrent()
+        assertEquals(TrackingServicePhase.STARTING, controller.getPhase())
+
+        // Advance clock while startSession is suspended in repository.getSession() before createSession()
+        now += 5_000L
+        var stopOutcome: SessionStopOutcome? = null
+        val stopJob = launch {
+            stopOutcome = controller.stopSession(TrackingSessionStatus.COMPLETED)
+        }
+        testScheduler.runCurrent()
+
+        getSessionGate.complete(Unit)
+        startJob.join()
+        stopJob.join()
+
+        assertTrue(startOutcome is SessionStartOutcome.Cancelled)
+        assertTrue(stopOutcome is SessionStopOutcome.Stopped)
+        assertEquals(1, store.finalizeSessionCount)
+
+        val persisted = repository.getSession("jrn-early-persist-stop")!!
+        assertEquals(TrackingSessionStatus.COMPLETED, persisted.status)
+        assertEquals(5_000L, persisted.durationMs)
+        assertEquals(5_000L, (stopOutcome as SessionStopOutcome.Stopped).session?.durationMs)
+
+        controllerScope.cancel()
+    }
+
     private class FakePermissions(var granted: Boolean) : LocationPermissionChecker {
         override fun hasLocationPermission(): Boolean = granted
     }
@@ -816,11 +868,14 @@ class TrackingServiceControllerTest {
         }
     }
 
-    private class TestTrackingLocalStore : TrackingLocalStore {
+    private class TestTrackingLocalStore(
+        private val getSessionGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    ) : TrackingLocalStore {
         private val sessions = LinkedHashMap<String, TrackingSessionEntity>()
         private val samples = ArrayList<GpsSampleEntity>()
         private var nextSampleId = 1L
         var createSessionCount = 0
+        var finalizeSessionCount = 0
         var finalizeFailure: TrackingStorageException? = null
 
         override suspend fun createSession(input: NewTrackingSession): TrackingSession {
@@ -833,7 +888,10 @@ class TrackingServiceControllerTest {
             return entity.toDomain()
         }
 
-        override suspend fun getSession(sessionId: String): TrackingSession? = sessions[sessionId]?.toDomain()
+        override suspend fun getSession(sessionId: String): TrackingSession? {
+            getSessionGate?.await()
+            return sessions[sessionId]?.toDomain()
+        }
 
         override suspend fun getSessionsByStatuses(statuses: List<TrackingSessionStatus>): List<TrackingSession> =
             sessions.values.filter { it.status in statuses }.sortedByDescending { it.startedAt }.map { it.toDomain() }
@@ -878,6 +936,7 @@ class TrackingServiceControllerTest {
             startedAtHintMs: Long?,
             updatedAt: Long
         ): TrackingSession {
+            finalizeSessionCount += 1
             finalizeFailure?.let { throw it }
             val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
             if (existing.status == TrackingSessionStatus.COMPLETED && status == TrackingSessionStatus.INTERRUPTED) {
