@@ -8,7 +8,15 @@ import {
   CURRENT_STATISTICS_VERSION,
   validateGpsSample,
 } from '../../utils/journeyStats';
-import { compareChronologicalRecords } from '../../utils/sampleOrder';
+import {
+  compareChronologicalRecords,
+  normalizeNativeSampleKey,
+} from '../../utils/sampleOrder';
+import {
+  mapWaylineSampleToGpsSample,
+  type WaylinePersistedSample,
+  type WaylinePersistedSession,
+} from '../gps/WaylineTrackingPlugin';
 
 const DB_NAME = 'wayline-gps-db';
 const DB_VERSION = 2;
@@ -47,6 +55,28 @@ export interface RecoveryOutcome {
   recoveredJourneys: JourneyMetadata[];
   failedRecoveries: JourneyRecoveryFailure[];
   anotherContextOwnsRecording: boolean;
+}
+
+export interface RecoverInterruptedOptions {
+  excludeJourneyIds?: Iterable<string>;
+  bypassOwnershipLock?: boolean;
+}
+
+export interface NativeSessionSyncBatchParams {
+  session: WaylinePersistedSession;
+  samples: WaylinePersistedSample[];
+  targetStatus: 'recording' | 'interrupted';
+  finalizeStatus?: boolean;
+}
+
+export interface NativeSessionSyncBatchResult {
+  outcome: 'synced' | 'unchanged' | 'conflict';
+  conflictReason?: string;
+  metadata: JourneyMetadata;
+  insertedCount: number;
+  totalRecords: number;
+  maxNativeSampleId: number;
+  transitionedToInterrupted: boolean;
 }
 
 export class StorageConflictError extends Error {
@@ -731,17 +761,39 @@ export class IndexedDbService {
     });
   }
 
-  recoverInterruptedJourneys(): Promise<RecoveryOutcome> {
-    if (this.recoveryPromise) return this.recoveryPromise;
-    const operation = this.recoverWithOwnership();
-    this.recoveryPromise = operation;
-    void operation.finally(() => {
-      if (this.recoveryPromise === operation) this.recoveryPromise = null;
-    }).catch(() => {});
-    return operation;
+  recoverInterruptedJourneys(options?: RecoverInterruptedOptions): Promise<RecoveryOutcome> {
+    const excluded = options?.excludeJourneyIds ? new Set(options.excludeJourneyIds) : null;
+    const bypassLock = options?.bypassOwnershipLock === true;
+    if ((!excluded || excluded.size === 0) && !bypassLock) {
+      if (this.recoveryPromise) return this.recoveryPromise;
+      const operation = this.recoverWithOwnership(null, false);
+      this.recoveryPromise = operation;
+      void operation.finally(() => {
+        if (this.recoveryPromise === operation) this.recoveryPromise = null;
+      }).catch(() => {});
+      return operation;
+    }
+
+    const prior = this.recoveryPromise;
+    return (prior ? prior.catch(() => undefined) : Promise.resolve()).then(() =>
+      this.recoverWithOwnership(excluded && excluded.size > 0 ? excluded : null, bypassLock)
+    );
   }
 
-  private async recoverWithOwnership(): Promise<RecoveryOutcome> {
+  private async recoverWithOwnership(
+    excludedJourneyIds: Set<string> | null,
+    bypassOwnershipLock: boolean
+  ): Promise<RecoveryOutcome> {
+    if (bypassOwnershipLock) {
+      const { recoveredJourneys, failedRecoveries } =
+        await this.recoverInterruptedJourneysUnderLock(excludedJourneyIds);
+      return {
+        recoveredJourneys,
+        failedRecoveries,
+        anotherContextOwnsRecording: false,
+      };
+    }
+
     const lease = await this.ownership.tryAcquire();
     if (!lease) {
       return {
@@ -752,7 +804,8 @@ export class IndexedDbService {
     }
 
     try {
-      const { recoveredJourneys, failedRecoveries } = await this.recoverInterruptedJourneysUnderLock();
+      const { recoveredJourneys, failedRecoveries } =
+        await this.recoverInterruptedJourneysUnderLock(excludedJourneyIds);
       return {
         recoveredJourneys,
         failedRecoveries,
@@ -763,14 +816,18 @@ export class IndexedDbService {
     }
   }
 
-  private async recoverInterruptedJourneysUnderLock(): Promise<{
+  private async recoverInterruptedJourneysUnderLock(
+    excludedJourneyIds: Set<string> | null
+  ): Promise<{
     recoveredJourneys: JourneyMetadata[];
     failedRecoveries: JourneyRecoveryFailure[];
   }> {
     const recoveredJourneys: JourneyMetadata[] = [];
     const failedRecoveries: JourneyRecoveryFailure[] = [];
     const candidates = (await this.listJourneys()).filter(
-      (journey) => journey.status === 'recording' || journey.status === 'finalizing'
+      (journey) =>
+        (journey.status === 'recording' || journey.status === 'finalizing') &&
+        !(excludedJourneyIds?.has(journey.id) ?? false)
     );
 
     for (const candidate of candidates) {
@@ -790,6 +847,357 @@ export class IndexedDbService {
     }
 
     return { recoveredJourneys, failedRecoveries };
+  }
+
+  async syncNativeSessionBatch(
+    params: NativeSessionSyncBatchParams
+  ): Promise<NativeSessionSyncBatchResult> {
+    const { session, samples, targetStatus, finalizeStatus = false } = params;
+    const db = await this.openDb();
+    const sortedIncoming = [...samples].sort((a, b) => {
+      if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+      const ordA = a.ordinal ?? Number.MAX_SAFE_INTEGER;
+      const ordB = b.ordinal ?? Number.MAX_SAFE_INTEGER;
+      if (ordA !== ordB) return ordA - ordB;
+      return a.id - b.id;
+    });
+
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_JOURNEYS, STORE_SAMPLES], 'readwrite');
+      const journeyStore = tx.objectStore(STORE_JOURNEYS);
+      const sampleStore = tx.objectStore(STORE_SAMPLES);
+      const journeyReq = journeyStore.get(session.sessionId);
+      const samplesReq = sampleStore.index('by_journey').getAll(IDBKeyRange.only(session.sessionId));
+
+      let existingJourney: JourneyMetadata | undefined;
+      let existingRecords: StoredSampleRecord[] = [];
+      let ready = 0;
+      let failure: Error | null = null;
+      let result: NativeSessionSyncBatchResult | null = null;
+
+      const proceed = () => {
+        ready++;
+        if (ready !== 2) return;
+
+        if (existingJourney) {
+          if (existingJourney.status === 'completed') {
+            result = {
+              outcome: 'conflict',
+              conflictReason: `IndexedDB journey '${session.sessionId}' is already completed and cannot be overwritten.`,
+              metadata: existingJourney,
+              insertedCount: 0,
+              totalRecords: existingRecords.length,
+              maxNativeSampleId: existingRecords.reduce(
+                (max, rec) =>
+                  rec.nativeSampleId !== undefined && rec.nativeSampleId > max ? rec.nativeSampleId : max,
+                0
+              ),
+              transitionedToInterrupted: false,
+            };
+            return;
+          }
+
+          if (existingJourney.status === 'finalizing') {
+            result = {
+              outcome: 'conflict',
+              conflictReason: `IndexedDB journey '${session.sessionId}' is currently finalizing and cannot be modified by native backfill.`,
+              metadata: existingJourney,
+              insertedCount: 0,
+              totalRecords: existingRecords.length,
+              maxNativeSampleId: existingRecords.reduce(
+                (max, rec) =>
+                  rec.nativeSampleId !== undefined && rec.nativeSampleId > max ? rec.nativeSampleId : max,
+                0
+              ),
+              transitionedToInterrupted: false,
+            };
+            return;
+          }
+
+          const compatibleProvider =
+            existingJourney.providerKind === 'capacitor-native' ||
+            existingJourney.providerKind === 'android-fused-service';
+          const timestampsDiverge =
+            Math.abs(existingJourney.createdAt - session.createdAt) > 300_000 &&
+            Math.abs(existingJourney.startedAt - session.startedAt) > 300_000;
+
+          if (existingJourney.source !== 'gps' || !compatibleProvider || timestampsDiverge) {
+            result = {
+              outcome: 'conflict',
+              conflictReason: `IndexedDB journey '${session.sessionId}' metadata conflicts with native Room session.`,
+              metadata: existingJourney,
+              insertedCount: 0,
+              totalRecords: existingRecords.length,
+              maxNativeSampleId: existingRecords.reduce(
+                (max, rec) =>
+                  rec.nativeSampleId !== undefined && rec.nativeSampleId > max ? rec.nativeSampleId : max,
+                0
+              ),
+              transitionedToInterrupted: false,
+            };
+            return;
+          }
+        }
+
+        const orderedExisting = [...existingRecords].sort(
+          (a, b) => (a.ordinal ?? a.id ?? 0) - (b.ordinal ?? b.id ?? 0)
+        );
+
+        if (existingJourney) {
+          const expectedRevision = existingJourney.sampleRevision ?? existingJourney.sampleCount ?? 0;
+          const version = existingJourney.statisticsVersion ?? CURRENT_STATISTICS_VERSION;
+          if (orderedExisting.length !== expectedRevision) {
+            failure = new StorageConflictError(
+              `Journey ${session.sessionId} has an inconsistent sample revision (${orderedExisting.length} vs ${expectedRevision}).`
+            );
+            tx.abort();
+            return;
+          }
+          for (let index = 0; index < orderedExisting.length; index++) {
+            const record = orderedExisting[index];
+            if (
+              !record ||
+              record.journeyId !== session.sessionId ||
+              record.ordinal !== index ||
+              !this.hasValidSampleKey(session.sessionId, index, record.sampleKey, version)
+            ) {
+              failure = new StorageConflictError(
+                `Journey ${session.sessionId} has an incomplete or corrupted sample sequence.`
+              );
+              tx.abort();
+              return;
+            }
+          }
+        }
+
+        const seenNativeIds = new Set<number>();
+        const seenNativeKeys = new Set<string>();
+        let maxNativeSampleId = 0;
+
+        for (const record of orderedExisting) {
+          if (record.nativeSampleId !== undefined) {
+            seenNativeIds.add(record.nativeSampleId);
+            if (record.nativeSampleId > maxNativeSampleId) {
+              maxNativeSampleId = record.nativeSampleId;
+            }
+          }
+          const normalized = normalizeNativeSampleKey(record.nativeSampleKey);
+          if (normalized !== null) {
+            seenNativeKeys.add(normalized);
+          }
+        }
+
+        const insertedRecords: StoredSampleRecord[] = [];
+        let nextOrdinal = orderedExisting.length;
+
+        for (const raw of sortedIncoming) {
+          const normalizedKey = normalizeNativeSampleKey(raw.sampleKey);
+          if (
+            seenNativeIds.has(raw.id) ||
+            (normalizedKey !== null && seenNativeKeys.has(normalizedKey))
+          ) {
+            continue;
+          }
+
+          const mapped = mapWaylineSampleToGpsSample(raw);
+          const sampleIssue = validateGpsSample(mapped);
+          if (sampleIssue) {
+            failure = new StorageConflictError(
+              `Native Room sample ${raw.id} for session ${session.sessionId} is invalid: ${sampleIssue}`
+            );
+            tx.abort();
+            return;
+          }
+
+          seenNativeIds.add(raw.id);
+          if (normalizedKey !== null) {
+            seenNativeKeys.add(normalizedKey);
+          }
+          if (raw.id > maxNativeSampleId) {
+            maxNativeSampleId = raw.id;
+          }
+
+          const ordinal = nextOrdinal++;
+          const capturedAt =
+            Number.isFinite(raw.capturedAt) && raw.capturedAt >= 0
+              ? raw.capturedAt
+              : mapped.timestamp;
+
+          insertedRecords.push({
+            journeyId: session.sessionId,
+            ordinal,
+            sampleKey: sampleKey(session.sessionId, ordinal),
+            capturedAt,
+            timestamp: mapped.timestamp,
+            sample: mapped,
+            nativeSampleId: raw.id,
+            nativeOrdinal: raw.ordinal,
+            nativeSampleKey: raw.sampleKey,
+          });
+        }
+
+        const baseMeta: JourneyMetadata = existingJourney ?? {
+          id: session.sessionId,
+          name: session.name?.trim() || 'GPS Journey',
+          createdAt: session.createdAt,
+          startedAt: session.startedAt,
+          endedAt: null,
+          durationMs: 0,
+          distanceMeters: 0,
+          averageSpeedMps: null,
+          maxSpeedMps: null,
+          sampleCount: 0,
+          filteredPointCount: 0,
+          startLocation: null,
+          endLocation: null,
+          status: 'recording',
+          source: 'gps',
+          providerKind:
+            session.providerKind === 'android-fused-service'
+              ? 'android-fused-service'
+              : 'capacitor-native',
+          previewCoordinates: [],
+          sampleRevision: 0,
+          statisticsVersion: CURRENT_STATISTICS_VERSION,
+          finalizationToken: null,
+        };
+
+        const effectiveStatus: 'recording' | 'interrupted' =
+          targetStatus === 'recording'
+            ? 'recording'
+            : finalizeStatus
+              ? 'interrupted'
+              : baseMeta.status === 'interrupted'
+                ? 'interrupted'
+                : 'recording';
+
+        const statusChanged =
+          !existingJourney || existingJourney.status !== effectiveStatus;
+
+        if (insertedRecords.length === 0 && !statusChanged) {
+          result = {
+            outcome: 'unchanged',
+            metadata: baseMeta,
+            insertedCount: 0,
+            totalRecords: orderedExisting.length,
+            maxNativeSampleId,
+            transitionedToInterrupted: false,
+          };
+          return;
+        }
+
+        const allRecords = [...orderedExisting, ...insertedRecords];
+        const chronologicalRecords = [...allRecords].sort((a, b) =>
+          compareChronologicalRecords(
+            {
+              timestamp: a.timestamp,
+              nativeSampleId: a.nativeSampleId,
+              nativeOrdinal: a.nativeOrdinal,
+              sequence: a.ordinal ?? a.id ?? 0,
+            },
+            {
+              timestamp: b.timestamp,
+              nativeSampleId: b.nativeSampleId,
+              nativeOrdinal: b.nativeOrdinal,
+              sequence: b.ordinal ?? b.id ?? 0,
+            }
+          )
+        );
+
+        let maxCapturedAt = baseMeta.checkpointCaptureAt ?? 0;
+        let maxActivityMs = baseMeta.startedAt;
+        for (const rec of allRecords) {
+          if (rec.capturedAt > maxCapturedAt) maxCapturedAt = rec.capturedAt;
+          if (rec.capturedAt > maxActivityMs) maxActivityMs = rec.capturedAt;
+          if (rec.timestamp > maxActivityMs) maxActivityMs = rec.timestamp;
+        }
+
+        const resolvedEndedAt =
+          effectiveStatus === 'interrupted'
+            ? session.endedAt !== null && Number.isFinite(session.endedAt)
+              ? Math.max(baseMeta.startedAt, session.endedAt)
+              : Math.max(
+                  baseMeta.startedAt,
+                  session.checkpointCaptureAt ?? 0,
+                  maxActivityMs
+                )
+            : null;
+        const statsBoundary =
+          resolvedEndedAt !== null
+            ? resolvedEndedAt
+            : Math.max(baseMeta.startedAt, session.checkpointCaptureAt ?? 0, maxActivityMs);
+
+        const statsVersion =
+          baseMeta.statisticsVersion && baseMeta.statisticsVersion >= 1
+            ? baseMeta.statisticsVersion
+            : CURRENT_STATISTICS_VERSION;
+        const stats = calculateJourneyStatistics(
+          chronologicalRecords.map((record) => record.sample),
+          baseMeta.startedAt,
+          statsBoundary,
+          statsVersion
+        );
+
+        const updatedMeta: JourneyMetadata = {
+          ...applyJourneyStatistics(baseMeta, stats),
+          name: existingJourney?.name?.trim() ? existingJourney.name : session.name?.trim() || 'GPS Journey',
+          status: effectiveStatus,
+          endedAt: resolvedEndedAt,
+          sampleRevision: allRecords.length,
+          sampleCount: allRecords.length,
+          statisticsVersion: statsVersion,
+          finalizationToken: null,
+          ...(maxCapturedAt > 0 ? { checkpointCaptureAt: maxCapturedAt } : {}),
+        };
+
+        for (const rec of insertedRecords) {
+          const addReq = sampleStore.add(rec);
+          addReq.onerror = () => {
+            failure = addReq.error ?? new Error('Failed to insert backfilled native sample.');
+          };
+        }
+
+        const putReq = journeyStore.put(updatedMeta);
+        putReq.onerror = () => {
+          failure = putReq.error ?? new Error('Failed to update journey metadata during native backfill.');
+        };
+
+        const transitionedToInterrupted =
+          effectiveStatus === 'interrupted' &&
+          (!existingJourney || existingJourney.status !== 'interrupted');
+
+        result = {
+          outcome: 'synced',
+          metadata: updatedMeta,
+          insertedCount: insertedRecords.length,
+          totalRecords: allRecords.length,
+          maxNativeSampleId,
+          transitionedToInterrupted,
+        };
+      };
+
+      journeyReq.onsuccess = () => {
+        existingJourney = journeyReq.result as JourneyMetadata | undefined;
+        proceed();
+      };
+      samplesReq.onsuccess = () => {
+        existingRecords = (samplesReq.result as StoredSampleRecord[]) ?? [];
+        proceed();
+      };
+      tx.onerror = () => {
+        failure ??= tx.error ?? new Error('Native backfill transaction failed.');
+      };
+      tx.oncomplete = () => {
+        if (!result) {
+          reject(new Error('Native backfill transaction completed without producing a result.'));
+          return;
+        }
+        resolve(result);
+      };
+      tx.onabort = () => {
+        reject(failure ?? tx.error ?? new Error('Native backfill transaction aborted.'));
+      };
+    });
   }
 
   private async recoverSingleInterruptedJourney(candidate: JourneyMetadata): Promise<JourneyMetadata | null> {
