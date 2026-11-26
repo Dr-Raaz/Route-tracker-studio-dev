@@ -1269,3 +1269,189 @@ test('Startup recovery handles ownership held by another context without touchin
   assert.equal(await storage.getJourney('anything'), null);
   void baseTime;
 });
+
+test('Startup recovery handles reattachNativeRecording returning false without interrupting active session, restarting service, or leaking ownership', async (t) => {
+  const baseTime = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const ownership = new RecordingOwnership(() => locks);
+  const storage = new IndexedDbService(nextDbName(), ownership);
+  const plugin = new FakeRecoveryPlugin();
+
+  const sessionId = 'jrn-reattach-declined';
+  plugin.sessions = [
+    makePersistedSession(sessionId, {
+      name: 'Active Morning Ride',
+      status: 'recording',
+      createdAt: baseTime,
+      startedAt: baseTime,
+      sampleCount: 2,
+      sampleRevision: 2,
+      isActiveInService: true,
+    }),
+  ];
+  plugin.samplesBySession.set(sessionId, [
+    makePersistedSample(1, sessionId, baseTime + 5_000, 0),
+    makePersistedSample(2, sessionId, baseTime + 10_000, 1),
+  ]);
+  plugin.state = {
+    phase: 'recording',
+    activeSessionId: sessionId,
+    sampleCount: 2,
+    lastSampleTimestampMs: baseTime + 10_000,
+    isLocationAvailable: true,
+    lastError: null,
+  };
+
+  // Pre-seed existing partial IndexedDB recording so we verify existing + backfilled data preservation
+  const seedSample = makeSample(0, baseTime + 5_000);
+  const seedBaseMeta = {
+    id: sessionId,
+    name: 'Active Morning Ride',
+    createdAt: baseTime,
+    startedAt: baseTime,
+    endedAt: null,
+    durationMs: 0,
+    distanceMeters: 0,
+    averageSpeedMps: null,
+    maxSpeedMps: null,
+    sampleCount: 0,
+    filteredPointCount: 0,
+    startLocation: null,
+    endLocation: null,
+    status: 'recording' as const,
+    source: 'gps' as const,
+    providerKind: 'android-fused-service' as const,
+    previewCoordinates: [] as Array<[number, number]>,
+    sampleRevision: 0,
+    statisticsVersion: 1,
+    finalizationToken: null,
+  };
+  await storage.createRecording(seedBaseMeta);
+  await storage.appendSampleAndMeta(
+    sessionId,
+    0,
+    baseTime + 5_000,
+    seedSample,
+    {
+      ...seedBaseMeta,
+      durationMs: 5_000,
+      averageSpeedMps: seedSample.speed,
+      maxSpeedMps: seedSample.speed,
+      sampleCount: 1,
+      filteredPointCount: 1,
+      startLocation: { latitude: seedSample.latitude, longitude: seedSample.longitude },
+      endLocation: { latitude: seedSample.latitude, longitude: seedSample.longitude },
+      previewCoordinates: [[seedSample.longitude, seedSample.latitude]],
+      sampleRevision: 1,
+    },
+    {
+      nativeSampleId: 1,
+      nativeOrdinal: 0,
+      nativeSampleKey: `${sessionId}:0`,
+    }
+  );
+
+  let leaseAcquireCount = 0;
+  let leaseReleaseCount = 0;
+  const wrappedOwnership: Pick<RecordingOwnership, 'tryAcquire'> = {
+    async tryAcquire() {
+      const realLease = await ownership.tryAcquire();
+      if (!realLease) return null;
+      leaseAcquireCount++;
+      return {
+        release: async () => {
+          leaseReleaseCount++;
+          await realLease.release();
+        },
+      };
+    },
+  };
+
+  let reattachCalledWithId: string | null = null;
+  const stubEngine = {
+    getSnapshot: () => ({
+      phase: 'idle' as const,
+      permissionStatus: 'granted' as const,
+      activeJourneyId: null,
+      activeJourneyName: null,
+      source: 'gps' as const,
+      startedAt: null,
+      elapsedMs: 0,
+      distanceMeters: 0,
+      currentSpeedMps: null,
+      averageSpeedMps: null,
+      latestSample: null,
+      rawSamples: [],
+      filteredPoints: [],
+      persistedSampleCount: 0,
+      persistenceError: null,
+      finalizationPending: false,
+      error: null,
+      isSignalLost: false,
+      isTestMode: false,
+    }),
+    reattachNativeRecording: async (opts: { snapshot: { metadata: { id: string } } }) => {
+      reattachCalledWithId = opts.snapshot.metadata.id;
+      return false;
+    },
+  };
+
+  const nativeProvider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    now: () => baseTime + 15_000,
+  });
+
+  const coordinator = new NativeTrackingRecoveryCoordinator({
+    plugin,
+    storage,
+    ownership: wrappedOwnership,
+    engine: stubEngine,
+    nativeProvider,
+    isNativeAndroid: () => true,
+  });
+
+  t.after(() => {
+    storage.close();
+  });
+
+  const outcome = await coordinator.recoverAtStartup();
+
+  assert.equal(reattachCalledWithId, sessionId);
+  assert.equal(outcome.isNativeRecoveryAttempted, true);
+  assert.equal(outcome.reattachedSessionId, null);
+  assert.equal(outcome.recoveredJourneys.length, 0);
+  assert.equal(outcome.errors.length, 1);
+  assert.match(outcome.errors[0] ?? '', new RegExp(sessionId));
+  assert.equal(outcome.failedRecoveries.length, 1);
+  assert.deepEqual(outcome.failedRecoveries[0], {
+    journeyId: sessionId,
+    journeyName: 'Active Morning Ride',
+    status: 'recording',
+    error: outcome.errors[0],
+  });
+
+  // Preserve IndexedDB samples & metadata and keep status as 'recording' (never 'interrupted')
+  const stored = await storage.getJourneySnapshot(sessionId);
+  assert.ok(stored);
+  assert.equal(stored.metadata.status, 'recording');
+  assert.equal(stored.metadata.name, 'Active Morning Ride');
+  assert.equal(stored.metadata.startedAt, baseTime);
+  assert.equal(stored.metadata.sampleRevision, 2);
+  assert.deepEqual(stored.records.map((r) => r.nativeSampleId), [1, 2]);
+
+  // Never stop or restart native service
+  assert.equal(plugin.startTrackingCalls.length, 0);
+  assert.equal(plugin.stopTrackingCalls, 0);
+  assert.equal(plugin.state.phase, 'recording');
+  assert.equal(plugin.state.activeSessionId, sessionId);
+
+  // Ownership lease acquired and properly released because it was not transferred to engine
+  assert.equal(leaseAcquireCount, 1);
+  assert.equal(leaseReleaseCount, 1);
+  const reacquiredLease = await ownership.tryAcquire();
+  assert.ok(reacquiredLease);
+  await reacquiredLease.release();
+});
+

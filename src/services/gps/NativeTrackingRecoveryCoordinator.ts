@@ -368,6 +368,15 @@ export class NativeTrackingRecoveryCoordinator {
                   if (reattached) {
                     leaseTransferredToEngine = true;
                     reattachedSessionId = activeSession.sessionId;
+                  } else {
+                    const reason = `Tracking engine could not reattach to active native session '${activeSession.sessionId}'.`;
+                    errors.push(reason);
+                    failedRecoveries.push({
+                      journeyId: activeSession.sessionId,
+                      journeyName: activeSession.name || activeSession.sessionId,
+                      status: backfillResult.metadata.status,
+                      error: reason,
+                    });
                   }
                 } catch (reattachError) {
                   const postFailState = await this.plugin
