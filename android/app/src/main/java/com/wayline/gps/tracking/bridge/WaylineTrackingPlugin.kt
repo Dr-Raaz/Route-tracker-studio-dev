@@ -19,6 +19,9 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.wayline.gps.tracking.db.TrackingRepository
 import com.wayline.gps.tracking.location.AndroidLocationSettingsInspector
+import com.wayline.gps.tracking.service.SharedPreferencesTrackingConfigStore
+import com.wayline.gps.tracking.service.TrackingConfigStore
+import com.wayline.gps.tracking.service.TrackingLifecycleCoordinator
 import com.wayline.gps.tracking.service.TrackingServiceLauncher
 import com.wayline.gps.tracking.service.TrackingServiceStateRegistry
 import kotlinx.coroutines.CancellationException
@@ -65,6 +68,12 @@ open class WaylineTrackingPlugin : Plugin() {
     private val repositoryLock = Any()
     @Volatile
     private var repositoryOverride: TrackingRepository? = null
+    @Volatile
+    private var configStoreOverride: TrackingConfigStore? = null
+    @Volatile
+    private var lifecycleCoordinatorOverride: TrackingLifecycleCoordinator? = null
+    @Volatile
+    private var clockMsOverride: (() -> Long)? = null
     private var pluginIoScope: CoroutineScope? = null
     @Volatile
     private var isPluginDestroyed: Boolean = false
@@ -94,10 +103,42 @@ open class WaylineTrackingPlugin : Plugin() {
         }
     }
 
+    protected open fun getTrackingConfigStore(): TrackingConfigStore {
+        val existing = configStoreOverride
+        if (existing != null) return existing
+        return synchronized(repositoryLock) {
+            configStoreOverride ?: SharedPreferencesTrackingConfigStore(context.applicationContext).also { created ->
+                configStoreOverride = created
+            }
+        }
+    }
+
+    protected open fun getLifecycleCoordinator(): TrackingLifecycleCoordinator {
+        return lifecycleCoordinatorOverride ?: TrackingLifecycleCoordinator.shared
+    }
+
+    private fun getClockMs(): () -> Long {
+        return clockMsOverride ?: { System.currentTimeMillis() }
+    }
+
     internal fun setRepositoryForTesting(repository: TrackingRepository?) {
         synchronized(repositoryLock) {
             repositoryOverride = repository
         }
+    }
+
+    internal fun setConfigStoreForTesting(configStore: TrackingConfigStore?) {
+        synchronized(repositoryLock) {
+            configStoreOverride = configStore
+        }
+    }
+
+    internal fun setLifecycleCoordinatorForTesting(coordinator: TrackingLifecycleCoordinator?) {
+        lifecycleCoordinatorOverride = coordinator
+    }
+
+    internal fun setClockMsForTesting(clockMs: (() -> Long)?) {
+        clockMsOverride = clockMs
     }
 
     protected fun initializeStateObserver(
@@ -241,7 +282,11 @@ open class WaylineTrackingPlugin : Plugin() {
 
         val request = (parsed as WaylineTrackingBridgeMapper.StartRequestParseResult.Valid).request
         val appContext = context.applicationContext
-        val outcome = TrackingServiceLauncher.startTracking(appContext, request)
+        val outcome = TrackingServiceLauncher.startTracking(
+            context = appContext,
+            request = request,
+            lifecycleCoordinator = getLifecycleCoordinator()
+        )
         val currentState = TrackingServiceStateRegistry.current()
         val bridged = WaylineTrackingBridgeMapper.mapStartOutcome(
             outcome = outcome,
@@ -315,6 +360,111 @@ open class WaylineTrackingPlugin : Plugin() {
                 resolveOrRejectCall(
                     call = call,
                     outcome = WaylineTrackingBridgeMapper.mapGetSamplesFailure(failure)
+                )
+            }
+        }
+    }
+
+    @PluginMethod
+    fun getSessions(call: PluginCall) {
+        val optionsMap = WaylineTrackingJsonAdapter.jsObjectToMap(call.data)
+        val parsed = WaylineTrackingBridgeMapper.parseGetSessionsRequest(optionsMap)
+        if (parsed is WaylineTrackingBridgeMapper.GetSessionsRequestParseResult.Invalid) {
+            call.reject(parsed.message, parsed.code)
+            return
+        }
+
+        if (isPluginDestroyed) {
+            call.reject(
+                "WaylineTracking plugin is no longer active.",
+                WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE
+            )
+            return
+        }
+
+        val request = (parsed as WaylineTrackingBridgeMapper.GetSessionsRequestParseResult.Valid).request
+        val scope = pluginIoScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO).also {
+            pluginIoScope = it
+        }
+        val repository = getTrackingRepository()
+
+        scope.launch {
+            try {
+                val sessions = if (request.statuses == null) {
+                    repository.getAllSessions()
+                } else {
+                    repository.getSessionsByStatuses(request.statuses)
+                }
+                if (isPluginDestroyed) {
+                    return@launch
+                }
+                val currentState = TrackingServiceStateRegistry.current()
+                val payload = WaylineTrackingBridgeMapper.serializeSessionsResponse(
+                    sessions = sessions,
+                    currentState = currentState
+                )
+                call.resolve(WaylineTrackingJsonAdapter.mapToJSObject(payload))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                if (isPluginDestroyed) {
+                    return@launch
+                }
+                resolveOrRejectCall(
+                    call = call,
+                    outcome = WaylineTrackingBridgeMapper.mapGetSessionsFailure(failure)
+                )
+            }
+        }
+    }
+
+    @PluginMethod
+    fun reconcileOrphanedSessions(call: PluginCall) {
+        if (isPluginDestroyed) {
+            call.reject(
+                "WaylineTracking plugin is no longer active.",
+                WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE
+            )
+            return
+        }
+
+        val scope = pluginIoScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO).also {
+            pluginIoScope = it
+        }
+        val repository = getTrackingRepository()
+        val configStore = getTrackingConfigStore()
+        val coordinator = getLifecycleCoordinator()
+        val clockMs = getClockMs()
+
+        scope.launch {
+            try {
+                val result = coordinator.reconcileOrphanedNativeSessions(
+                    repository = repository,
+                    configStore = configStore,
+                    stateRegistry = TrackingServiceStateRegistry,
+                    clockMs = clockMs,
+                    protectStickyCandidate = true,
+                    ignoreNotFound = true,
+                    throwOnStorageError = true
+                )
+                if (isPluginDestroyed) {
+                    return@launch
+                }
+                val currentState = TrackingServiceStateRegistry.current()
+                val payload = WaylineTrackingBridgeMapper.serializeReconciliationResult(
+                    result = result,
+                    currentState = currentState
+                )
+                call.resolve(WaylineTrackingJsonAdapter.mapToJSObject(payload))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                if (isPluginDestroyed) {
+                    return@launch
+                }
+                resolveOrRejectCall(
+                    call = call,
+                    outcome = WaylineTrackingBridgeMapper.mapReconcileFailure(failure)
                 )
             }
         }

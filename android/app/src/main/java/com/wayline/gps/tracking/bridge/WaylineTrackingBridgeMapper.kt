@@ -6,11 +6,15 @@ import com.wayline.gps.tracking.db.GpsSampleRecord
 import com.wayline.gps.tracking.db.InvalidTrackingDataException
 import com.wayline.gps.tracking.db.SessionNotFoundException
 import com.wayline.gps.tracking.db.TrackingRepository
+import com.wayline.gps.tracking.db.TrackingSession
 import com.wayline.gps.tracking.db.TrackingSessionSource
+import com.wayline.gps.tracking.db.TrackingSessionStatus
 import com.wayline.gps.tracking.db.TrackingStorageException
 import com.wayline.gps.tracking.location.LocationEngineConfig
+import com.wayline.gps.tracking.service.OrphanReconciliationResult
 import com.wayline.gps.tracking.service.ServiceStartOutcome
 import com.wayline.gps.tracking.service.ServiceStopOutcome
+import com.wayline.gps.tracking.service.TrackingLifecycleCoordinator
 import com.wayline.gps.tracking.service.TrackingServiceError
 import com.wayline.gps.tracking.service.TrackingServicePhase
 import com.wayline.gps.tracking.service.TrackingServiceSnapshotState
@@ -53,6 +57,7 @@ object WaylineTrackingBridgeMapper {
     const val ERROR_INVALID_PERMISSION_ALIAS = "INVALID_PERMISSION_ALIAS"
     const val ERROR_PERMISSION_REQUEST_IN_PROGRESS = "PERMISSION_REQUEST_IN_PROGRESS"
     const val ERROR_INVALID_SAMPLES_REQUEST = "INVALID_SAMPLES_REQUEST"
+    const val ERROR_INVALID_SESSIONS_REQUEST = "INVALID_SESSIONS_REQUEST"
     const val ERROR_SESSION_NOT_FOUND = "SESSION_NOT_FOUND"
     const val ERROR_UNAVAILABLE = "UNAVAILABLE"
 
@@ -116,6 +121,15 @@ object WaylineTrackingBridgeMapper {
     sealed class GetSamplesRequestParseResult {
         data class Valid(val request: GetSamplesRequest) : GetSamplesRequestParseResult()
         data class Invalid(val code: String, val message: String) : GetSamplesRequestParseResult()
+    }
+
+    data class GetSessionsRequest(
+        val statuses: List<TrackingSessionStatus>? = null
+    )
+
+    sealed class GetSessionsRequestParseResult {
+        data class Valid(val request: GetSessionsRequest) : GetSessionsRequestParseResult()
+        data class Invalid(val code: String, val message: String) : GetSessionsRequestParseResult()
     }
 
     sealed class BridgedCallOutcome {
@@ -559,6 +573,146 @@ object WaylineTrackingBridgeMapper {
                 )
             }
         }
+    }
+
+    fun parseGetSessionsRequest(options: Map<String, Any?>?): GetSessionsRequestParseResult {
+        if (options == null || !hasNonNullValue(options, "statuses")) {
+            return GetSessionsRequestParseResult.Valid(GetSessionsRequest(statuses = null))
+        }
+        val rawStatuses = options["statuses"] as? List<*>
+            ?: return GetSessionsRequestParseResult.Invalid(
+                code = ERROR_INVALID_SESSIONS_REQUEST,
+                message = "getSessions option 'statuses' must be an array of session status strings."
+            )
+
+        val parsedStatuses = ArrayList<TrackingSessionStatus>(rawStatuses.size)
+        for (item in rawStatuses) {
+            val rawWire = (item as? String)?.trim()
+                ?: return GetSessionsRequestParseResult.Invalid(
+                    code = ERROR_INVALID_SESSIONS_REQUEST,
+                    message = "getSessions option 'statuses' entries must be valid session status strings."
+                )
+            val status = try {
+                TrackingSessionStatus.fromWireValue(rawWire)
+            } catch (_: IllegalArgumentException) {
+                return GetSessionsRequestParseResult.Invalid(
+                    code = ERROR_INVALID_SESSIONS_REQUEST,
+                    message = "Unsupported session status filter '$rawWire'. Allowed: recording, finalizing, completed, interrupted."
+                )
+            }
+            if (!parsedStatuses.contains(status)) {
+                parsedStatuses.add(status)
+            }
+        }
+
+        return GetSessionsRequestParseResult.Valid(GetSessionsRequest(statuses = parsedStatuses))
+    }
+
+    fun serializeSession(
+        session: TrackingSession,
+        isActiveInService: Boolean
+    ): Map<String, Any?> {
+        return linkedMapOf(
+            "sessionId" to session.id,
+            "name" to session.name,
+            "status" to session.status.wireValue,
+            "source" to session.source.wireValue,
+            "providerKind" to session.providerKind,
+            "createdAt" to session.createdAt,
+            "startedAt" to session.startedAt,
+            "endedAt" to session.endedAt,
+            "durationMs" to session.durationMs,
+            "checkpointCaptureAt" to session.checkpointCaptureAt,
+            "updatedAt" to session.updatedAt,
+            "sampleCount" to session.sampleCount,
+            "sampleRevision" to session.sampleRevision,
+            "isActiveInService" to isActiveInService
+        )
+    }
+
+    fun serializeSessionsResponse(
+        sessions: List<TrackingSession>,
+        currentState: TrackingServiceSnapshotState
+    ): Map<String, Any?> {
+        val serializedSessions = sessions.map { session ->
+            serializeSession(
+                session = session,
+                isActiveInService = TrackingLifecycleCoordinator.isSessionOwnedByActiveService(
+                    state = currentState,
+                    sessionId = session.id
+                )
+            )
+        }
+        return linkedMapOf(
+            "count" to serializedSessions.size,
+            "sessions" to serializedSessions,
+            "state" to serializeTrackingState(currentState)
+        )
+    }
+
+    fun serializeReconciliationResult(
+        result: OrphanReconciliationResult,
+        currentState: TrackingServiceSnapshotState
+    ): Map<String, Any?> {
+        val serializedSessions = result.reconciledSessions.map { session ->
+            serializeSession(
+                session = session,
+                isActiveInService = TrackingLifecycleCoordinator.isSessionOwnedByActiveService(
+                    state = currentState,
+                    sessionId = session.id
+                )
+            )
+        }
+        return linkedMapOf(
+            "reconciledCount" to result.reconciledCount,
+            "reconciledSessionIds" to result.reconciledSessionIds,
+            "reconciledSessions" to serializedSessions,
+            "activeSessionId" to result.activeSessionId,
+            "state" to serializeTrackingState(currentState)
+        )
+    }
+
+    fun mapGetSessionsFailure(error: Throwable): BridgedCallOutcome.Reject {
+        return when (error) {
+            is InvalidTrackingDataException -> {
+                val message = sanitizeErrorMessage(
+                    error.message,
+                    "Invalid session discovery query parameters."
+                )
+                BridgedCallOutcome.Reject(
+                    code = ERROR_INVALID_SESSIONS_REQUEST,
+                    message = message,
+                    data = linkedMapOf(
+                        "error" to linkedMapOf(
+                            "code" to ERROR_INVALID_SESSIONS_REQUEST,
+                            "message" to message
+                        )
+                    )
+                )
+            }
+            else -> mapPersistenceFailure(error)
+        }
+    }
+
+    fun mapReconcileFailure(error: Throwable): BridgedCallOutcome.Reject {
+        return mapPersistenceFailure(error)
+    }
+
+    private fun mapPersistenceFailure(error: Throwable): BridgedCallOutcome.Reject {
+        val message = sanitizeErrorMessage(
+            error.message,
+            defaultMessageForErrorCode(ERROR_PERSISTENCE_FAILURE)
+        )
+        return BridgedCallOutcome.Reject(
+            code = ERROR_PERSISTENCE_FAILURE,
+            message = message,
+            data = linkedMapOf(
+                "error" to linkedMapOf(
+                    "code" to ERROR_PERSISTENCE_FAILURE,
+                    "message" to message
+                )
+            )
+        )
     }
 
     fun mapStartOutcome(

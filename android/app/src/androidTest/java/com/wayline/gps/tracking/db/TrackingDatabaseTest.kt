@@ -391,4 +391,104 @@ class TrackingDatabaseTest {
         assertEquals(1_760_000_045_000L, postDestroy.endedAt)
         assertEquals(45_000L, postDestroy.durationMs)
     }
+
+    @Test
+    fun finalizeSessionProtectsAlreadyInterruptedTerminalSessionAndPreservesExplicitUpdatedAt() = runTest {
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-int-protect",
+                name = "Interrupted Protect",
+                status = TrackingSessionStatus.RECORDING,
+                createdAt = 1_760_000_000_000L,
+                startedAt = 1_760_000_000_000L
+            )
+        )
+
+        val firstInterrupted = repository.finalizeSession(
+            sessionId = "jrn-int-protect",
+            status = TrackingSessionStatus.INTERRUPTED,
+            endedAt = 1_760_000_030_000L,
+            updatedAt = 1_760_005_000_000L
+        )
+        assertEquals(TrackingSessionStatus.INTERRUPTED, firstInterrupted.status)
+        assertEquals(1_760_000_030_000L, firstInterrupted.endedAt)
+        assertEquals(30_000L, firstInterrupted.durationMs)
+        assertEquals(1_760_005_000_000L, firstInterrupted.updatedAt)
+
+        // Second INTERRUPTED finalization with different endedAt must not overwrite original terminal bounds
+        val secondAttempt = repository.finalizeSession(
+            sessionId = "jrn-int-protect",
+            status = TrackingSessionStatus.INTERRUPTED,
+            endedAt = 1_760_005_010_000L,
+            updatedAt = 1_760_005_010_000L
+        )
+        assertEquals(TrackingSessionStatus.INTERRUPTED, secondAttempt.status)
+        assertEquals(1_760_000_030_000L, secondAttempt.endedAt)
+        assertEquals(30_000L, secondAttempt.durationMs)
+        assertEquals(1_760_005_000_000L, secondAttempt.updatedAt)
+    }
+
+    @Test
+    fun getSessionsByStatusesAndAppendSamplesCheckpointCaptureAtWorkEndToEndInRoom() = runTest {
+        repository.createSession(
+            NewTrackingSession(
+                id = "room-rec",
+                name = "Room Recording",
+                status = TrackingSessionStatus.RECORDING,
+                createdAt = 1_760_000_000_000L,
+                startedAt = 1_760_000_000_000L
+            )
+        )
+        repository.createSession(
+            NewTrackingSession(
+                id = "room-comp",
+                name = "Room Completed",
+                status = TrackingSessionStatus.COMPLETED,
+                createdAt = 1_760_000_010_000L,
+                startedAt = 1_760_000_010_000L,
+                endedAt = 1_760_000_020_000L,
+                durationMs = 10_000L
+            )
+        )
+        repository.createSession(
+            NewTrackingSession(
+                id = "room-int",
+                name = "Room Interrupted",
+                status = TrackingSessionStatus.INTERRUPTED,
+                createdAt = 1_760_000_030_000L,
+                startedAt = 1_760_000_030_000L,
+                endedAt = 1_760_000_040_000L,
+                durationMs = 10_000L
+            )
+        )
+
+        repository.appendSamples(
+            sessionId = "room-rec",
+            samples = listOf(
+                NewGpsSample(
+                    latitude = 37.8,
+                    longitude = -122.4,
+                    timestamp = 1_760_000_004_000L,
+                    capturedAt = 1_760_000_004_500L,
+                    accuracyMeters = 5.0
+                ),
+                NewGpsSample(
+                    latitude = 37.801,
+                    longitude = -122.401,
+                    timestamp = 1_760_000_008_000L,
+                    capturedAt = 1_760_000_008_200L,
+                    accuracyMeters = 5.0
+                )
+            )
+        )
+
+        val updatedRec = repository.getSession("room-rec")!!
+        assertEquals(1_760_000_008_200L, updatedRec.checkpointCaptureAt)
+
+        val filtered = repository.getSessionsByStatuses(
+            listOf(TrackingSessionStatus.RECORDING, TrackingSessionStatus.INTERRUPTED)
+        )
+        assertEquals(listOf("room-int", "room-rec"), filtered.map { it.id })
+        assertTrue(repository.getSessionsByStatuses(emptyList()).isEmpty())
+    }
 }

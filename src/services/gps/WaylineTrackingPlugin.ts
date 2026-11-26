@@ -68,6 +68,7 @@ export type WaylineBridgeErrorCode =
   | 'INVALID_PERMISSION_ALIAS'
   | 'PERMISSION_REQUEST_IN_PROGRESS'
   | 'INVALID_SAMPLES_REQUEST'
+  | 'INVALID_SESSIONS_REQUEST'
   | 'SESSION_NOT_FOUND'
   | 'UNAVAILABLE';
 
@@ -163,6 +164,45 @@ export interface WaylineGetSamplesResult {
   samples: WaylinePersistedSample[];
 }
 
+export type WaylineSessionStatus = 'recording' | 'finalizing' | 'completed' | 'interrupted';
+
+export type WaylineSessionSource = 'gps' | 'gpx' | 'dev-test';
+
+export interface WaylinePersistedSession {
+  sessionId: string;
+  name: string;
+  status: WaylineSessionStatus;
+  source: WaylineSessionSource | string;
+  providerKind: string;
+  createdAt: number;
+  startedAt: number;
+  endedAt: number | null;
+  durationMs: number;
+  checkpointCaptureAt: number | null;
+  updatedAt: number;
+  sampleCount: number;
+  sampleRevision: number;
+  isActiveInService: boolean;
+}
+
+export interface WaylineGetSessionsOptions {
+  statuses?: WaylineSessionStatus[];
+}
+
+export interface WaylineGetSessionsResult {
+  count: number;
+  sessions: WaylinePersistedSession[];
+  state: WaylineTrackingStateSnapshot;
+}
+
+export interface WaylineReconcileOrphanedSessionsResult {
+  reconciledCount: number;
+  reconciledSessionIds: string[];
+  reconciledSessions: WaylinePersistedSession[];
+  activeSessionId: string | null;
+  state: WaylineTrackingStateSnapshot;
+}
+
 export interface WaylineTrackingErrorEvent {
   code: WaylineBridgeErrorCode | string;
   message: string;
@@ -179,6 +219,8 @@ export interface WaylineTrackingPluginInterface {
   stopTracking(): Promise<WaylineStopTrackingResult>;
   getTrackingState(): Promise<WaylineTrackingStateSnapshot>;
   getSamples(options: WaylineGetSamplesOptions): Promise<WaylineGetSamplesResult>;
+  getSessions(options?: WaylineGetSessionsOptions): Promise<WaylineGetSessionsResult>;
+  reconcileOrphanedSessions(): Promise<WaylineReconcileOrphanedSessionsResult>;
   addListener(
     eventName: 'trackingStateChanged',
     listenerFunc: (state: WaylineTrackingStateSnapshot) => void

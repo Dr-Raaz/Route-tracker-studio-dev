@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.wayline.gps.tracking.db.NewGpsSample
 import com.wayline.gps.tracking.db.NewTrackingSession
 import com.wayline.gps.tracking.db.TrackingDatabase
 import com.wayline.gps.tracking.db.TrackingDatabaseMigrations
@@ -30,6 +31,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -499,6 +501,143 @@ class TrackingServiceDatabaseIntegrationTest {
         assertEquals(TrackingSessionStatus.COMPLETED, persisted.status)
         assertEquals(5_000L, persisted.durationMs)
         assertEquals(5_000L, (stopOutcome as SessionStopOutcome.Stopped).session?.durationMs)
+
+        controllerScope.cancel()
+        configStore.clearAll()
+    }
+
+    @Test
+    fun orphanReconciliationWithRealRoomUsesCheckpointCaptureAtAndPreservesActiveAndNonNativeSessions() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val configStore = SharedPreferencesTrackingConfigStore(context)
+        configStore.clearAll()
+        val coordinator = TrackingLifecycleCoordinator()
+
+        var now = 1_760_000_000_000L
+        val controllerRepository = TrackingRepository(
+            database = database,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { now }
+        )
+
+        // Orphan with persisted samples -> checkpointCaptureAt determines endedAt and durationMs
+        controllerRepository.createSession(
+            NewTrackingSession(
+                id = "room-orphan-samples",
+                name = "Orphan With Samples",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now,
+                startedAt = now
+            )
+        )
+        controllerRepository.appendSamples(
+            sessionId = "room-orphan-samples",
+            samples = listOf(
+                NewGpsSample(
+                    latitude = 37.801,
+                    longitude = -122.401,
+                    timestamp = now + 20_000L,
+                    capturedAt = now + 20_000L,
+                    accuracyMeters = 5.0
+                ),
+                NewGpsSample(
+                    latitude = 37.802,
+                    longitude = -122.402,
+                    timestamp = now + 90_000L,
+                    capturedAt = now + 90_000L,
+                    accuracyMeters = 5.0
+                )
+            )
+        )
+        configStore.saveConfig("room-orphan-samples", LocationEngineConfig(intervalMillis = 2_000L))
+
+        // Orphan without samples (crash before first sample) -> durationMs == 0L
+        controllerRepository.createSession(
+            NewTrackingSession(
+                id = "room-orphan-empty",
+                name = "Immediate Kill",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now + 5_000L,
+                startedAt = now + 5_000L
+            )
+        )
+        configStore.saveConfig("room-orphan-empty", LocationEngineConfig(intervalMillis = 3_000L))
+
+        // Non-native GPX session remains RECORDING
+        controllerRepository.createSession(
+            NewTrackingSession(
+                id = "room-gpx-keep",
+                name = "GPX Keep",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPX,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now + 10_000L,
+                startedAt = now + 10_000L
+            )
+        )
+
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            settingsInspector = object : LocationSettingsInspector {
+                override fun isLocationEnabled(): Boolean = true
+            },
+            clockMs = { now }
+        )
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = controllerRepository,
+            locationEngine = engine,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore,
+            lifecycleCoordinator = coordinator
+        )
+
+        assertTrue(
+            controller.startSession(
+                TrackingStartRequest(sessionId = "room-active-live", sessionName = "Live Active")
+            ) is SessionStartOutcome.Started
+        )
+
+        // Advance wall clock by 3 hours
+        val reconcileWallClock = now + 10_800_000L
+        now = reconcileWallClock
+        val result = coordinator.reconcileOrphanedNativeSessions(
+            repository = controllerRepository,
+            configStore = configStore,
+            clockMs = { reconcileWallClock }
+        )
+        assertEquals(2, result.reconciledCount)
+        assertEquals("room-active-live", result.activeSessionId)
+
+        val reconciledSamples = repository.getSession("room-orphan-samples")!!
+        assertEquals(TrackingSessionStatus.INTERRUPTED, reconciledSamples.status)
+        assertEquals(1_760_000_090_000L, reconciledSamples.endedAt)
+        assertEquals(90_000L, reconciledSamples.durationMs)
+        assertEquals(reconcileWallClock, reconciledSamples.updatedAt)
+        assertNull(configStore.loadConfig("room-orphan-samples"))
+
+        val reconciledEmpty = repository.getSession("room-orphan-empty")!!
+        assertEquals(TrackingSessionStatus.INTERRUPTED, reconciledEmpty.status)
+        assertEquals(1_760_000_005_000L, reconciledEmpty.endedAt)
+        assertEquals(0L, reconciledEmpty.durationMs)
+        assertNull(configStore.loadConfig("room-orphan-empty"))
+
+        // Active live session & GPX session stay RECORDING
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("room-active-live")!!.status)
+        assertNotNull(configStore.loadConfig("room-active-live"))
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("room-gpx-keep")!!.status)
 
         controllerScope.cancel()
         configStore.clearAll()

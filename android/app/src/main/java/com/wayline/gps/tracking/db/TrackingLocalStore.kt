@@ -122,7 +122,7 @@ internal class RoomTrackingLocalStore(
             database.withTransaction {
                 val existing = sessionDao.getSessionById(sessionId)
                     ?: throw SessionNotFoundException(sessionId)
-                if (existing.status == TrackingSessionStatus.COMPLETED && status == TrackingSessionStatus.INTERRUPTED) {
+                if (!existing.status.isUnfinished && status == TrackingSessionStatus.INTERRUPTED) {
                     return@withTransaction existing.toDomain()
                 }
                 val resolvedEndedAt = if (clearEndedAt) null else (endedAt ?: existing.endedAt)
@@ -169,7 +169,7 @@ internal class RoomTrackingLocalStore(
             database.withTransaction {
                 val existing = sessionDao.getSessionById(sessionId)
                     ?: throw SessionNotFoundException(sessionId)
-                if (existing.status == TrackingSessionStatus.COMPLETED && status == TrackingSessionStatus.INTERRUPTED) {
+                if (!existing.status.isUnfinished && status == TrackingSessionStatus.INTERRUPTED) {
                     return@withTransaction existing.toDomain()
                 }
                 val resolvedStartAt = if (startedAtHintMs != null && startedAtHintMs > 0L) {

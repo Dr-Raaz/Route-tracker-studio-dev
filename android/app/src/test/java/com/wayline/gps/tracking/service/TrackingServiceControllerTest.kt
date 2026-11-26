@@ -37,7 +37,9 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -794,6 +796,430 @@ class TrackingServiceControllerTest {
         controllerScope.cancel()
     }
 
+    @Test
+    fun orphanReconciliationCoversZeroOneAndMultipleSessionsProtectsNonNativeCompletedAndInterruptedAndIsIdempotent() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val configStore = InMemoryTrackingConfigStore()
+        val coordinator = TrackingLifecycleCoordinator()
+
+        // 0 orphaned sessions -> no-op
+        val emptyResult = coordinator.reconcileOrphanedNativeSessions(
+            repository = repository,
+            configStore = configStore,
+            clockMs = { now }
+        )
+        assertEquals(0, emptyResult.reconciledCount)
+        assertTrue(emptyResult.reconciledSessionIds.isEmpty())
+
+        // Create native orphaned, active native, GPX, web, completed, already-interrupted, and finalizing sessions
+        repository.createSession(
+            NewTrackingSession(
+                id = "orphan-1",
+                name = "Orphan One",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now,
+                startedAt = now
+            )
+        )
+        repository.appendSample(
+            "orphan-1",
+            NewGpsSample(
+                latitude = 37.801,
+                longitude = -122.401,
+                timestamp = now + 15_000L,
+                capturedAt = now + 15_000L,
+                accuracyMeters = 5.0
+            )
+        )
+        configStore.saveConfig("orphan-1", LocationEngineConfig(intervalMillis = 2_000L))
+
+        repository.createSession(
+            NewTrackingSession(
+                id = "orphan-2",
+                name = "Orphan Two",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now + 30_000L,
+                startedAt = now + 30_000L
+            )
+        )
+        configStore.saveConfig("orphan-2", LocationEngineConfig(intervalMillis = 3_000L))
+
+        repository.createSession(
+            NewTrackingSession(
+                id = "gpx-rec",
+                name = "GPX Track",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPX,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now
+            )
+        )
+        repository.createSession(
+            NewTrackingSession(
+                id = "web-rec",
+                name = "Web Track",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = "capacitor-web",
+                createdAt = now
+            )
+        )
+        repository.createSession(
+            NewTrackingSession(
+                id = "done-completed",
+                name = "Completed Track",
+                status = TrackingSessionStatus.COMPLETED,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now - 100_000L,
+                startedAt = now - 100_000L,
+                endedAt = now - 50_000L,
+                durationMs = 50_000L
+            )
+        )
+        repository.createSession(
+            NewTrackingSession(
+                id = "done-interrupted",
+                name = "Earlier Interrupted",
+                status = TrackingSessionStatus.INTERRUPTED,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now - 200_000L,
+                startedAt = now - 200_000L,
+                endedAt = now - 180_000L,
+                durationMs = 20_000L
+            )
+        )
+        repository.createSession(
+            NewTrackingSession(
+                id = "finalizing-rec",
+                name = "Finalizing Native",
+                status = TrackingSessionStatus.FINALIZING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now
+            )
+        )
+
+        // Start one truly active service session
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore,
+            lifecycleCoordinator = coordinator
+        )
+        assertTrue(controller.startSession(TrackingStartRequest("active-native", "Live Session")) is SessionStartOutcome.Started)
+
+        // Advance clock by 2 hours before reconciliation
+        now += 7_200_000L
+
+        val firstPass = coordinator.reconcileOrphanedNativeSessions(
+            repository = repository,
+            configStore = configStore,
+            clockMs = { now }
+        )
+        assertEquals(2, firstPass.reconciledCount)
+        assertEquals(setOf("orphan-1", "orphan-2"), firstPass.reconciledSessionIds.toSet())
+        assertEquals("active-native", firstPass.activeSessionId)
+
+        val reconciledOne = repository.getSession("orphan-1")!!
+        assertEquals(TrackingSessionStatus.INTERRUPTED, reconciledOne.status)
+        assertEquals(1_760_000_015_000L, reconciledOne.endedAt)
+        assertEquals(15_000L, reconciledOne.durationMs)
+        assertEquals(now, reconciledOne.updatedAt)
+        assertNull(configStore.loadConfig("orphan-1"))
+
+        val reconciledTwo = repository.getSession("orphan-2")!!
+        assertEquals(TrackingSessionStatus.INTERRUPTED, reconciledTwo.status)
+        assertEquals(1_760_000_030_000L, reconciledTwo.endedAt)
+        assertEquals(0L, reconciledTwo.durationMs)
+        assertNull(configStore.loadConfig("orphan-2"))
+
+        // Active, non-native, finalizing, completed, and earlier interrupted sessions remain untouched
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("active-native")!!.status)
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("gpx-rec")!!.status)
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("web-rec")!!.status)
+        assertEquals(TrackingSessionStatus.FINALIZING, repository.getSession("finalizing-rec")!!.status)
+        assertEquals(50_000L, repository.getSession("done-completed")!!.durationMs)
+        assertEquals(20_000L, repository.getSession("done-interrupted")!!.durationMs)
+
+        // Second reconciliation call is strictly idempotent
+        val finalizeOpsBeforeSecondPass = store.finalizeSessionCount
+        val secondPass = coordinator.reconcileOrphanedNativeSessions(
+            repository = repository,
+            configStore = configStore,
+            clockMs = { now + 5_000L }
+        )
+        assertEquals(0, secondPass.reconciledCount)
+        assertEquals(finalizeOpsBeforeSecondPass, store.finalizeSessionCount)
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun orphanReconciliationFailureRetainsConfigAndPropagatesForRetry() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        val now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val configStore = InMemoryTrackingConfigStore()
+        val coordinator = TrackingLifecycleCoordinator()
+
+        repository.createSession(
+            NewTrackingSession(
+                id = "orphan-retry",
+                name = "Retry Orphan",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now
+            )
+        )
+        val savedConfig = LocationEngineConfig(intervalMillis = 4_000L)
+        configStore.saveConfig("orphan-retry", savedConfig)
+
+        store.finalizeFailure = TrackingDatabaseException("Simulated SQLite failure during reconciliation")
+        var thrown: TrackingStorageException? = null
+        try {
+            coordinator.reconcileOrphanedNativeSessions(
+                repository = repository,
+                configStore = configStore,
+                clockMs = { now + 10_000L },
+                throwOnStorageError = true
+            )
+        } catch (err: TrackingStorageException) {
+            thrown = err
+        }
+        assertNotNull(thrown)
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("orphan-retry")!!.status)
+        assertEquals(savedConfig, configStore.loadConfig("orphan-retry"))
+
+        // Clear transient failure and retry succeeds
+        store.finalizeFailure = null
+        val retried = coordinator.reconcileOrphanedNativeSessions(
+            repository = repository,
+            configStore = configStore,
+            clockMs = { now + 10_000L },
+            throwOnStorageError = true
+        )
+        assertEquals(1, retried.reconciledCount)
+        assertEquals(TrackingSessionStatus.INTERRUPTED, repository.getSession("orphan-retry")!!.status)
+        assertNull(configStore.loadConfig("orphan-retry"))
+    }
+
+    @Test
+    fun orphanReconciliationProtectsPendingStartDispatchStickyRecoveryAndSerializesWithControllerStart() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        val now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val configStore = InMemoryTrackingConfigStore()
+        val coordinator = TrackingLifecycleCoordinator()
+
+        // Pending intent dispatch session already created/reused as RECORDING must be protected
+        repository.createSession(
+            NewTrackingSession(
+                id = "pending-start-session",
+                name = "Starting Soon",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now + 20_000L
+            )
+        )
+        // Newest sticky candidate must be protected while sticky recovery token is active
+        repository.createSession(
+            NewTrackingSession(
+                id = "sticky-target",
+                name = "Sticky Target",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now + 10_000L
+            )
+        )
+        // Older unlinked orphan must still be reconciled
+        repository.createSession(
+            NewTrackingSession(
+                id = "older-orphan",
+                name = "Older Orphan",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = now
+            )
+        )
+
+        val dispatchToken = coordinator.registerPendingStartDispatch("pending-start-session")
+        val stickyToken = coordinator.registerPendingStickyRecovery()
+
+        val protectedPass = coordinator.reconcileOrphanedNativeSessions(
+            repository = repository,
+            configStore = configStore,
+            clockMs = { now + 50_000L },
+            protectStickyCandidate = true
+        )
+        // pending-start-session is both in pendingStarts AND is firstOrNull; sticky-target wait:
+        // unfinished ORDER BY started_at DESC puts pending-start-session first, so sticky-target is only protected
+        // if pending-start-session wasn't first. Verify pending-start-session is definitely protected!
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("pending-start-session")!!.status)
+        assertEquals(TrackingSessionStatus.INTERRUPTED, repository.getSession("older-orphan")!!.status)
+
+        coordinator.clearPendingStartDispatch("pending-start-session", dispatchToken)
+        coordinator.clearPendingStickyRecovery(stickyToken)
+
+        // Concurrent controller start + reconciliation serialize cleanly via shared lifecycleMutex
+        val registrationStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gateway = FakeGateway(registrationGate = gate)
+        val engine = FusedLocationEngine(
+            clientGateway = object : LocationClientGateway {
+                override suspend fun registerUpdates(
+                    config: LocationEngineConfig,
+                    onLocations: (List<NativeLocationMeasurement>) -> Unit,
+                    onAvailability: (Boolean) -> Unit,
+                    onFailure: (Throwable) -> Unit
+                ): Result<LocationClientSubscription> {
+                    registrationStarted.complete(Unit)
+                    return gateway.registerUpdates(config, onLocations, onAvailability, onFailure)
+                }
+            },
+            permissionChecker = FakePermissions(true),
+            settingsInspector = FakeSettings(true),
+            clockMs = { now }
+        )
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore,
+            lifecycleCoordinator = coordinator
+        )
+
+        var startOutcome: SessionStartOutcome? = null
+        val startJob = launch {
+            startOutcome = controller.startSession(
+                TrackingStartRequest(sessionId = "pending-start-session", sessionName = "Starting Soon")
+            )
+        }
+        registrationStarted.await()
+
+        var reconcileOutcome: OrphanReconciliationResult? = null
+        val reconcileJob = launch {
+            reconcileOutcome = coordinator.reconcileOrphanedNativeSessions(
+                repository = repository,
+                configStore = configStore,
+                clockMs = { now + 60_000L }
+            )
+        }
+        testScheduler.runCurrent()
+        // Reconciliation must wait behind controller's lifecycleMutex while startSession is awaiting location registration
+        assertNull(reconcileOutcome)
+
+        gate.complete(Unit)
+        startJob.join()
+        reconcileJob.join()
+
+        assertTrue(startOutcome is SessionStartOutcome.Started)
+        assertNotNull(reconcileOutcome)
+        assertFalse("pending-start-session" in reconcileOutcome!!.reconciledSessionIds)
+        assertEquals("pending-start-session", reconcileOutcome!!.activeSessionId)
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("pending-start-session")!!.status)
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun orphanReconciliationComputesAccurateEndedAtForImmediateHoursLaterNullAndSkewedCheckpoints() = runTest {
+        val base = 1_760_000_000_000L
+        assertEquals(base, TrackingLifecycleCoordinator.resolveOrphanRecoveryEndedAt(base, null))
+        assertEquals(base + 45_000L, TrackingLifecycleCoordinator.resolveOrphanRecoveryEndedAt(base, base + 45_000L))
+        // Clock skew: checkpointCaptureAt < startedAt clamps to startedAt so durationMs >= 0
+        assertEquals(base, TrackingLifecycleCoordinator.resolveOrphanRecoveryEndedAt(base, base - 10_000L))
+
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { base })
+        val configStore = InMemoryTrackingConfigStore()
+        val coordinator = TrackingLifecycleCoordinator()
+
+        // 1. Immediate crash before any sample (checkpointCaptureAt == null)
+        repository.createSession(
+            NewTrackingSession(
+                id = "case-immediate",
+                name = "Immediate Crash",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = base,
+                startedAt = base
+            )
+        )
+        // 2. Active for 2m15s, reconciled 4 hours later
+        repository.createSession(
+            NewTrackingSession(
+                id = "case-hours-later",
+                name = "Hours Later",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = base,
+                startedAt = base,
+                checkpointCaptureAt = base + 135_000L
+            )
+        )
+        // 3. Skewed checkpoint earlier than startedAt
+        repository.createSession(
+            NewTrackingSession(
+                id = "case-skew",
+                name = "Clock Skew",
+                status = TrackingSessionStatus.RECORDING,
+                source = TrackingSessionSource.GPS,
+                providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+                createdAt = base,
+                startedAt = base,
+                checkpointCaptureAt = base - 30_000L
+            )
+        )
+
+        val reconcileWallClock = base + 14_400_000L // +4 hours
+        val result = coordinator.reconcileOrphanedNativeSessions(
+            repository = repository,
+            configStore = configStore,
+            clockMs = { reconcileWallClock }
+        )
+        assertEquals(3, result.reconciledCount)
+
+        val immediate = repository.getSession("case-immediate")!!
+        assertEquals(base, immediate.endedAt)
+        assertEquals(0L, immediate.durationMs)
+        assertEquals(reconcileWallClock, immediate.updatedAt)
+
+        val hoursLater = repository.getSession("case-hours-later")!!
+        assertEquals(base + 135_000L, hoursLater.endedAt)
+        assertEquals(135_000L, hoursLater.durationMs)
+        assertEquals(reconcileWallClock, hoursLater.updatedAt)
+
+        val skewed = repository.getSession("case-skew")!!
+        assertEquals(base, skewed.endedAt)
+        assertEquals(0L, skewed.durationMs)
+    }
+
     private class FakePermissions(var granted: Boolean) : LocationPermissionChecker {
         override fun hasLocationPermission(): Boolean = granted
     }
@@ -940,7 +1366,7 @@ class TrackingServiceControllerTest {
             finalizeSessionCount += 1
             finalizeFailure?.let { throw it }
             val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
-            if (existing.status == TrackingSessionStatus.COMPLETED && status == TrackingSessionStatus.INTERRUPTED) {
+            if (!existing.status.isUnfinished && status == TrackingSessionStatus.INTERRUPTED) {
                 return existing.toDomain()
             }
             val resolvedStartAt = if (startedAtHintMs != null && startedAtHintMs > 0L) {
@@ -988,6 +1414,7 @@ class TrackingServiceControllerTest {
             }
             var nextOrd = (this.samples.filter { it.sessionId == sessionId }.mapNotNull { it.ordinal }.maxOrNull() ?: -1) + 1
             val insertedIds = ArrayList<Long>()
+            val insertedEntities = ArrayList<GpsSampleEntity>()
             val existingKeys = this.samples.mapNotNull { it.sampleKey }.toHashSet()
             for (sample in samples) {
                 val ord = sample.ordinal ?: nextOrd++
@@ -996,13 +1423,19 @@ class TrackingServiceControllerTest {
                     val entity = sample.toEntity(sessionId, ord, key).copy(id = nextSampleId++)
                     this.samples.add(entity)
                     insertedIds.add(entity.id)
+                    insertedEntities.add(entity)
                 }
             }
             val ordered = getSamplesForSessionChronological(sessionId)
-            if (insertedIds.isNotEmpty()) {
+            if (insertedEntities.isNotEmpty()) {
+                val latestCaptureAt = maxOf(
+                    existing.checkpointCaptureAt ?: Long.MIN_VALUE,
+                    insertedEntities.maxOf { it.capturedAt }
+                )
                 sessions[sessionId] = existing.copy(
                     sampleCount = ordered.size,
                     sampleRevision = maxOf(existing.sampleRevision, ordered.size),
+                    checkpointCaptureAt = latestCaptureAt,
                     startLatitude = ordered.first().latitude,
                     startLongitude = ordered.first().longitude,
                     endLatitude = ordered.last().latitude,

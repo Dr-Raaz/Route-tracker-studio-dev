@@ -6,9 +6,14 @@ import com.wayline.gps.tracking.db.GpsSampleRecord
 import com.wayline.gps.tracking.db.InvalidTrackingDataException
 import com.wayline.gps.tracking.db.SessionNotFoundException
 import com.wayline.gps.tracking.db.TrackingDatabaseException
+import com.wayline.gps.tracking.db.TrackingSession
+import com.wayline.gps.tracking.db.TrackingSessionSource
+import com.wayline.gps.tracking.db.TrackingSessionStatus
 import com.wayline.gps.tracking.location.LocationEngineConfig
+import com.wayline.gps.tracking.service.OrphanReconciliationResult
 import com.wayline.gps.tracking.service.ServiceStartOutcome
 import com.wayline.gps.tracking.service.ServiceStopOutcome
+import com.wayline.gps.tracking.service.TrackingServiceController
 import com.wayline.gps.tracking.service.TrackingServiceError
 import com.wayline.gps.tracking.service.TrackingServicePhase
 import com.wayline.gps.tracking.service.TrackingServiceSnapshotState
@@ -547,5 +552,150 @@ class WaylineTrackingBridgeMapperTest {
         )
         assertEquals(WaylineTrackingBridgeMapper.ERROR_PERSISTENCE_FAILURE, dbError.code)
         assertEquals("SQLite error", dbError.message)
+    }
+
+    @Test
+    fun parseGetSessionsRequestHandlesDefaultsStatusFiltersAndRejectsInvalidInputs() {
+        val defaultNull = WaylineTrackingBridgeMapper.parseGetSessionsRequest(null)
+            as WaylineTrackingBridgeMapper.GetSessionsRequestParseResult.Valid
+        assertNull(defaultNull.request.statuses)
+
+        val defaultEmptyObj = WaylineTrackingBridgeMapper.parseGetSessionsRequest(emptyMap())
+            as WaylineTrackingBridgeMapper.GetSessionsRequestParseResult.Valid
+        assertNull(defaultEmptyObj.request.statuses)
+
+        val validFilter = WaylineTrackingBridgeMapper.parseGetSessionsRequest(
+            mapOf("statuses" to listOf("recording", "interrupted", "recording", "completed"))
+        ) as WaylineTrackingBridgeMapper.GetSessionsRequestParseResult.Valid
+        assertEquals(
+            listOf(
+                TrackingSessionStatus.RECORDING,
+                TrackingSessionStatus.INTERRUPTED,
+                TrackingSessionStatus.COMPLETED
+            ),
+            validFilter.request.statuses
+        )
+
+        val emptyFilter = WaylineTrackingBridgeMapper.parseGetSessionsRequest(
+            mapOf("statuses" to emptyList<String>())
+        ) as WaylineTrackingBridgeMapper.GetSessionsRequestParseResult.Valid
+        assertEquals(emptyList<TrackingSessionStatus>(), emptyFilter.request.statuses)
+
+        val invalidPayloads = listOf(
+            mapOf("statuses" to "recording"),
+            mapOf("statuses" to 123),
+            mapOf("statuses" to listOf("recording", null)),
+            mapOf("statuses" to listOf("recording", 42)),
+            mapOf("statuses" to listOf("paused"))
+        )
+        for (payload in invalidPayloads) {
+            val result = WaylineTrackingBridgeMapper.parseGetSessionsRequest(payload)
+            assertTrue("Expected Invalid for $payload", result is WaylineTrackingBridgeMapper.GetSessionsRequestParseResult.Invalid)
+            assertEquals(
+                WaylineTrackingBridgeMapper.ERROR_INVALID_SESSIONS_REQUEST,
+                (result as WaylineTrackingBridgeMapper.GetSessionsRequestParseResult.Invalid).code
+            )
+        }
+    }
+
+    @Test
+    fun serializeSessionsResponseAndReconciliationResultIncludeAllFieldsAndActiveOwnership() {
+        val activeRecording = TrackingSession(
+            id = "s-active",
+            name = "Morning Trail",
+            status = TrackingSessionStatus.RECORDING,
+            source = TrackingSessionSource.GPS,
+            providerKind = TrackingServiceController.NATIVE_PROVIDER_KIND,
+            createdAt = 1_760_000_000_000L,
+            startedAt = 1_760_000_000_000L,
+            endedAt = null,
+            updatedAt = 1_760_000_012_000L,
+            durationMs = 0L,
+            distanceMeters = 0.0,
+            averageSpeedMps = null,
+            maxSpeedMps = null,
+            sampleCount = 4,
+            filteredPointCount = 0,
+            startLocation = null,
+            endLocation = null,
+            startLabel = null,
+            endLabel = null,
+            previewCoordinatesJson = "[]",
+            sampleRevision = 4,
+            statisticsVersion = 1,
+            finalizationToken = null,
+            checkpointCaptureAt = 1_760_000_012_000L,
+            finalizationBoundary = null
+        )
+        val orphanedInterrupted = activeRecording.copy(
+            id = "s-orphan",
+            name = "Interrupted Trail",
+            status = TrackingSessionStatus.INTERRUPTED,
+            startedAt = 1_759_990_000_000L,
+            endedAt = 1_759_990_060_000L,
+            durationMs = 60_000L,
+            checkpointCaptureAt = 1_759_990_060_000L,
+            updatedAt = 1_760_000_020_000L,
+            sampleCount = 12,
+            sampleRevision = 12
+        )
+
+        val activeState = TrackingServiceSnapshotState(
+            phase = TrackingServicePhase.RECORDING,
+            activeSessionId = "s-active",
+            sampleCount = 4,
+            lastSampleTimestampMs = 1_760_000_012_000L,
+            isLocationAvailable = true
+        )
+
+        val response = WaylineTrackingBridgeMapper.serializeSessionsResponse(
+            sessions = listOf(activeRecording, orphanedInterrupted),
+            currentState = activeState
+        )
+        assertEquals(2, response["count"])
+        @Suppress("UNCHECKED_CAST")
+        val serializedSessions = response["sessions"] as List<Map<String, Any?>>
+        assertEquals(2, serializedSessions.size)
+        assertEquals("s-active", serializedSessions[0]["sessionId"])
+        assertEquals("recording", serializedSessions[0]["status"])
+        assertEquals("gps", serializedSessions[0]["source"])
+        assertEquals(TrackingServiceController.NATIVE_PROVIDER_KIND, serializedSessions[0]["providerKind"])
+        assertEquals(true, serializedSessions[0]["isActiveInService"])
+        assertNull(serializedSessions[0]["endedAt"])
+        assertEquals(1_760_000_012_000L, serializedSessions[0]["checkpointCaptureAt"])
+        assertEquals(4, serializedSessions[0]["sampleCount"])
+        assertEquals(4, serializedSessions[0]["sampleRevision"])
+
+        assertEquals("s-orphan", serializedSessions[1]["sessionId"])
+        assertEquals("interrupted", serializedSessions[1]["status"])
+        assertEquals(false, serializedSessions[1]["isActiveInService"])
+        assertEquals(60_000L, serializedSessions[1]["durationMs"])
+        assertEquals(1_759_990_060_000L, serializedSessions[1]["endedAt"])
+
+        val reconcileResult = OrphanReconciliationResult(
+            reconciledSessions = listOf(orphanedInterrupted),
+            activeSessionId = "s-active"
+        )
+        val serializedReconcile = WaylineTrackingBridgeMapper.serializeReconciliationResult(
+            result = reconcileResult,
+            currentState = activeState
+        )
+        assertEquals(1, serializedReconcile["reconciledCount"])
+        assertEquals(listOf("s-orphan"), serializedReconcile["reconciledSessionIds"])
+        assertEquals("s-active", serializedReconcile["activeSessionId"])
+        @Suppress("UNCHECKED_CAST")
+        val reconciledList = serializedReconcile["reconciledSessions"] as List<Map<String, Any?>>
+        assertEquals(1, reconciledList.size)
+        assertEquals("interrupted", reconciledList.single()["status"])
+        assertEquals(false, reconciledList.single()["isActiveInService"])
+
+        val invalidSessionsErr = WaylineTrackingBridgeMapper.mapGetSessionsFailure(InvalidTrackingDataException("bad filter"))
+        assertEquals(WaylineTrackingBridgeMapper.ERROR_INVALID_SESSIONS_REQUEST, invalidSessionsErr.code)
+
+        val reconcileStorageErr = WaylineTrackingBridgeMapper.mapReconcileFailure(
+            TrackingDatabaseException("SQLite locked\n\tat trace")
+        )
+        assertEquals(WaylineTrackingBridgeMapper.ERROR_PERSISTENCE_FAILURE, reconcileStorageErr.code)
+        assertEquals("SQLite locked", reconcileStorageErr.message)
     }
 }
