@@ -558,12 +558,12 @@ test('WaylineNativeGpsProvider confirms dispatched startup via trackingStateChan
   assert.ok(activeJourneyId);
   assert.equal(plugin.startCalls[0].sessionId, activeJourneyId);
 
-  // Advance clock & insert multi-page out-of-order timestamps + duplicate timestamp edge case
+  // Advance clock & insert multi-page out-of-order timestamps + distinct same-timestamp records + duplicate ID re-poll
   fakeNow += 25_000;
   // Page 1 (limit=2): id 1 (t+10s), id 2 (t+5s) -> out-of-order within page, sorted to t+5s then t+10s
   plugin.pushSample(activeJourneyId, makePersistedSample(1, activeJourneyId, fakeNow - 15_000, 2));
   plugin.pushSample(activeJourneyId, makePersistedSample(2, activeJourneyId, fakeNow - 20_000, 1));
-  // Page 2 (limit=2): id 3 (t+15s), id 4 (t+15s duplicate timestamp), id 5 (t+20s)
+  // Page 2 (limit=2): id 3 (t+15s) and id 4 (t+15s with distinct id/ordinal/sampleKey), id 5 (t+20s)
   plugin.pushSample(activeJourneyId, makePersistedSample(3, activeJourneyId, fakeNow - 10_000, 3));
   plugin.pushSample(activeJourneyId, makePersistedSample(4, activeJourneyId, fakeNow - 10_000, 4));
   plugin.pushSample(activeJourneyId, makePersistedSample(5, activeJourneyId, fakeNow - 5_000, 5));
@@ -577,11 +577,11 @@ test('WaylineNativeGpsProvider confirms dispatched startup via trackingStateChan
     lastError: null,
   });
 
-  // Wait for multi-page drain (at least up to sample 5)
+  // Wait for multi-page drain (initial + ids 1..5 = 6 samples)
   await new Promise<void>((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('Timed out waiting for paginated samples')), 1500);
     const unsub = engine.subscribe((snap) => {
-      if (snap.rawSamples.length >= 5) {
+      if (snap.rawSamples.length >= 6) {
         clearTimeout(timeout);
         unsub();
         resolve();
@@ -633,14 +633,15 @@ test('WaylineNativeGpsProvider confirms dispatched startup via trackingStateChan
   assert.ok(saved);
   assert.equal(saved.id, activeJourneyId);
   assert.equal(saved.status, 'completed');
-  // Initial (1) + 4 unique chronological Room samples (id 2, 1, 3, 5) + final drained (id 6) = 6
-  assert.equal(saved.sampleCount, 6);
+  // Initial (1) + 5 distinct chronological Room samples (id 2, 1, 3, 4, 5) + final drained (id 6) = 7
+  assert.equal(saved.sampleCount, 7);
   assert.deepEqual(
     saved.rawSamples.map((s) => s.timestamp),
     [
       1_800_000_000_000,
       1_800_000_005_000,
       1_800_000_010_000,
+      1_800_000_015_000,
       1_800_000_015_000,
       1_800_000_020_000,
       1_800_000_030_000,
@@ -1280,4 +1281,162 @@ test('WaylineNativeGpsProvider preserves Page 1 samples when stopTracking interr
   );
   const stored = await storage.getJourneySnapshot(saved.id);
   assert.equal(stored?.records.length, 5);
+});
+
+test('WaylineNativeGpsProvider and TrackingEngine retain distinct native IDs sharing identical timestamps, deduplicate repeated IDs/sampleKeys, survive stop drain, and match canonical statistics', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const storage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
+  const ownership = new RecordingOwnership(() => locks);
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  const tBase = fakeNow;
+  const initialSample = makeSample(0, tBase); // index 0
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => initialSample,
+    pollIntervalMs: 30,
+    pageLimit: 2,
+    now: () => fakeNow,
+  });
+
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  assert.equal(await engine.startTracking({ useTestMode: false, customName: 'Same-Timestamp Integrity' }), true);
+  const sessionId = engine.getSnapshot().activeJourneyId!;
+
+  // Poll 1:
+  // - id 1 (ordinal 2) and id 2 (ordinal 1) share timestamp tBase + 10s (both should be retained, ordered ordinal 1 then ordinal 2)
+  // - id 3 (ordinal 3) and id 4 (ordinal 4) both fall inside +10s future tolerance and clamp to same fakeNow (tBase + 30s)
+  fakeNow += 30_000;
+  const r2: WaylinePersistedSample = { ...makePersistedSample(2, sessionId, tBase + 10_000, 1), speed: 2.2 };
+  const r1: WaylinePersistedSample = { ...makePersistedSample(1, sessionId, tBase + 10_000, 2), speed: 3.4 };
+  const r3: WaylinePersistedSample = { ...makePersistedSample(3, sessionId, fakeNow + 5_000, 3), speed: 4.1 };
+  const r4: WaylinePersistedSample = { ...makePersistedSample(4, sessionId, fakeNow + 8_000, 4), speed: 5.7 };
+
+  plugin.pushSample(sessionId, r1);
+  plugin.pushSample(sessionId, r2);
+  plugin.pushSample(sessionId, r3);
+  plugin.pushSample(sessionId, r4);
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for same-timestamp samples')), 1500);
+    const unsub = engine.subscribe((snap) => {
+      if (snap.rawSamples.length === 5) {
+        clearTimeout(timer);
+        unsub();
+        resolve();
+      }
+    });
+  });
+
+  // Live snapshot retains ALL 5 (initial + 4 distinct native IDs), sorted deterministically, with latestSample = r4 (ordinal 4, speed 5.7)
+  assert.equal(engine.getSnapshot().rawSamples.length, 5);
+  assert.equal(engine.getSnapshot().latestSample?.speed, 5.7);
+  assert.equal(engine.getSnapshot().currentSpeedMps, 5.7);
+  assert.deepEqual(
+    engine.getSnapshot().rawSamples.map((s) => s.speed),
+    [2.5, 2.2, 3.4, 4.1, 5.7]
+  );
+
+  // Repeated polling that re-returns already-seen IDs (id 1, 2) or a duplicate sampleKey under a bogus ID must NOT duplicate
+  const origDefault = plugin.defaultGetSamples.bind(plugin);
+  plugin.onGetSamples = async (opts) => {
+    if ((opts.afterSampleId ?? 0) === 4) {
+      return {
+        sessionId: opts.sessionId,
+        afterSampleId: 4,
+        nextAfterSampleId: 4,
+        hasMore: false,
+        count: 3,
+        samples: [
+          r1,
+          r2,
+          { ...r3, id: 999, sampleKey: r3.sampleKey }, // same sampleKey as r3 -> duplicate identity
+        ],
+      };
+    }
+    return origDefault(opts);
+  };
+
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(engine.getSnapshot().rawSamples.length, 5);
+
+  // During stop, Room flushes two more distinct same-timestamp records:
+  // - id 1005 (ordinal 0, timestamp tBase + 10s, lower ordinal than r2/r1 -> sorts BEFORE r2!)
+  // - id 1006 (ordinal 5, timestamp fakeNow = tBase + 30s, matches clamped r3/r4 -> sorts AFTER r4!)
+  plugin.onGetSamples = undefined;
+  plugin.onStopTracking = async () => {
+    plugin.pushSample(sessionId, { ...makePersistedSample(1005, sessionId, tBase + 10_000, 0), speed: 1.9 });
+    plugin.pushSample(sessionId, { ...makePersistedSample(1006, sessionId, tBase + 30_000, 5), speed: 8.3 });
+    plugin.emitState({
+      phase: 'idle',
+      activeSessionId: null,
+      sampleCount: 0,
+      lastSampleTimestampMs: null,
+      isLocationAvailable: true,
+      lastError: null,
+    });
+    return {
+      stopped: true,
+      outcome: 'dispatched',
+      state: { ...plugin.state },
+    };
+  };
+
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+  // Initial (1) + 6 distinct native IDs (ids 1..4, 1005, 1006) = 7
+  assert.equal(saved.sampleCount, 7);
+  assert.deepEqual(
+    saved.rawSamples.map((s) => s.timestamp),
+    [
+      tBase,
+      tBase + 10_000,
+      tBase + 10_000,
+      tBase + 10_000,
+      tBase + 30_000,
+      tBase + 30_000,
+      tBase + 30_000,
+    ]
+  );
+  // Deterministic tie-broken order: initial (2.5) -> ord 0 (1.9) -> ord 1 (2.2) -> ord 2 (3.4) -> ord 3 (4.1) -> ord 4 (5.7) -> ord 5 (8.3)
+  assert.deepEqual(
+    saved.rawSamples.map((s) => s.speed),
+    [2.5, 1.9, 2.2, 3.4, 4.1, 5.7, 8.3]
+  );
+
+  // Verify IndexedDB snapshot count and order match identically after save
+  const stored = await storage.getJourneySnapshot(saved.id);
+  assert.ok(stored);
+  assert.equal(stored.records.length, 7);
+  assert.deepEqual(stored.rawSamples, saved.rawSamples);
+
+  // Verify canonical statistics consistency
+  const canonical = calculateJourneyStatistics(
+    saved.rawSamples,
+    saved.startedAt,
+    saved.endedAt!,
+    CURRENT_STATISTICS_VERSION
+  );
+  assert.equal(saved.sampleCount, canonical.sampleCount);
+  assert.equal(saved.filteredPointCount, canonical.filteredPointCount);
+  assert.equal(saved.distanceMeters, canonical.distanceMeters);
+  assert.equal(saved.maxSpeedMps, 8.3);
+  assert.deepEqual(saved.startLocation, canonical.startLocation);
+  assert.deepEqual(saved.endLocation, canonical.endLocation);
+  assert.deepEqual(saved.previewCoordinates, canonical.previewCoordinates);
 });

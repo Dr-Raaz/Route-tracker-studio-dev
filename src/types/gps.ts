@@ -46,8 +46,14 @@ export interface GpsWatchOptions {
   createdAtMs?: number;
 }
 
+export interface NativeSampleIdentity {
+  nativeSampleId: number;
+  nativeOrdinal: number | null;
+  nativeSampleKey: string;
+}
+
 export interface GpsWatchCallbacks {
-  onSample: (sample: GpsSample) => void;
+  onSample: (sample: GpsSample, meta?: NativeSampleIdentity) => void;
   onError: (error: GpsError) => void;
 }
 

@@ -6,6 +6,7 @@ import {
   type GpsSample,
   type GpsWatchOptions,
   type ManagedGpsWatchHandle,
+  type NativeSampleIdentity,
 } from '../../types/gps';
 import type {
   FilteredRoutePoint,
@@ -29,6 +30,10 @@ import {
   LIVE_GPS_FUTURE_TOLERANCE_MS,
   LIVE_GPS_MAX_AGE_MS,
 } from '../../utils/liveGpsValidation';
+import {
+  compareChronologicalRecords,
+  normalizeNativeSampleKey,
+} from '../../utils/sampleOrder';
 
 const STALE_OR_FUTURE_GPS_MESSAGE =
   'GPS returned an old or future-dated measurement. Waiting for a fresh position.';
@@ -68,6 +73,30 @@ interface CapturedSample {
   sample: GpsSample;
   capturedAt: number;
   checkpoint: JourneyMetadata;
+  nativeMeta?: NativeSampleIdentity;
+}
+
+interface TimelineEntry {
+  sample: GpsSample;
+  nativeMeta?: NativeSampleIdentity;
+  sequence: number;
+}
+
+function compareTimelineEntries(a: TimelineEntry, b: TimelineEntry): number {
+  return compareChronologicalRecords(
+    {
+      timestamp: a.sample.timestamp,
+      nativeSampleId: a.nativeMeta?.nativeSampleId,
+      nativeOrdinal: a.nativeMeta?.nativeOrdinal,
+      sequence: a.sequence,
+    },
+    {
+      timestamp: b.sample.timestamp,
+      nativeSampleId: b.nativeMeta?.nativeSampleId,
+      nativeOrdinal: b.nativeMeta?.nativeOrdinal,
+      sequence: b.sequence,
+    }
+  );
 }
 
 export interface TrackingEngineDependencies {
@@ -137,6 +166,8 @@ export class TrackingEngine {
   private activeMeta: JourneyMetadata | null = null;
   private statsAccumulator: IncrementalJourneyStats | null = null;
   private capturedSamples: CapturedSample[] = [];
+  private timelineEntries: TimelineEntry[] = [];
+  private nextTimelineSequence = 0;
   private persistedRevision = 0;
   private callbackGateOpen = false;
   private sessionGeneration = 0;
@@ -153,6 +184,8 @@ export class TrackingEngine {
   private pendingJourneyCreationId: string | null = null;
   private emptyCancellationPendingId: string | null = null;
   private seenAheadTimestamps = new Set<number>();
+  private seenNativeSampleIds = new Set<number>();
+  private seenNativeSampleKeys = new Set<string>();
 
   subscribe(listener: Subscriber): () => void {
     this.subscribers.add(listener);
@@ -261,17 +294,17 @@ export class TrackingEngine {
       const useManagedWatch = isManagedGpsProvider(provider);
       let preStartedManagedHandle: ManagedGpsWatchHandle | null = null;
       let managedBufferReady = false;
-      const bufferedManagedSamples: GpsSample[] = [];
+      const bufferedManagedSamples: Array<{ sample: GpsSample; meta?: NativeSampleIdentity }> = [];
       const bufferedManagedErrors: GpsError[] = [];
 
       if (useManagedWatch) {
         preStartedManagedHandle = await provider.startManagedWatch(watchOptions, {
-          onSample: (sample) => {
+          onSample: (sample, meta) => {
             if (!managedBufferReady) {
-              bufferedManagedSamples.push(sample);
+              bufferedManagedSamples.push({ sample, meta });
               return;
             }
-            this.handleIncomingSample(sample, generation);
+            this.handleIncomingSample(sample, generation, meta);
           },
           onError: (error) => {
             if (!managedBufferReady) {
@@ -333,7 +366,11 @@ export class TrackingEngine {
       const checkpoint = applyJourneyStatistics(meta, stats);
       this.statsAccumulator = accumulator;
       this.capturedSamples = [{ sample: normalizedInitialSample, capturedAt, checkpoint }];
+      this.timelineEntries = [{ sample: normalizedInitialSample, sequence: 0 }];
+      this.nextTimelineSequence = 1;
       this.seenAheadTimestamps.clear();
+      this.seenNativeSampleIds.clear();
+      this.seenNativeSampleKeys.clear();
       if (initialSample.timestamp > now) {
         this.seenAheadTimestamps.add(initialSample.timestamp);
       }
@@ -355,8 +392,8 @@ export class TrackingEngine {
         this.managedWatchHandle = preStartedManagedHandle;
         this.stopWatchFn = () => preStartedManagedHandle.dispose();
         managedBufferReady = true;
-        for (const bufferedSample of bufferedManagedSamples) {
-          this.handleIncomingSample(bufferedSample, generation);
+        for (const buffered of bufferedManagedSamples) {
+          this.handleIncomingSample(buffered.sample, generation, buffered.meta);
         }
         for (const bufferedError of bufferedManagedErrors) {
           this.handleWatchError(bufferedError, generation);
@@ -426,7 +463,11 @@ export class TrackingEngine {
     this.signalWatchdogId = null;
   }
 
-  private handleIncomingSample(sample: GpsSample, generation: number): void {
+  private handleIncomingSample(
+    sample: GpsSample,
+    generation: number,
+    nativeMeta?: NativeSampleIdentity
+  ): void {
     // The gate is closed synchronously before watch cleanup on Stop (and after final drain for managed providers).
     if (!this.callbackGateOpen || generation !== this.activeWatchGeneration || !this.activeMeta || !this.statsAccumulator) return;
     const now = this.now();
@@ -452,32 +493,81 @@ export class TrackingEngine {
       });
       return;
     }
-    if (this.seenAheadTimestamps.has(sample.timestamp)) return;
-    const normalizedSample = clampFutureToleranceSample(sample, now);
 
-    if (this.state.latestSample && normalizedSample.timestamp <= this.state.latestSample.timestamp) {
-      if (!this.managedWatchHandle) {
-        return;
-      }
-      // Managed provider (native Room database): duplicate timestamps are rejected, but strictly earlier out-of-order samples are incorporated
-      if (normalizedSample.timestamp === this.state.latestSample.timestamp) {
-        return;
-      }
-      const isDuplicateTimestamp = this.state.rawSamples.some(
-        (existing) => existing.timestamp === normalizedSample.timestamp
-      );
-      if (isDuplicateTimestamp) {
+    if (this.managedWatchHandle !== null) {
+      const normalizedKey = normalizeNativeSampleKey(nativeMeta?.nativeSampleKey);
+      if (nativeMeta) {
+        if (
+          this.seenNativeSampleIds.has(nativeMeta.nativeSampleId) ||
+          (normalizedKey !== null && this.seenNativeSampleKeys.has(normalizedKey))
+        ) {
+          return;
+        }
+      } else if (this.seenAheadTimestamps.has(sample.timestamp)) {
         return;
       }
 
-      // Out-of-order / late-arriving sample from Room: insert chronologically into rawSamples and recompute route & stats
+      const normalizedSample = clampFutureToleranceSample(sample, now);
+      if (nativeMeta) {
+        this.seenNativeSampleIds.add(nativeMeta.nativeSampleId);
+        if (normalizedKey !== null) {
+          this.seenNativeSampleKeys.add(normalizedKey);
+        }
+      } else {
+        if (sample.timestamp > now) {
+          this.seenAheadTimestamps.add(sample.timestamp);
+        }
+        for (const ts of this.seenAheadTimestamps) {
+          if (ts <= normalizedSample.timestamp) this.seenAheadTimestamps.delete(ts);
+        }
+      }
+
       const capturedAt = now;
       this.lastSampleWallTime = capturedAt;
-      const insertIndex = this.state.rawSamples.findIndex((s) => s.timestamp > normalizedSample.timestamp);
-      const nextRaw = insertIndex === -1
-        ? [...this.state.rawSamples, normalizedSample]
-        : [...this.state.rawSamples.slice(0, insertIndex), normalizedSample, ...this.state.rawSamples.slice(insertIndex)];
+      const incomingEntry: TimelineEntry = {
+        sample: normalizedSample,
+        nativeMeta,
+        sequence: this.nextTimelineSequence++,
+      };
+      const lastEntry = this.timelineEntries[this.timelineEntries.length - 1];
 
+      if (!lastEntry || compareTimelineEntries(lastEntry, incomingEntry) < 0) {
+        this.timelineEntries.push(incomingEntry);
+        const { statistics: stats, acceptedPoint } = this.statsAccumulator.pushSample(
+          normalizedSample,
+          capturedAt
+        );
+        const checkpoint = applyJourneyStatistics(this.activeMeta, stats);
+        this.capturedSamples.push({ sample: normalizedSample, capturedAt, checkpoint, nativeMeta });
+        const nextRaw = [...this.state.rawSamples, normalizedSample];
+        const nextFiltered = acceptedPoint
+          ? [...this.state.filteredPoints, acceptedPoint]
+          : this.state.filteredPoints;
+        this.activeMeta = checkpoint;
+        this.emit({
+          latestSample: normalizedSample,
+          rawSamples: nextRaw,
+          filteredPoints: nextFiltered,
+          distanceMeters: stats.distanceMeters,
+          elapsedMs: stats.durationMs,
+          currentSpeedMps: normalizedSample.speed,
+          averageSpeedMps: stats.averageSpeedMps,
+          error: null,
+          isSignalLost: false,
+        });
+        void this.drainWrites().catch(() => {});
+        return;
+      }
+
+      const insertIndex = this.timelineEntries.findIndex(
+        (existing) => compareTimelineEntries(existing, incomingEntry) > 0
+      );
+      if (insertIndex === -1) {
+        this.timelineEntries.push(incomingEntry);
+      } else {
+        this.timelineEntries.splice(insertIndex, 0, incomingEntry);
+      }
+      const nextRaw = this.timelineEntries.map((entry) => entry.sample);
       const version = this.activeMeta.statisticsVersion ?? CURRENT_STATISTICS_VERSION;
       const { accumulator: reseeded, statistics: stats } = IncrementalJourneyStats.fromSamples(
         nextRaw,
@@ -488,20 +578,28 @@ export class TrackingEngine {
       this.statsAccumulator = reseeded;
 
       const checkpoint = applyJourneyStatistics(this.activeMeta, stats);
-      this.capturedSamples.push({ sample: normalizedSample, capturedAt, checkpoint });
+      const latestEntry = this.timelineEntries[this.timelineEntries.length - 1];
+      this.capturedSamples.push({ sample: normalizedSample, capturedAt, checkpoint, nativeMeta });
       this.activeMeta = checkpoint;
       this.emit({
-        latestSample: this.state.latestSample,
+        latestSample: latestEntry.sample,
         rawSamples: nextRaw,
         filteredPoints: stats.filteredPoints,
         distanceMeters: stats.distanceMeters,
         elapsedMs: stats.durationMs,
-        currentSpeedMps: this.state.latestSample.speed,
+        currentSpeedMps: latestEntry.sample.speed,
         averageSpeedMps: stats.averageSpeedMps,
         error: null,
         isSignalLost: false,
       });
       void this.drainWrites().catch(() => {});
+      return;
+    }
+
+    if (this.seenAheadTimestamps.has(sample.timestamp)) return;
+    const normalizedSample = clampFutureToleranceSample(sample, now);
+
+    if (this.state.latestSample && normalizedSample.timestamp <= this.state.latestSample.timestamp) {
       return;
     }
 
@@ -517,6 +615,10 @@ export class TrackingEngine {
     // Normal chronological sample (99.99% of live updates)
     const { statistics: stats, acceptedPoint } = this.statsAccumulator.pushSample(normalizedSample, capturedAt);
     const checkpoint = applyJourneyStatistics(this.activeMeta, stats);
+    this.timelineEntries.push({
+      sample: normalizedSample,
+      sequence: this.nextTimelineSequence++,
+    });
     this.capturedSamples.push({ sample: normalizedSample, capturedAt, checkpoint });
     const nextRaw = [...this.state.rawSamples, normalizedSample];
     const nextFiltered = acceptedPoint
@@ -544,7 +646,12 @@ export class TrackingEngine {
         const ordinal = this.persistedRevision;
         const captured = this.capturedSamples[ordinal];
         await this.storage.appendSampleAndMeta(
-          this.activeMeta.id, ordinal, captured.capturedAt, captured.sample, captured.checkpoint
+          this.activeMeta.id,
+          ordinal,
+          captured.capturedAt,
+          captured.sample,
+          captured.checkpoint,
+          captured.nativeMeta
         );
         this.persistedRevision++;
         this.activeMeta = {
@@ -681,6 +788,8 @@ export class TrackingEngine {
     this.activeMeta = null;
     this.statsAccumulator = null;
     this.capturedSamples = [];
+    this.timelineEntries = [];
+    this.nextTimelineSequence = 0;
     this.persistedRevision = 0;
     this.finalizationToken = null;
     this.finalizationBoundary = null;
@@ -690,6 +799,8 @@ export class TrackingEngine {
     this.stopInitiated = false;
     this.managedWatchHandle = null;
     this.seenAheadTimestamps.clear();
+    this.seenNativeSampleIds.clear();
+    this.seenNativeSampleKeys.clear();
     this.emit({
       phase: 'idle', activeJourneyId: null, activeJourneyName: null, startedAt: null,
       elapsedMs: 0, distanceMeters: 0, currentSpeedMps: null, averageSpeedMps: null,
@@ -747,7 +858,11 @@ export class TrackingEngine {
     this.stopWatchFn?.();
     this.stopWatchFn = null;
     this.clearTimers();
+    this.timelineEntries = [];
+    this.nextTimelineSequence = 0;
     this.seenAheadTimestamps.clear();
+    this.seenNativeSampleIds.clear();
+    this.seenNativeSampleKeys.clear();
   }
 }
 

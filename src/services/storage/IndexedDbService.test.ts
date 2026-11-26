@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { GpsSample } from '../../types/gps';
+import type { GpsSample, NativeSampleIdentity } from '../../types/gps';
 import type { Journey, JourneyMetadata } from '../../types/journey';
 import { IndexedDbService } from './IndexedDbService';
 import { RecordingOwnership, type WebLockManagerLike } from '../gps/RecordingOwnership';
@@ -655,4 +655,51 @@ test('recovery succeeds and computes chronological statistics for v1 journeys wi
   assert.deepEqual(snapshot?.rawSamples, [s0, s1Late, s2]);
   service.close();
 });
+
+test('IndexedDbService retains and orders same-timestamp native records deterministically by native ordinal and id across snapshot and recovery', async () => {
+  const lockManager = new TestLockManager();
+  const ownership = new RecordingOwnership(() => lockManager);
+  const service = new IndexedDbService(nextDbName(), ownership);
+
+  const meta = makeMetadata('same-ts-native-tiebreak', 'recording');
+  const sInitial = { ...makeSample(0, -122.45), speed: 1.0 };
+  // Native records at t+10s arrived out of ordinal order (nativeOrdinal 2 then nativeOrdinal 0, then nativeOrdinal 1 with null->id tie)
+  const sOrd2 = { ...makeSample(10_000, -122.448), speed: 3.2 };
+  const sOrd0 = { ...makeSample(10_000, -122.449), speed: 2.1 };
+  const sIdNullTieA = { ...makeSample(10_000, -122.447), speed: 4.5 };
+  const sIdNullTieB = { ...makeSample(10_000, -122.446), speed: 5.4 };
+
+  const metaOrd2: NativeSampleIdentity = { nativeSampleId: 20, nativeOrdinal: 2, nativeSampleKey: 'k-20' };
+  const metaOrd0: NativeSampleIdentity = { nativeSampleId: 21, nativeOrdinal: 0, nativeSampleKey: 'k-21' };
+  const metaNullA: NativeSampleIdentity = { nativeSampleId: 25, nativeOrdinal: null, nativeSampleKey: 'k-25' };
+  const metaNullB: NativeSampleIdentity = { nativeSampleId: 22, nativeOrdinal: null, nativeSampleKey: 'k-22' };
+
+  await service.createRecording(meta);
+  await service.appendSampleAndMeta(meta.id, 0, start, sInitial, checkpoint(meta, [sInitial], start));
+  await service.appendSampleAndMeta(meta.id, 1, start + 10_000, sOrd2, checkpoint(meta, [sInitial, sOrd2], start + 10_000), metaOrd2);
+  await service.appendSampleAndMeta(meta.id, 2, start + 11_000, sOrd0, checkpoint(meta, [sInitial, sOrd0, sOrd2], start + 11_000), metaOrd0);
+  await service.appendSampleAndMeta(meta.id, 3, start + 12_000, sIdNullTieA, checkpoint(meta, [sInitial, sOrd0, sOrd2, sIdNullTieA], start + 12_000), metaNullA);
+  await service.appendSampleAndMeta(meta.id, 4, start + 13_000, sIdNullTieB, checkpoint(meta, [sInitial, sOrd0, sOrd2, sIdNullTieB, sIdNullTieA], start + 13_000), metaNullB);
+
+  const outcome = await service.recoverInterruptedJourneys();
+  assert.equal(outcome.failedRecoveries.length, 0);
+  assert.equal(outcome.recoveredJourneys.length, 1);
+
+  const expectedOrdered = [sInitial, sOrd0, sOrd2, sIdNullTieB, sIdNullTieA];
+  const snapshot = await service.getJourneySnapshot(meta.id);
+  assert.equal(snapshot?.records.length, 5);
+  assert.deepEqual(snapshot?.rawSamples, expectedOrdered);
+
+  const expectedStats = calculateJourneyStatistics(
+    expectedOrdered,
+    start,
+    start + 13_000,
+    CURRENT_STATISTICS_VERSION
+  );
+  assert.equal(outcome.recoveredJourneys[0].sampleCount, 5);
+  assert.equal(outcome.recoveredJourneys[0].distanceMeters, expectedStats.distanceMeters);
+  assert.equal(outcome.recoveredJourneys[0].maxSpeedMps, 5.4);
+  service.close();
+});
+
 

@@ -14,6 +14,10 @@ import {
   clampFutureToleranceSample,
   LIVE_GPS_FUTURE_TOLERANCE_MS,
 } from '../../utils/liveGpsValidation';
+import {
+  normalizeNativeSampleKey,
+  toNativeSampleIdentity,
+} from '../../utils/sampleOrder';
 import { browserGeolocationProvider } from './GpsProvider';
 import {
   createWaylineListenerRegistry,
@@ -415,7 +419,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     let lastObservedSampleCount = 0;
     let sawStartingState = false;
     const seenSampleIds = new Set<number>();
-    const seenTimestamps = new Set<number>();
+    const seenSampleKeys = new Set<string>();
 
     let pollTimerId: ReturnType<typeof setTimeout> | null = null;
     let inFlightPoll: Promise<void> | null = null;
@@ -440,7 +444,11 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
       if (!isCurrent() || (!liveDeliveryOpen && !stopping)) {
         return;
       }
-      if (seenSampleIds.has(raw.id)) {
+      const normalizedSampleKey = normalizeNativeSampleKey(raw.sampleKey);
+      if (
+        seenSampleIds.has(raw.id) ||
+        (normalizedSampleKey !== null && seenSampleKeys.has(normalizedSampleKey))
+      ) {
         return;
       }
 
@@ -460,6 +468,9 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         mapped.timestamp <= 0
       ) {
         seenSampleIds.add(raw.id);
+        if (normalizedSampleKey !== null) {
+          seenSampleKeys.add(normalizedSampleKey);
+        }
         callbacks.onError({
           code: 'INVALID_SAMPLE',
           message: 'Native tracking returned an invalid location measurement.',
@@ -468,29 +479,23 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         return;
       }
 
-      if (mapped.timestamp > currentNow + LIVE_GPS_FUTURE_TOLERANCE_MS) {
-        seenSampleIds.add(raw.id);
-        try {
-          callbacks.onSample(mapped);
-        } catch (error) {
-          seenSampleIds.delete(raw.id);
-          throw error;
-        }
-        return;
-      }
+      const nativeMeta = toNativeSampleIdentity(raw);
+      const sampleToDeliver =
+        mapped.timestamp > currentNow + LIVE_GPS_FUTURE_TOLERANCE_MS
+          ? mapped
+          : clampFutureToleranceSample(mapped, currentNow);
 
-      const normalized = clampFutureToleranceSample(mapped, currentNow);
-      if (seenTimestamps.has(normalized.timestamp)) {
-        seenSampleIds.add(raw.id);
-        return;
-      }
       seenSampleIds.add(raw.id);
-      seenTimestamps.add(normalized.timestamp);
+      if (normalizedSampleKey !== null) {
+        seenSampleKeys.add(normalizedSampleKey);
+      }
       try {
-        callbacks.onSample(normalized);
+        callbacks.onSample(sampleToDeliver, nativeMeta);
       } catch (error) {
         seenSampleIds.delete(raw.id);
-        seenTimestamps.delete(normalized.timestamp);
+        if (normalizedSampleKey !== null) {
+          seenSampleKeys.delete(normalizedSampleKey);
+        }
         throw error;
       }
     };
