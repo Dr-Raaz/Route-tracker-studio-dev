@@ -20,9 +20,12 @@ import {
   normalizeWaylineError,
   type WaylineGetSamplesOptions,
   type WaylineGetSamplesResult,
+  type WaylineGetSessionsOptions,
+  type WaylineGetSessionsResult,
   type WaylinePermissionAlias,
   type WaylinePermissionStatus,
   type WaylinePersistedSample,
+  type WaylineReconcileOrphanedSessionsResult,
   type WaylineStartTrackingOptions,
   type WaylineStartTrackingResult,
   type WaylineStopTrackingResult,
@@ -243,6 +246,24 @@ class FakeWaylineTrackingPlugin implements WaylineTrackingPluginInterface {
     } finally {
       this.inFlightGetSamplesCount--;
     }
+  }
+
+  async getSessions(_options?: WaylineGetSessionsOptions): Promise<WaylineGetSessionsResult> {
+    return {
+      count: 0,
+      sessions: [],
+      state: { ...this.state },
+    };
+  }
+
+  async reconcileOrphanedSessions(): Promise<WaylineReconcileOrphanedSessionsResult> {
+    return {
+      reconciledCount: 0,
+      reconciledSessionIds: [],
+      reconciledSessions: [],
+      activeSessionId: this.state.activeSessionId,
+      state: { ...this.state },
+    };
   }
 
   defaultGetSamples(options: WaylineGetSamplesOptions): WaylineGetSamplesResult {

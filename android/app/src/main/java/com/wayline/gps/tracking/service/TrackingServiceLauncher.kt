@@ -14,7 +14,11 @@ import com.wayline.gps.tracking.location.LocationPermissionChecker
  */
 object TrackingServiceLauncher {
 
-    fun buildStartIntent(context: Context, request: TrackingStartRequest): Intent {
+    fun buildStartIntent(
+        context: Context,
+        request: TrackingStartRequest,
+        startDispatchToken: Long? = null
+    ): Intent {
         val valid = request.validate()
         return Intent(context.applicationContext, WaylineLocationForegroundService::class.java).apply {
             action = WaylineLocationForegroundService.ACTION_START_TRACKING
@@ -42,6 +46,9 @@ object TrackingServiceLauncher {
             valid.createdAtMs?.let { createdAt ->
                 putExtra(WaylineLocationForegroundService.EXTRA_CREATED_AT_MS, createdAt)
             }
+            if (startDispatchToken != null && startDispatchToken > 0L) {
+                putExtra(WaylineLocationForegroundService.EXTRA_START_DISPATCH_TOKEN, startDispatchToken)
+            }
         }
     }
 
@@ -55,7 +62,8 @@ object TrackingServiceLauncher {
         context: Context,
         request: TrackingStartRequest,
         permissionChecker: LocationPermissionChecker = AndroidLocationPermissionChecker(context),
-        stateRegistry: TrackingServiceStateRegistry = TrackingServiceStateRegistry
+        stateRegistry: TrackingServiceStateRegistry = TrackingServiceStateRegistry,
+        lifecycleCoordinator: TrackingLifecycleCoordinator = TrackingLifecycleCoordinator.shared
     ): ServiceStartOutcome {
         val valid = try {
             request.validate()
@@ -84,11 +92,13 @@ object TrackingServiceLauncher {
             return ServiceStartOutcome.PermissionMissing(error)
         }
 
-        val intent = buildStartIntent(context, valid)
+        val dispatchToken = lifecycleCoordinator.registerPendingStartDispatch(valid.sessionId)
+        val intent = buildStartIntent(context, valid, dispatchToken)
         return try {
             ContextCompat.startForegroundService(context.applicationContext, intent)
             ServiceStartOutcome.Dispatched(valid)
         } catch (security: SecurityException) {
+            lifecycleCoordinator.clearPendingStartDispatch(valid.sessionId, dispatchToken)
             val error = TrackingServiceError.PermissionMissing(
                 message = security.message ?: "Foreground location permission check failed.",
                 cause = security
@@ -96,6 +106,7 @@ object TrackingServiceLauncher {
             stateRegistry.update { it.copy(phase = TrackingServicePhase.ERROR, lastError = error) }
             ServiceStartOutcome.PermissionMissing(error)
         } catch (failure: Throwable) {
+            lifecycleCoordinator.clearPendingStartDispatch(valid.sessionId, dispatchToken)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 failure is ForegroundServiceStartNotAllowedException
             ) {

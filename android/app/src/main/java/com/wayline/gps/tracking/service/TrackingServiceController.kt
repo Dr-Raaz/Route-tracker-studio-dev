@@ -40,10 +40,12 @@ class TrackingServiceController(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val onNotificationUpdate: (sessionName: String?, sampleCount: Int, isLocationAvailable: Boolean) -> Unit = { _, _, _ -> },
     private val onFatalInterruption: (TrackingServiceError) -> Unit = {},
-    private val configStore: TrackingConfigStore = InMemoryTrackingConfigStore()
+    private val configStore: TrackingConfigStore = InMemoryTrackingConfigStore(),
+    private val lifecycleCoordinator: TrackingLifecycleCoordinator = TrackingLifecycleCoordinator.shared
 ) {
     private val stateLock = Any()
-    private val lifecycleMutex = Mutex()
+    private val lifecycleMutex: Mutex
+        get() = lifecycleCoordinator.lifecycleMutex
     private val writeMutex = Mutex()
 
     @GuardedBy("stateLock")
@@ -418,17 +420,52 @@ class TrackingServiceController(
                 createdAtMs = recoverable.createdAt
             )
         )
-        if (outcome is SessionStartOutcome.Failed && outcome.error is TrackingServiceError.PermissionMissing) {
+        if (outcome is SessionStartOutcome.Started) {
+            try {
+                lifecycleCoordinator.reconcileOrphanedNativeSessions(
+                    repository = repository,
+                    configStore = configStore,
+                    stateRegistry = stateRegistry,
+                    clockMs = clockMs,
+                    activeSessionIdOverride = recoverable.id,
+                    protectStickyCandidate = false,
+                    excludeSessionIds = setOf(recoverable.id),
+                    ignoreNotFound = true,
+                    onFinalizeFailure = { _, storage ->
+                        recordNonInterruptingError(
+                            TrackingServiceError.PersistenceFailure(
+                                message = storage.message ?: "Failed to reconcile stale orphaned sessions.",
+                                cause = storage
+                            )
+                        )
+                    },
+                    throwOnStorageError = false
+                )
+            } catch (storage: TrackingStorageException) {
+                recordNonInterruptingError(
+                    TrackingServiceError.PersistenceFailure(
+                        message = storage.message ?: "Failed to reconcile stale orphaned sessions.",
+                        cause = storage
+                    )
+                )
+            }
+        } else if (outcome is SessionStartOutcome.Failed && outcome.error is TrackingServiceError.PermissionMissing) {
             lifecycleMutex.withLock {
                 val controllerNotActive = synchronized(stateLock) {
                     phase == TrackingServicePhase.IDLE || phase == TrackingServicePhase.ERROR
                 }
                 if (controllerNotActive) {
+                    val endedAt = TrackingLifecycleCoordinator.resolveOrphanRecoveryEndedAt(
+                        startedAt = recoverable.startedAt,
+                        checkpointCaptureAt = recoverable.checkpointCaptureAt
+                    )
                     val finalizeResult = writeMutex.withLock {
                         finalizeSessionInRepository(
                             sessionId = recoverable.id,
                             startedAtMs = recoverable.startedAt,
                             targetStatus = TrackingSessionStatus.INTERRUPTED,
+                            endedAtOverride = endedAt,
+                            updatedAtOverride = maxOf(clockMs(), endedAt),
                             ignoreNotFound = true
                         )
                     }
@@ -446,53 +483,44 @@ class TrackingServiceController(
      * cannot resume due to revoked permission or Android 14+ foreground service restriction.
      */
     suspend fun markUnrecoverableNativeSessionsInterrupted(): Int {
-        return lifecycleMutex.withLock {
-            val activeId = synchronized(stateLock) {
-                if (
-                    phase == TrackingServicePhase.STARTING ||
-                    phase == TrackingServicePhase.RECORDING ||
-                    phase == TrackingServicePhase.STOPPING
-                ) {
-                    activeSessionId
-                } else {
-                    null
-                }
+        val activeId = synchronized(stateLock) {
+            if (
+                phase == TrackingServicePhase.STARTING ||
+                phase == TrackingServicePhase.RECORDING ||
+                phase == TrackingServicePhase.STOPPING
+            ) {
+                activeSessionId
+            } else {
+                null
             }
-            val unfinished = try {
-                repository.getUnfinishedSessions()
-            } catch (storage: TrackingStorageException) {
-                recordNonInterruptingError(
-                    TrackingServiceError.PersistenceFailure(
-                        message = storage.message ?: "Failed to inspect unrecoverable sessions.",
-                        cause = storage
+        }
+        return try {
+            lifecycleCoordinator.reconcileOrphanedNativeSessions(
+                repository = repository,
+                configStore = configStore,
+                stateRegistry = stateRegistry,
+                clockMs = clockMs,
+                activeSessionIdOverride = activeId,
+                protectStickyCandidate = false,
+                ignoreNotFound = true,
+                onFinalizeFailure = { session, storage ->
+                    recordNonInterruptingError(
+                        TrackingServiceError.PersistenceFailure(
+                            message = storage.message ?: "Failed to finalize session '${session.id}'.",
+                            cause = storage
+                        )
                     )
+                },
+                throwOnStorageError = false
+            ).reconciledCount
+        } catch (storage: TrackingStorageException) {
+            recordNonInterruptingError(
+                TrackingServiceError.PersistenceFailure(
+                    message = storage.message ?: "Failed to inspect unrecoverable sessions.",
+                    cause = storage
                 )
-                return@withLock 0
-            }
-
-            val nativeRecording = unfinished.filter {
-                it.status == TrackingSessionStatus.RECORDING &&
-                    isNativeSession(it) &&
-                    it.id != activeId
-            }
-            var markedCount = 0
-            for (session in nativeRecording) {
-                val result = writeMutex.withLock {
-                    finalizeSessionInRepository(
-                        sessionId = session.id,
-                        startedAtMs = session.startedAt,
-                        targetStatus = TrackingSessionStatus.INTERRUPTED,
-                        ignoreNotFound = true
-                    )
-                }
-                if (result.confirmedGoneOrTerminal) {
-                    configStore.clearConfig(session.id)
-                }
-                if (result.session != null) {
-                    markedCount += 1
-                }
-            }
-            markedCount
+            )
+            0
         }
     }
 
@@ -881,14 +909,19 @@ class TrackingServiceController(
         sessionId: String,
         startedAtMs: Long,
         targetStatus: TrackingSessionStatus,
+        endedAtOverride: Long? = null,
+        updatedAtOverride: Long? = null,
         ignoreNotFound: Boolean = false
     ): FinalizeResult {
+        val resolvedEndedAt = endedAtOverride ?: clockMs()
+        val resolvedUpdatedAt = updatedAtOverride ?: resolvedEndedAt
         return try {
             val finalized = repository.finalizeSession(
                 sessionId = sessionId,
                 status = targetStatus,
-                endedAt = clockMs(),
-                startedAtHintMs = startedAtMs.takeIf { it > 0L }
+                endedAt = resolvedEndedAt,
+                startedAtHintMs = startedAtMs.takeIf { it > 0L },
+                updatedAt = resolvedUpdatedAt
             )
             FinalizeResult(
                 session = finalized,

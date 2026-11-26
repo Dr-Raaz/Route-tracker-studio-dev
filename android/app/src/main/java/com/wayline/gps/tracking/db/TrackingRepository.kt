@@ -53,6 +53,13 @@ class TrackingRepository internal constructor(
         }
     }
 
+    suspend fun getSessionsByStatuses(statuses: List<TrackingSessionStatus>): List<TrackingSession> {
+        if (statuses.isEmpty()) return emptyList()
+        return withContext(ioDispatcher) {
+            localStore.getSessionsByStatuses(statuses)
+        }
+    }
+
     suspend fun getSessionSnapshot(sessionId: String): TrackingSessionSnapshot? {
         val id = requireValidSessionId(sessionId)
         return withContext(ioDispatcher) {
@@ -94,7 +101,8 @@ class TrackingRepository internal constructor(
         sessionId: String,
         status: TrackingSessionStatus,
         endedAt: Long = clockMs(),
-        startedAtHintMs: Long? = null
+        startedAtHintMs: Long? = null,
+        updatedAt: Long = endedAt
     ): TrackingSession {
         val id = requireValidSessionId(sessionId)
         if (status != TrackingSessionStatus.COMPLETED && status != TrackingSessionStatus.INTERRUPTED) {
@@ -105,13 +113,16 @@ class TrackingRepository internal constructor(
         if (endedAt <= 0L) {
             throw InvalidTrackingDataException("Session endedAt must be positive when finalizing.")
         }
+        if (updatedAt <= 0L) {
+            throw InvalidTrackingDataException("Session updatedAt must be positive when finalizing.")
+        }
         return withContext(ioDispatcher) {
             localStore.finalizeSession(
                 sessionId = id,
                 status = status,
                 endedAt = endedAt,
                 startedAtHintMs = startedAtHintMs,
-                updatedAt = endedAt
+                updatedAt = updatedAt
             )
         }
     }

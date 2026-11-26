@@ -288,6 +288,78 @@ class TrackingRepositoryTest {
     }
 
     @Test
+    fun repositoryFinalizeSessionProtectsAlreadyInterruptedAndSupportsExplicitUpdatedAt() = runTest {
+        val fakeStore = InMemoryTrackingLocalStore()
+        val repository = TrackingRepository(
+            localStore = fakeStore,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { 1_760_005_000_000L }
+        )
+
+        repository.createSession(
+            NewTrackingSession(
+                id = "jrn-interrupted-once",
+                name = "Interrupted Earlier",
+                status = TrackingSessionStatus.RECORDING,
+                createdAt = 1_760_000_000_000L,
+                startedAt = 1_760_000_000_000L
+            )
+        )
+
+        val firstInterrupted = repository.finalizeSession(
+            sessionId = "jrn-interrupted-once",
+            status = TrackingSessionStatus.INTERRUPTED,
+            endedAt = 1_760_000_045_000L,
+            updatedAt = 1_760_004_000_000L
+        )
+        assertEquals(TrackingSessionStatus.INTERRUPTED, firstInterrupted.status)
+        assertEquals(1_760_000_045_000L, firstInterrupted.endedAt)
+        assertEquals(45_000L, firstInterrupted.durationMs)
+        assertEquals(1_760_004_000_000L, firstInterrupted.updatedAt)
+        assertEquals(1, fakeStore.finalizeWriteOps)
+
+        // Second INTERRUPTED attempt with a different endedAt must not overwrite original terminal bounds
+        val secondAttempt = repository.finalizeSession(
+            sessionId = "jrn-interrupted-once",
+            status = TrackingSessionStatus.INTERRUPTED,
+            endedAt = 1_760_005_000_000L,
+            updatedAt = 1_760_005_000_000L
+        )
+        assertEquals(1_760_000_045_000L, secondAttempt.endedAt)
+        assertEquals(45_000L, secondAttempt.durationMs)
+        assertEquals(1_760_004_000_000L, secondAttempt.updatedAt)
+        assertEquals(1, fakeStore.finalizeWriteOps)
+    }
+
+    @Test
+    fun repositoryGetSessionsByStatusesFiltersCleanly() = runTest {
+        val fakeStore = InMemoryTrackingLocalStore()
+        val repository = TrackingRepository(
+            localStore = fakeStore,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler)
+        )
+
+        repository.createSession(
+            NewTrackingSession(id = "s-rec", name = "Recording", status = TrackingSessionStatus.RECORDING, createdAt = 1_000L)
+        )
+        repository.createSession(
+            NewTrackingSession(id = "s-done", name = "Completed", status = TrackingSessionStatus.COMPLETED, createdAt = 2_000L, endedAt = 3_000L)
+        )
+        repository.createSession(
+            NewTrackingSession(id = "s-int", name = "Interrupted", status = TrackingSessionStatus.INTERRUPTED, createdAt = 4_000L, endedAt = 5_000L)
+        )
+
+        assertTrue(repository.getSessionsByStatuses(emptyList()).isEmpty())
+        assertEquals(
+            listOf("s-int", "s-rec"),
+            repository.getSessionsByStatuses(
+                listOf(TrackingSessionStatus.RECORDING, TrackingSessionStatus.INTERRUPTED)
+            ).map { it.id }
+        )
+        assertEquals(listOf("s-int", "s-done", "s-rec"), repository.getAllSessions().map { it.id })
+    }
+
+    @Test
     fun migrationConfigDisablesDestructiveFallbackDefaults() {
         assertEquals("wayline_tracking.db", TrackingDatabase.DATABASE_NAME)
         assertEquals(1, TrackingDatabase.SCHEMA_VERSION)
@@ -370,7 +442,7 @@ class TrackingRepositoryTest {
             updatedAt: Long
         ): TrackingSession {
             val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
-            if (existing.status == TrackingSessionStatus.COMPLETED && status == TrackingSessionStatus.INTERRUPTED) {
+            if (!existing.status.isUnfinished && status == TrackingSessionStatus.INTERRUPTED) {
                 return existing.toDomain()
             }
             val resolvedStartAt = if (startedAtHintMs != null && startedAtHintMs > 0L) {
@@ -442,9 +514,14 @@ class TrackingRepositoryTest {
             if (insertedEntities.isNotEmpty()) {
                 val earliest = allForSession.first()
                 val latest = allForSession.last()
+                val latestCaptureAt = maxOf(
+                    existing.checkpointCaptureAt ?: Long.MIN_VALUE,
+                    insertedEntities.maxOf { it.capturedAt }
+                )
                 sessions[sessionId] = existing.copy(
                     sampleCount = allForSession.size,
                     sampleRevision = maxOf(existing.sampleRevision, allForSession.size),
+                    checkpointCaptureAt = latestCaptureAt,
                     startLatitude = earliest.latitude,
                     startLongitude = earliest.longitude,
                     endLatitude = latest.latitude,

@@ -76,7 +76,8 @@ class WaylineLocationForegroundService : Service() {
                     }
                 }
             },
-            configStore = configStore
+            configStore = configStore,
+            lifecycleCoordinator = TrackingLifecycleCoordinator.shared
         )
     }
 
@@ -125,8 +126,11 @@ class WaylineLocationForegroundService : Service() {
     }
 
     private fun handleStartTracking(intent: Intent, startId: Int): Int {
+        val dispatchToken = intent.getLongExtra(EXTRA_START_DISPATCH_TOKEN, 0L).takeIf { it > 0L }
+        val rawSessionId = intent.getStringExtra(EXTRA_SESSION_ID)?.trim()?.takeIf { it.isNotEmpty() }
         val alreadyActive = isControllerActive()
         if (!permissionChecker.hasLocationPermission()) {
+            TrackingLifecycleCoordinator.shared.clearPendingStartDispatch(rawSessionId, dispatchToken)
             val permissionError = TrackingServiceError.PermissionMissing(
                 "Cannot start location foreground service without ACCESS_FINE_LOCATION or ACCESS_COARSE_LOCATION."
             )
@@ -162,11 +166,13 @@ class WaylineLocationForegroundService : Service() {
                 stopSelfImmediately = true
             )
             if (!startedForeground) {
+                TrackingLifecycleCoordinator.shared.clearPendingStartDispatch(rawSessionId, dispatchToken)
                 return START_NOT_STICKY
             }
         }
 
         if (request == null) {
+            TrackingLifecycleCoordinator.shared.clearPendingStartDispatch(rawSessionId, dispatchToken)
             val invalidError = TrackingServiceError.InvalidStartRequest(
                 "Missing or invalid tracking session start extras."
             )
@@ -184,7 +190,7 @@ class WaylineLocationForegroundService : Service() {
         }
 
         val startSeq = commandCoordinator.registerStartCommand()
-        serviceScope.launch {
+        val startJob = serviceScope.launch {
             try {
                 when (val outcome = controller.startSession(request)) {
                     is SessionStartOutcome.Started -> {
@@ -245,8 +251,12 @@ class WaylineLocationForegroundService : Service() {
                     }
                 }
             } finally {
+                TrackingLifecycleCoordinator.shared.clearPendingStartDispatch(request.sessionId, dispatchToken)
                 commandCoordinator.markStartCommandFinished(startSeq)
             }
+        }
+        startJob.invokeOnCompletion {
+            TrackingLifecycleCoordinator.shared.clearPendingStartDispatch(request.sessionId, dispatchToken)
         }
 
         return START_STICKY
@@ -271,7 +281,8 @@ class WaylineLocationForegroundService : Service() {
         }
 
         val startSeq = commandCoordinator.registerStartCommand()
-        serviceScope.launch {
+        val stickyToken = TrackingLifecycleCoordinator.shared.registerPendingStickyRecovery()
+        val stickyJob = serviceScope.launch {
             try {
                 val outcome = controller.recoverUnfinishedRecordingSession()
                 if (outcome !is SessionStartOutcome.Started) {
@@ -291,8 +302,12 @@ class WaylineLocationForegroundService : Service() {
                     commandCoordinator.markStartCommandFinished(startSeq)
                 }
             } finally {
+                TrackingLifecycleCoordinator.shared.clearPendingStickyRecovery(stickyToken)
                 commandCoordinator.markStartCommandFinished(startSeq)
             }
+        }
+        stickyJob.invokeOnCompletion {
+            TrackingLifecycleCoordinator.shared.clearPendingStickyRecovery(stickyToken)
         }
         return START_STICKY
     }
@@ -449,6 +464,7 @@ class WaylineLocationForegroundService : Service() {
         const val EXTRA_PRIORITY = "com.wayline.gps.tracking.extra.PRIORITY"
         const val EXTRA_WAIT_FOR_ACCURATE_LOCATION = "com.wayline.gps.tracking.extra.WAIT_FOR_ACCURATE_LOCATION"
         const val EXTRA_CREATED_AT_MS = "com.wayline.gps.tracking.extra.CREATED_AT_MS"
+        const val EXTRA_START_DISPATCH_TOKEN = "com.wayline.gps.tracking.extra.START_DISPATCH_TOKEN"
 
         internal fun parseStartRequestFromIntent(intent: Intent): TrackingStartRequest? {
             val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)?.trim().orEmpty()
