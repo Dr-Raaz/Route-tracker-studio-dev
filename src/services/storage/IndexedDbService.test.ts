@@ -606,3 +606,53 @@ test('notification mute preference defaults to false and persists across Indexed
   service2.close();
 });
 
+test('recovery succeeds and computes chronological statistics for v1 journeys with out-of-order persisted samples', async () => {
+  const lockManager = new TestLockManager();
+  const ownership = new RecordingOwnership(() => lockManager);
+  const service = new IndexedDbService(nextDbName(), ownership);
+
+  const meta = makeMetadata('ooo-recovery', 'recording');
+  const s0 = makeSample(0, -122.45);
+  const s2 = makeSample(10_000, -122.448);
+  const s1Late = makeSample(5_000, -122.449);
+
+  await service.createRecording(meta);
+  await service.appendSampleAndMeta(meta.id, 0, start, s0, checkpoint(meta, [s0], start));
+  await service.appendSampleAndMeta(
+    meta.id,
+    1,
+    start + 10_000,
+    s2,
+    checkpoint(meta, [s0, s2], start + 10_000)
+  );
+  await service.appendSampleAndMeta(
+    meta.id,
+    2,
+    start + 12_000,
+    s1Late,
+    checkpoint(meta, [s0, s1Late, s2], start + 12_000)
+  );
+
+  const outcome = await service.recoverInterruptedJourneys();
+  assert.equal(outcome.failedRecoveries.length, 0);
+  assert.equal(outcome.recoveredJourneys.length, 1);
+
+  const recovered = outcome.recoveredJourneys[0];
+  assert.equal(recovered.status, 'interrupted');
+  assert.equal(recovered.sampleCount, 3);
+  assert.equal(recovered.endedAt, start + 12_000);
+
+  const expected = calculateJourneyStatistics(
+    [s0, s1Late, s2],
+    start,
+    start + 12_000,
+    CURRENT_STATISTICS_VERSION
+  );
+  assert.equal(recovered.distanceMeters, expected.distanceMeters);
+  assert.equal(recovered.filteredPointCount, expected.filteredPointCount);
+
+  const snapshot = await service.getJourneySnapshot(meta.id);
+  assert.deepEqual(snapshot?.rawSamples, [s0, s1Late, s2]);
+  service.close();
+});
+

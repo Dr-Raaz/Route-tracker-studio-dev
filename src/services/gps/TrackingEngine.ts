@@ -436,7 +436,8 @@ export class TrackingEngine {
       return;
     }
     const isInSessionManagedCatchUp =
-      this.managedWatchHandle !== null && sample.timestamp >= this.activeMeta.startedAt;
+      this.managedWatchHandle !== null &&
+      sample.timestamp >= this.activeMeta.startedAt - LIVE_GPS_MAX_AGE_MS;
     const sampleOutOfFreshnessWindow = isInSessionManagedCatchUp
       ? sample.timestamp > now + LIVE_GPS_FUTURE_TOLERANCE_MS
       : isGpsSampleOutOfFreshnessWindow(sample, now);
@@ -453,7 +454,57 @@ export class TrackingEngine {
     }
     if (this.seenAheadTimestamps.has(sample.timestamp)) return;
     const normalizedSample = clampFutureToleranceSample(sample, now);
-    if (this.state.latestSample && normalizedSample.timestamp <= this.state.latestSample.timestamp) return;
+
+    if (this.state.latestSample && normalizedSample.timestamp <= this.state.latestSample.timestamp) {
+      if (!this.managedWatchHandle) {
+        return;
+      }
+      // Managed provider (native Room database): duplicate timestamps are rejected, but strictly earlier out-of-order samples are incorporated
+      if (normalizedSample.timestamp === this.state.latestSample.timestamp) {
+        return;
+      }
+      const isDuplicateTimestamp = this.state.rawSamples.some(
+        (existing) => existing.timestamp === normalizedSample.timestamp
+      );
+      if (isDuplicateTimestamp) {
+        return;
+      }
+
+      // Out-of-order / late-arriving sample from Room: insert chronologically into rawSamples and recompute route & stats
+      const capturedAt = now;
+      this.lastSampleWallTime = capturedAt;
+      const insertIndex = this.state.rawSamples.findIndex((s) => s.timestamp > normalizedSample.timestamp);
+      const nextRaw = insertIndex === -1
+        ? [...this.state.rawSamples, normalizedSample]
+        : [...this.state.rawSamples.slice(0, insertIndex), normalizedSample, ...this.state.rawSamples.slice(insertIndex)];
+
+      const version = this.activeMeta.statisticsVersion ?? CURRENT_STATISTICS_VERSION;
+      const { accumulator: reseeded, statistics: stats } = IncrementalJourneyStats.fromSamples(
+        nextRaw,
+        this.activeMeta.startedAt,
+        now,
+        version
+      );
+      this.statsAccumulator = reseeded;
+
+      const checkpoint = applyJourneyStatistics(this.activeMeta, stats);
+      this.capturedSamples.push({ sample: normalizedSample, capturedAt, checkpoint });
+      this.activeMeta = checkpoint;
+      this.emit({
+        latestSample: this.state.latestSample,
+        rawSamples: nextRaw,
+        filteredPoints: stats.filteredPoints,
+        distanceMeters: stats.distanceMeters,
+        elapsedMs: stats.durationMs,
+        currentSpeedMps: this.state.latestSample.speed,
+        averageSpeedMps: stats.averageSpeedMps,
+        error: null,
+        isSignalLost: false,
+      });
+      void this.drainWrites().catch(() => {});
+      return;
+    }
+
     if (sample.timestamp > now) {
       this.seenAheadTimestamps.add(sample.timestamp);
     }
@@ -462,6 +513,8 @@ export class TrackingEngine {
     }
     const capturedAt = now;
     this.lastSampleWallTime = capturedAt;
+
+    // Normal chronological sample (99.99% of live updates)
     const { statistics: stats, acceptedPoint } = this.statsAccumulator.pushSample(normalizedSample, capturedAt);
     const checkpoint = applyJourneyStatistics(this.activeMeta, stats);
     this.capturedSamples.push({ sample: normalizedSample, capturedAt, checkpoint });
@@ -471,10 +524,15 @@ export class TrackingEngine {
       : this.state.filteredPoints;
     this.activeMeta = checkpoint;
     this.emit({
-      latestSample: normalizedSample, rawSamples: nextRaw, filteredPoints: nextFiltered,
-      distanceMeters: stats.distanceMeters, elapsedMs: stats.durationMs,
-      currentSpeedMps: normalizedSample.speed, averageSpeedMps: stats.averageSpeedMps,
-      error: null, isSignalLost: false,
+      latestSample: normalizedSample,
+      rawSamples: nextRaw,
+      filteredPoints: nextFiltered,
+      distanceMeters: stats.distanceMeters,
+      elapsedMs: stats.durationMs,
+      currentSpeedMps: normalizedSample.speed,
+      averageSpeedMps: stats.averageSpeedMps,
+      error: null,
+      isSignalLost: false,
     });
     void this.drainWrites().catch(() => {});
   }

@@ -258,9 +258,9 @@ export class IndexedDbService {
       };
       tx.oncomplete = () => {
         if (!metadata) return resolve(null);
-        records.sort((a, b) => metadata?.statisticsVersion === 0
-          ? (a.timestamp - b.timestamp) || ((a.id ?? 0) - (b.id ?? 0))
-          : (a.ordinal ?? a.id ?? 0) - (b.ordinal ?? b.id ?? 0));
+        records.sort((a, b) =>
+          (a.timestamp - b.timestamp) || ((a.ordinal ?? a.id ?? 0) - (b.ordinal ?? b.id ?? 0))
+        );
         resolve({ metadata, records, rawSamples: records.map((record) => record.sample) });
       };
       tx.onabort = () => reject(tx.error ?? new Error('Failed to load journey details.'));
@@ -774,10 +774,9 @@ export class IndexedDbService {
       }
 
       const version = snapshot.metadata.statisticsVersion ?? 0;
-      const orderedRecords =
-        version === 0
-          ? [...snapshot.records].sort((a, b) => (a.ordinal ?? a.id ?? 0) - (b.ordinal ?? b.id ?? 0))
-          : snapshot.records;
+      const orderedRecords = [...snapshot.records].sort(
+        (a, b) => (a.ordinal ?? a.id ?? 0) - (b.ordinal ?? b.id ?? 0)
+      );
       for (let index = 0; index < orderedRecords.length; index++) {
         const record = orderedRecords[index];
         if (!record || record.journeyId !== candidate.id) {
@@ -792,7 +791,7 @@ export class IndexedDbService {
         }
       }
 
-      const lastRecord = snapshot.records.at(-1);
+      const lastRecord = orderedRecords.at(-1);
       const boundary = snapshot.metadata.status === 'finalizing' &&
         Number.isFinite(snapshot.metadata.finalizationBoundary)
         ? snapshot.metadata.finalizationBoundary!

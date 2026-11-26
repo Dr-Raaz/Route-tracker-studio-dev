@@ -412,10 +412,10 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     let stopCompleted = false;
     let liveDeliveryOpen = true;
     let afterSampleId = 0;
-    let lastDeliveredTimestamp = 0;
     let lastObservedSampleCount = 0;
     let sawStartingState = false;
     const seenSampleIds = new Set<number>();
+    const seenTimestamps = new Set<number>();
 
     let pollTimerId: ReturnType<typeof setTimeout> | null = null;
     let inFlightPoll: Promise<void> | null = null;
@@ -443,7 +443,6 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
       if (seenSampleIds.has(raw.id)) {
         return;
       }
-      seenSampleIds.add(raw.id);
 
       const mapped = mapWaylineSampleToGpsSample(raw);
       const currentNow = this.now();
@@ -460,6 +459,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         !Number.isSafeInteger(mapped.timestamp) ||
         mapped.timestamp <= 0
       ) {
+        seenSampleIds.add(raw.id);
         callbacks.onError({
           code: 'INVALID_SAMPLE',
           message: 'Native tracking returned an invalid location measurement.',
@@ -469,27 +469,43 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
       }
 
       if (mapped.timestamp > currentNow + LIVE_GPS_FUTURE_TOLERANCE_MS) {
-        callbacks.onSample(mapped);
+        seenSampleIds.add(raw.id);
+        try {
+          callbacks.onSample(mapped);
+        } catch (error) {
+          seenSampleIds.delete(raw.id);
+          throw error;
+        }
         return;
       }
 
       const normalized = clampFutureToleranceSample(mapped, currentNow);
-      if (normalized.timestamp <= lastDeliveredTimestamp) {
+      if (seenTimestamps.has(normalized.timestamp)) {
+        seenSampleIds.add(raw.id);
         return;
       }
-      lastDeliveredTimestamp = normalized.timestamp;
-      callbacks.onSample(normalized);
+      seenSampleIds.add(raw.id);
+      seenTimestamps.add(normalized.timestamp);
+      try {
+        callbacks.onSample(normalized);
+      } catch (error) {
+        seenSampleIds.delete(raw.id);
+        seenTimestamps.delete(normalized.timestamp);
+        throw error;
+      }
     };
 
     const drainPages = async (allowDuringStop: boolean): Promise<void> => {
       const canContinue = () =>
         isCurrent() && (allowDuringStop ? !stopCompleted : liveDeliveryOpen && !stopping);
 
+      let cursor = afterSampleId;
+      const collectedSamples: WaylinePersistedSample[] = [];
       let hasMore = true;
       while (hasMore && canContinue()) {
         const page = await this.plugin.getSamples({
           sessionId,
-          afterSampleId,
+          afterSampleId: cursor,
           limit: this.pageLimit,
         });
 
@@ -500,24 +516,39 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
           return;
         }
 
-        let maxSeenId = afterSampleId;
+        let maxSeenId = cursor;
         for (const item of page.samples) {
           if (item.id > maxSeenId) {
             maxSeenId = item.id;
           }
         }
-        afterSampleId = Math.max(afterSampleId, page.nextAfterSampleId, maxSeenId);
+        const nextCursor = Math.max(cursor, page.nextAfterSampleId, maxSeenId);
+        collectedSamples.push(...page.samples);
+        if (nextCursor <= cursor && page.hasMore) {
+          break;
+        }
+        cursor = nextCursor;
 
-        const chronological = sortSamplesChronologically(page.samples);
+        hasMore = Boolean(page.hasMore);
+      }
+
+      if (!canContinue()) {
+        return;
+      }
+
+      if (collectedSamples.length > 0) {
+        const chronological = sortSamplesChronologically(collectedSamples);
         for (const sample of chronological) {
           if (!canContinue()) {
             return;
           }
           deliverSample(sample);
         }
-
-        hasMore = Boolean(page.hasMore);
       }
+
+      // Advance the persistent pagination cursor only after all drained pages
+      // have been delivered and accepted by the downstream consumer.
+      afterSampleId = Math.max(afterSampleId, cursor);
     };
 
     const runSingleFlightPoll = (allowDuringStop: boolean): Promise<void> => {
