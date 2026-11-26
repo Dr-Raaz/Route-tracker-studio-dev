@@ -31,7 +31,11 @@ export interface GpsError {
   nativeCode?: string;
 }
 
-export type GpsProviderKind = 'browser-geolocation' | 'dev-test-route' | 'capacitor-native';
+export type GpsProviderKind =
+  | 'browser-geolocation'
+  | 'dev-test-route'
+  | 'capacitor-native'
+  | 'android-fused-service';
 
 export interface GpsWatchOptions {
   targetIntervalMs: number;

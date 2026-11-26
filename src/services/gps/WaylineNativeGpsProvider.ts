@@ -55,6 +55,14 @@ export interface WaylineNativeGpsProviderOptions {
   subscribeVisibility?: (onVisible: () => void) => () => void;
 }
 
+export interface WaylineReattachWatchOptions {
+  sessionId: string;
+  initialAfterSampleId?: number;
+  seenNativeSampleIds?: Iterable<number>;
+  seenNativeSampleKeys?: Iterable<string>;
+  lastObservedSampleCount?: number;
+}
+
 interface ActiveSessionContext {
   generation: number;
   sessionId: string;
@@ -144,7 +152,9 @@ function canPromptNotifications(status: WaylinePermissionStatus): boolean {
   return status.notificationsRequiredByPlatform && isPromptableState(status.notifications);
 }
 
-function sortSamplesChronologically(samples: WaylinePersistedSample[]): WaylinePersistedSample[] {
+export function sortSamplesChronologically(
+  samples: WaylinePersistedSample[]
+): WaylinePersistedSample[] {
   return [...samples].sort((a, b) => {
     if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
     const ordA = a.ordinal ?? Number.MAX_SAFE_INTEGER;
@@ -361,6 +371,86 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     });
   }
 
+  async reattachManagedWatch(
+    options: WaylineReattachWatchOptions,
+    callbacks: GpsWatchCallbacks
+  ): Promise<ManagedGpsWatchHandle> {
+    if (!this.isNativePlatform()) {
+      throw normalizeWaylineError(
+        {
+          code: 'UNAVAILABLE',
+          message: 'Native tracking reattachment is only supported on native Android.',
+        },
+        this.now()
+      );
+    }
+
+    const sessionId = options.sessionId?.trim();
+    if (!sessionId) {
+      throw normalizeWaylineError(
+        {
+          code: 'INVALID_START_REQUEST',
+          message: 'A non-empty native sessionId is required to reattach.',
+        },
+        this.now()
+      );
+    }
+
+    const generation = ++this.activeGeneration;
+    if (this.activeSession) {
+      this.activeSession.dispose();
+      this.activeSession = null;
+    }
+
+    let status: WaylinePermissionStatus;
+    try {
+      status = await this.plugin.checkPermissions();
+    } catch (error) {
+      throw normalizeWaylineError(error, this.now());
+    }
+
+    if (generation !== this.activeGeneration) {
+      throw normalizeWaylineError(
+        {
+          code: 'SERVICE_START_FAILED',
+          message: 'Tracking reattachment was superseded before connecting.',
+        },
+        this.now()
+      );
+    }
+
+    if (!status.locationGranted) {
+      throw {
+        code: 'PERMISSION_DENIED',
+        message: 'Location permission was revoked. Allow location access to resume native tracking.',
+        timestamp: this.now(),
+        nativeCode: 'PERMISSION_MISSING',
+      } satisfies GpsError;
+    }
+
+    if (!status.locationServicesEnabled) {
+      throw {
+        code: 'POSITION_UNAVAILABLE',
+        message: 'Device location services are turned off. Enable Location in system settings.',
+        timestamp: this.now(),
+        nativeCode: 'LOCATION_ENGINE_FAILURE',
+      } satisfies GpsError;
+    }
+
+    return this.openManagedWatchSession(
+      {
+        mode: 'reattach',
+        generation,
+        sessionId,
+        initialAfterSampleId: Math.max(0, options.initialAfterSampleId ?? 0),
+        seenNativeSampleIds: options.seenNativeSampleIds,
+        seenNativeSampleKeys: options.seenNativeSampleKeys,
+        lastObservedSampleCount: Math.max(0, options.lastObservedSampleCount ?? 0),
+      },
+      callbacks
+    );
+  }
+
   async startManagedWatch(
     options: GpsWatchOptions,
     callbacks: GpsWatchCallbacks
@@ -409,17 +499,63 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     const sessionId = options.sessionId?.trim() || generateNativeSessionId();
     const sessionName = options.sessionName?.trim() || undefined;
     const createdAtMs = options.createdAtMs ?? this.now();
+
+    return this.openManagedWatchSession(
+      {
+        mode: 'start',
+        generation,
+        sessionId,
+        sessionName,
+        createdAtMs,
+        watchOptions: options,
+      },
+      callbacks
+    );
+  }
+
+  private async openManagedWatchSession(
+    setup:
+      | {
+          mode: 'start';
+          generation: number;
+          sessionId: string;
+          sessionName?: string;
+          createdAtMs: number;
+          watchOptions: GpsWatchOptions;
+        }
+      | {
+          mode: 'reattach';
+          generation: number;
+          sessionId: string;
+          initialAfterSampleId: number;
+          seenNativeSampleIds?: Iterable<number>;
+          seenNativeSampleKeys?: Iterable<string>;
+          lastObservedSampleCount: number;
+        },
+    callbacks: GpsWatchCallbacks
+  ): Promise<ManagedGpsWatchHandle> {
+    const { generation, sessionId } = setup;
     const listenerRegistry = createWaylineListenerRegistry();
 
     let disposed = false;
     let stopping = false;
     let stopCompleted = false;
     let liveDeliveryOpen = true;
-    let afterSampleId = 0;
-    let lastObservedSampleCount = 0;
+    let afterSampleId = setup.mode === 'reattach' ? setup.initialAfterSampleId : 0;
+    let lastObservedSampleCount = setup.mode === 'reattach' ? setup.lastObservedSampleCount : 0;
     let sawStartingState = false;
-    const seenSampleIds = new Set<number>();
+    const seenSampleIds = new Set<number>(
+      setup.mode === 'reattach' ? setup.seenNativeSampleIds : undefined
+    );
     const seenSampleKeys = new Set<string>();
+    if (setup.mode === 'reattach' && setup.seenNativeSampleKeys) {
+      for (const rawKey of setup.seenNativeSampleKeys) {
+        const normalized = normalizeNativeSampleKey(rawKey);
+        if (normalized !== null) {
+          seenSampleKeys.add(normalized);
+        }
+      }
+    }
 
     let pollTimerId: ReturnType<typeof setTimeout> | null = null;
     let inFlightPoll: Promise<void> | null = null;
@@ -921,68 +1057,124 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         throw normalizeWaylineError(
           {
             code: 'SERVICE_START_FAILED',
-            message: 'Tracking start was superseded before native service launch.',
+            message:
+              setup.mode === 'reattach'
+                ? 'Tracking reattachment was superseded before verifying native state.'
+                : 'Tracking start was superseded before native service launch.',
           },
           this.now()
         );
       }
 
-      const startResult = await this.plugin.startTracking({
-        sessionId,
-        sessionName,
-        source: 'gps',
-        createdAtMs,
-        locationConfig: buildLocationConfig(options),
-      });
-
-      if (!isCurrent()) {
-        await cleanupResources();
-        if (startResult.outcome === 'dispatched' || startResult.outcome === 'already_active') {
-          await this.plugin.stopTracking().catch(() => {});
-        }
-        throw normalizeWaylineError(
-          {
-            code: 'SERVICE_START_FAILED',
-            message: 'Tracking start was superseded during native service startup.',
-          },
-          this.now()
-        );
-      }
-
-      if (startResult.outcome === 'already_active') {
-        if (startResult.activeSessionId !== sessionId) {
+      if (setup.mode === 'reattach') {
+        const currentState = await this.plugin.getTrackingState();
+        if (!isCurrent()) {
           await cleanupResources();
           throw normalizeWaylineError(
             {
-              code: 'SESSION_CONFLICT',
-              message: `Tracking session '${startResult.activeSessionId}' is already active.`,
+              code: 'SERVICE_START_FAILED',
+              message: 'Tracking reattachment was superseded during state verification.',
             },
             this.now()
           );
         }
-      } else if (startResult.outcome === 'not_active') {
-        await cleanupResources();
-        throw normalizeWaylineError(
-          {
-            code: 'SERVICE_START_FAILED',
-            message: 'Native tracking service is not active.',
-          },
-          this.now()
-        );
-      } else if (startResult.outcome === 'dispatched') {
+
+        if (currentState.phase === 'error') {
+          await cleanupResources();
+          throw normalizeWaylineError(
+            currentState.lastError ?? {
+              code: 'SERVICE_START_FAILED',
+              message: 'Native tracking service is in an error state.',
+            },
+            this.now()
+          );
+        }
+
         if (
-          !(
-            startResult.started &&
-            startResult.state.activeSessionId === sessionId &&
-            startResult.state.phase === 'recording'
-          )
+          currentState.activeSessionId !== sessionId ||
+          (currentState.phase !== 'recording' && currentState.phase !== 'starting')
         ) {
+          await cleanupResources();
+          throw normalizeWaylineError(
+            {
+              code: 'SERVICE_START_FAILED',
+              message: `Native tracking session '${sessionId}' is no longer active (phase: ${currentState.phase}).`,
+            },
+            this.now()
+          );
+        }
+
+        lastObservedSampleCount = Math.max(
+          lastObservedSampleCount,
+          currentState.sampleCount ?? 0
+        );
+
+        if (currentState.phase === 'starting') {
           try {
-            await waitForStartRecording(startResult.state);
+            await waitForStartRecording(currentState);
           } catch (error) {
             await cleanupResources();
-            await this.plugin.stopTracking().catch(() => {});
             throw error;
+          }
+        }
+      } else {
+        const startResult = await this.plugin.startTracking({
+          sessionId,
+          sessionName: setup.sessionName,
+          source: 'gps',
+          createdAtMs: setup.createdAtMs,
+          locationConfig: buildLocationConfig(setup.watchOptions),
+        });
+
+        if (!isCurrent()) {
+          await cleanupResources();
+          if (startResult.outcome === 'dispatched' || startResult.outcome === 'already_active') {
+            await this.plugin.stopTracking().catch(() => {});
+          }
+          throw normalizeWaylineError(
+            {
+              code: 'SERVICE_START_FAILED',
+              message: 'Tracking start was superseded during native service startup.',
+            },
+            this.now()
+          );
+        }
+
+        if (startResult.outcome === 'already_active') {
+          if (startResult.activeSessionId !== sessionId) {
+            await cleanupResources();
+            throw normalizeWaylineError(
+              {
+                code: 'SESSION_CONFLICT',
+                message: `Tracking session '${startResult.activeSessionId}' is already active.`,
+              },
+              this.now()
+            );
+          }
+        } else if (startResult.outcome === 'not_active') {
+          await cleanupResources();
+          throw normalizeWaylineError(
+            {
+              code: 'SERVICE_START_FAILED',
+              message: 'Native tracking service is not active.',
+            },
+            this.now()
+          );
+        } else if (startResult.outcome === 'dispatched') {
+          if (
+            !(
+              startResult.started &&
+              startResult.state.activeSessionId === sessionId &&
+              startResult.state.phase === 'recording'
+            )
+          ) {
+            try {
+              await waitForStartRecording(startResult.state);
+            } catch (error) {
+              await cleanupResources();
+              await this.plugin.stopTracking().catch(() => {});
+              throw error;
+            }
           }
         }
       }
@@ -993,11 +1185,16 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
 
     if (!isCurrent()) {
       disposeImmediate();
-      await this.plugin.stopTracking().catch(() => {});
+      if (setup.mode === 'start') {
+        await this.plugin.stopTracking().catch(() => {});
+      }
       throw normalizeWaylineError(
         {
           code: 'SERVICE_START_FAILED',
-          message: 'Tracking start was cancelled before polling started.',
+          message:
+            setup.mode === 'reattach'
+              ? 'Tracking reattachment was cancelled before polling started.'
+              : 'Tracking start was cancelled before polling started.',
         },
         this.now()
       );

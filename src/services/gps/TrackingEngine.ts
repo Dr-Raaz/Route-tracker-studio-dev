@@ -22,9 +22,15 @@ import {
   IncrementalJourneyStats,
 } from '../../utils/journeyStats';
 import { formatDateShort } from '../../utils/format';
-import { indexedDbService, IndexedDbService, StorageConflictError } from '../storage/IndexedDbService';
+import {
+  indexedDbService,
+  IndexedDbService,
+  StorageConflictError,
+  type JourneySnapshot,
+} from '../storage/IndexedDbService';
 import { recordingOwnership, RecordingOwnership, type RecordingLockLease } from './RecordingOwnership';
 import { platformGpsProvider, devTestGpsProvider } from './GpsProvider';
+import { waylineNativeGpsProvider, WaylineNativeGpsProvider } from './WaylineNativeGpsProvider';
 import {
   clampFutureToleranceSample,
   LIVE_GPS_FUTURE_TOLERANCE_MS,
@@ -115,6 +121,14 @@ export interface TrackingEngineDependencies {
   now?: () => number;
 }
 
+export interface ReattachNativeRecordingOptions {
+  snapshot: JourneySnapshot;
+  nativeProvider?: WaylineNativeGpsProvider;
+  ownershipLease?: RecordingLockLease;
+  lastObservedSampleCount?: number;
+  isLocationAvailable?: boolean;
+}
+
 type Subscriber = (state: TrackingStateSnapshot) => void;
 const TARGET_RECORDING_INTERVAL_MS = 5000;
 
@@ -199,9 +213,12 @@ export class TrackingEngine {
   }
 
   async refreshPermission(useTestMode: boolean): Promise<GpsPermissionStatus> {
+    const isActiveRecording =
+      this.state.activeJourneyId !== null && this.state.phase === 'recording';
+    const effectiveTestMode = isActiveRecording ? this.state.isTestMode : useTestMode;
     try {
-      const status = await this.selectProvider(useTestMode).checkPermission();
-      this.emit({ permissionStatus: status, isTestMode: useTestMode });
+      const status = await this.selectProvider(effectiveTestMode).checkPermission();
+      this.emit({ permissionStatus: status, isTestMode: effectiveTestMode });
       return status;
     } catch (error) {
       this.emit({ permissionStatus: 'unknown', error: toGpsError(error) });
@@ -440,6 +457,246 @@ export class TrackingEngine {
         this.emit({ phase: 'error', permissionStatus, error: gpsErr });
       }
       return false;
+    } finally {
+      if (generation === this.sessionGeneration) this.startInFlight = false;
+    }
+  }
+
+  async reattachNativeRecording(options: ReattachNativeRecordingOptions): Promise<boolean> {
+    const { snapshot } = options;
+    const metadata = snapshot.metadata;
+    if (this.state.activeJourneyId === metadata.id && this.state.phase === 'recording') {
+      return true;
+    }
+    if (
+      this.startInFlight ||
+      this.state.activeJourneyId !== null ||
+      this.state.phase === 'recording' ||
+      this.state.phase === 'stopping'
+    ) {
+      return false;
+    }
+    if (metadata.status !== 'recording') {
+      throw new StorageConflictError(
+        `Cannot reattach native recording '${metadata.id}' with IndexedDB status '${metadata.status}'.`
+      );
+    }
+
+    this.startInFlight = true;
+    const generation = ++this.sessionGeneration;
+    const nativeProvider = options.nativeProvider ?? waylineNativeGpsProvider;
+    const acquiredSelfLease = options.ownershipLease ? null : await this.ownership.tryAcquire();
+    const effectiveLease = options.ownershipLease ?? acquiredSelfLease;
+
+    if (!effectiveLease) {
+      if (generation === this.sessionGeneration) this.startInFlight = false;
+      throw new Error(
+        'Another Route Tracker tab currently owns recording. Stop the recording there before resuming.'
+      );
+    }
+    if (acquiredSelfLease) {
+      this.pendingOwnershipLease = acquiredSelfLease;
+    }
+
+    let handle: ManagedGpsWatchHandle | null = null;
+    try {
+      if (generation !== this.sessionGeneration) {
+        if (acquiredSelfLease) await this.releasePendingOwnership(acquiredSelfLease);
+        return false;
+      }
+
+      const orderedByOrdinal = [...snapshot.records].sort(
+        (a, b) => (a.ordinal ?? a.id ?? 0) - (b.ordinal ?? b.id ?? 0)
+      );
+      const chronologicalRecords = [...snapshot.records].sort((a, b) =>
+        compareChronologicalRecords(
+          {
+            timestamp: a.timestamp,
+            nativeSampleId: a.nativeSampleId,
+            nativeOrdinal: a.nativeOrdinal,
+            sequence: a.ordinal ?? a.id ?? 0,
+          },
+          {
+            timestamp: b.timestamp,
+            nativeSampleId: b.nativeSampleId,
+            nativeOrdinal: b.nativeOrdinal,
+            sequence: b.ordinal ?? b.id ?? 0,
+          }
+        )
+      );
+
+      const seenNativeIds = new Set<number>();
+      const seenNativeKeys = new Set<string>();
+      let maxNativeSampleId = 0;
+
+      for (const record of orderedByOrdinal) {
+        if (record.nativeSampleId !== undefined) {
+          seenNativeIds.add(record.nativeSampleId);
+          if (record.nativeSampleId > maxNativeSampleId) {
+            maxNativeSampleId = record.nativeSampleId;
+          }
+        }
+        const normalizedKey = normalizeNativeSampleKey(record.nativeSampleKey);
+        if (normalizedKey !== null) {
+          seenNativeKeys.add(normalizedKey);
+        }
+      }
+
+      let managedBufferReady = false;
+      const bufferedManagedSamples: Array<{ sample: GpsSample; meta?: NativeSampleIdentity }> = [];
+      const bufferedManagedErrors: GpsError[] = [];
+
+      handle = await nativeProvider.reattachManagedWatch(
+        {
+          sessionId: metadata.id,
+          initialAfterSampleId: maxNativeSampleId,
+          seenNativeSampleIds: seenNativeIds,
+          seenNativeSampleKeys: seenNativeKeys,
+          lastObservedSampleCount: options.lastObservedSampleCount ?? 0,
+        },
+        {
+          onSample: (sample, meta) => {
+            if (!managedBufferReady) {
+              bufferedManagedSamples.push({ sample, meta });
+              return;
+            }
+            this.handleIncomingSample(sample, generation, meta);
+          },
+          onError: (error) => {
+            if (!managedBufferReady) {
+              bufferedManagedErrors.push(error);
+              return;
+            }
+            this.handleWatchError(error, generation);
+          },
+        }
+      );
+
+      if (generation !== this.sessionGeneration) {
+        handle.dispose();
+        handle = null;
+        if (acquiredSelfLease) await this.releasePendingOwnership(acquiredSelfLease);
+        return false;
+      }
+
+      const now = this.now();
+      const version =
+        metadata.statisticsVersion && metadata.statisticsVersion >= 1
+          ? metadata.statisticsVersion
+          : CURRENT_STATISTICS_VERSION;
+      const rawSamples = chronologicalRecords.map((record) => record.sample);
+      const { accumulator, statistics } = IncrementalJourneyStats.fromSamples(
+        rawSamples,
+        metadata.startedAt,
+        Math.max(metadata.startedAt, now),
+        version
+      );
+      const latestSample = rawSamples.at(-1) ?? null;
+      const permissionStatus = await nativeProvider.checkPermission().catch(() => 'unknown' as const);
+
+      const restoredMeta: JourneyMetadata = {
+        ...applyJourneyStatistics(metadata, statistics),
+        status: 'recording',
+        endedAt: null,
+        sampleRevision: orderedByOrdinal.length,
+        sampleCount: orderedByOrdinal.length,
+        statisticsVersion: version,
+        finalizationToken: null,
+      };
+
+      this.ownershipLease = effectiveLease;
+      this.pendingOwnershipLease = null;
+      this.activeMeta = restoredMeta;
+      this.statsAccumulator = accumulator;
+      this.persistedRevision = orderedByOrdinal.length;
+      this.capturedSamples = orderedByOrdinal.map((record) => ({
+        sample: record.sample,
+        capturedAt: record.capturedAt,
+        checkpoint: restoredMeta,
+        ...(record.nativeSampleId !== undefined
+          ? {
+              nativeMeta: {
+                nativeSampleId: record.nativeSampleId,
+                nativeOrdinal: record.nativeOrdinal ?? null,
+                nativeSampleKey: record.nativeSampleKey ?? '',
+              },
+            }
+          : {}),
+      }));
+      this.timelineEntries = chronologicalRecords.map((record, sequence) => ({
+        sample: record.sample,
+        sequence,
+        ...(record.nativeSampleId !== undefined
+          ? {
+              nativeMeta: {
+                nativeSampleId: record.nativeSampleId,
+                nativeOrdinal: record.nativeOrdinal ?? null,
+                nativeSampleKey: record.nativeSampleKey ?? '',
+              },
+            }
+          : {}),
+      }));
+      this.nextTimelineSequence = chronologicalRecords.length;
+      this.seenAheadTimestamps.clear();
+      this.seenNativeSampleIds = seenNativeIds;
+      this.seenNativeSampleKeys = seenNativeKeys;
+      this.callbackGateOpen = true;
+      this.activeWatchGeneration = generation;
+      this.stopInitiated = false;
+      this.lastSampleWallTime = now;
+      this.managedWatchHandle = handle;
+      this.stopWatchFn = () => handle?.dispose();
+
+      this.emit({
+        phase: 'recording',
+        permissionStatus,
+        activeJourneyId: metadata.id,
+        activeJourneyName: metadata.name,
+        source: 'gps',
+        startedAt: metadata.startedAt,
+        elapsedMs: statistics.durationMs,
+        distanceMeters: statistics.distanceMeters,
+        currentSpeedMps: latestSample?.speed ?? null,
+        averageSpeedMps: statistics.averageSpeedMps,
+        latestSample,
+        rawSamples,
+        filteredPoints: statistics.filteredPoints,
+        persistedSampleCount: orderedByOrdinal.length,
+        persistenceError: null,
+        finalizationPending: false,
+        error: null,
+        isSignalLost: options.isLocationAvailable === false,
+        isTestMode: false,
+      });
+
+      this.startTimers();
+      managedBufferReady = true;
+      for (const buffered of bufferedManagedSamples) {
+        this.handleIncomingSample(buffered.sample, generation, buffered.meta);
+      }
+      for (const bufferedError of bufferedManagedErrors) {
+        this.handleWatchError(bufferedError, generation);
+      }
+      await this.drainWrites();
+      return true;
+    } catch (error) {
+      if (handle) {
+        handle.dispose();
+        handle = null;
+      }
+      if (acquiredSelfLease && this.pendingOwnershipLease === acquiredSelfLease) {
+        await this.releasePendingOwnership(acquiredSelfLease).catch(() => {});
+      }
+      const gpsErr = toGpsError(error);
+      const permissionStatus =
+        gpsErr.code === 'PERMISSION_DENIED'
+          ? 'denied'
+          : await nativeProvider.checkPermission().catch(() => 'unknown' as const);
+      this.emit({
+        permissionStatus,
+        error: gpsErr,
+      });
+      throw error;
     } finally {
       if (generation === this.sessionGeneration) this.startInFlight = false;
     }
