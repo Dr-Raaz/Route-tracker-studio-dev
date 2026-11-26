@@ -12,6 +12,7 @@ import type {
   GpsWatchOptions,
 } from '../../types/gps';
 import { clampFutureToleranceSample, LIVE_GPS_FUTURE_TOLERANCE_MS } from '../../utils/liveGpsValidation';
+import { waylineNativeGpsProvider, WaylineNativeGpsProvider } from './WaylineNativeGpsProvider';
 
 const BackgroundGeolocation = registerPlugin<BackgroundGeolocationPlugin>('BackgroundGeolocation');
 
@@ -485,6 +486,37 @@ class SharedGpsProvider implements GpsProvider {
 const selectedGpsProvider: GpsProvider = Capacitor.isNativePlatform()
   ? capacitorNativeGpsProvider
   : browserGeolocationProvider;
+
+export type PlatformGpsProviderMode =
+  | 'default'
+  | 'capacitor-legacy'
+  | 'wayline-native'
+  | 'browser';
+
+export function selectPlatformGpsProvider(
+  mode: PlatformGpsProviderMode = 'default'
+): GpsProvider {
+  switch (mode) {
+    case 'wayline-native':
+      return Capacitor.isNativePlatform() ? waylineNativeGpsProvider : browserGeolocationProvider;
+    case 'capacitor-legacy':
+      return Capacitor.isNativePlatform() ? capacitorNativeGpsProvider : browserGeolocationProvider;
+    case 'browser':
+      return browserGeolocationProvider;
+    case 'default':
+    default:
+      return selectedGpsProvider;
+  }
+}
+
+export function createPlatformGpsProvider(
+  mode: PlatformGpsProviderMode = 'default'
+): GpsProvider {
+  const provider = selectPlatformGpsProvider(mode);
+  return provider === waylineNativeGpsProvider ? provider : new SharedGpsProvider(provider);
+}
+
+export { waylineNativeGpsProvider, WaylineNativeGpsProvider };
 
 export const platformGpsProvider: GpsProvider = new SharedGpsProvider(selectedGpsProvider);
 

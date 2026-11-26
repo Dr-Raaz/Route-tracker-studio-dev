@@ -167,6 +167,14 @@ data class BatchSampleInsertResult(
     val totalSessionSampleCount: Int
 )
 
+data class GpsSamplePage(
+    val sessionId: String,
+    val afterSampleId: Long,
+    val nextAfterSampleId: Long,
+    val hasMore: Boolean,
+    val samples: List<GpsSampleRecord>
+)
+
 sealed class TrackingStorageException(
     message: String,
     cause: Throwable? = null

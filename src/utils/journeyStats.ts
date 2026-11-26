@@ -118,6 +118,25 @@ export class IncrementalJourneyStats {
     this.version = version;
   }
 
+  static fromSamples(
+    rawSamples: GpsSample[],
+    startedAt: number,
+    lifecycleBoundary: number,
+    version = CURRENT_STATISTICS_VERSION
+  ): { accumulator: IncrementalJourneyStats; statistics: JourneyStatistics } {
+    const accumulator = new IncrementalJourneyStats(startedAt, version);
+    const statistics = calculateJourneyStatistics(rawSamples, startedAt, lifecycleBoundary, version);
+    accumulator.sampleCount = statistics.sampleCount;
+    accumulator.filteredPoints = statistics.filteredPoints.slice();
+    accumulator.lastFilteredPoint = accumulator.filteredPoints.at(-1);
+    accumulator.cachedPreviewCoordinates = statistics.previewCoordinates.slice();
+    accumulator.distanceMeters = statistics.distanceMeters;
+    accumulator.maxSpeedMps = statistics.maxSpeedMps;
+    accumulator.startLocation = statistics.startLocation;
+    accumulator.endLocation = statistics.endLocation;
+    return { accumulator, statistics };
+  }
+
   pushSample(
     sample: GpsSample,
     lifecycleBoundary: number

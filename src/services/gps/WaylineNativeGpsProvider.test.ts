@@ -1,0 +1,1442 @@
+import 'fake-indexeddb/auto';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { PluginListenerHandle } from '@capacitor/core';
+import type { GpsError, GpsSample, GpsWatchCallbacks } from '../../types/gps';
+import { IndexedDbService } from '../storage/IndexedDbService';
+import { RecordingOwnership, type WebLockManagerLike } from './RecordingOwnership';
+import { TrackingEngine } from './TrackingEngine';
+import { calculateJourneyStatistics, CURRENT_STATISTICS_VERSION } from '../../utils/journeyStats';
+import {
+  browserGeolocationProvider,
+  capacitorNativeGpsProvider,
+  devTestGpsProvider,
+  platformGpsProvider,
+  selectPlatformGpsProvider,
+} from './GpsProvider';
+import {
+  createWaylineListenerRegistry,
+  mapWaylinePermissionStatus,
+  normalizeWaylineError,
+  type WaylineGetSamplesOptions,
+  type WaylineGetSamplesResult,
+  type WaylinePermissionAlias,
+  type WaylinePermissionStatus,
+  type WaylinePersistedSample,
+  type WaylineStartTrackingOptions,
+  type WaylineStartTrackingResult,
+  type WaylineStopTrackingResult,
+  type WaylineTrackingErrorEvent,
+  type WaylineTrackingPluginInterface,
+  type WaylineTrackingStateSnapshot,
+} from './WaylineTrackingPlugin';
+import { WaylineNativeGpsProvider } from './WaylineNativeGpsProvider';
+
+let dbCounter = 0;
+const nextDbName = () => `wayline-native-test-${Date.now()}-${++dbCounter}`;
+
+class TestLockManager implements WebLockManagerLike {
+  private held = false;
+
+  async request<T>(
+    _name: string,
+    _options: { mode: 'exclusive'; ifAvailable: true },
+    callback: (lock: Lock | null) => T | PromiseLike<T>
+  ): Promise<T> {
+    if (this.held) return callback(null);
+    this.held = true;
+    try {
+      return await callback({} as Lock);
+    } finally {
+      this.held = false;
+    }
+  }
+}
+
+function makeSample(index: number, baseTime: number, intervalMs = 5000): GpsSample {
+  return {
+    latitude: 37.8 + index * 0.0001,
+    longitude: -122.45 + index * 0.0001,
+    timestamp: baseTime + index * intervalMs,
+    accuracy: 5,
+    altitude: 12,
+    speed: 2.5,
+    heading: 90,
+  };
+}
+
+function makePersistedSample(
+  id: number,
+  sessionId: string,
+  timestamp: number,
+  index: number
+): WaylinePersistedSample {
+  return {
+    id,
+    sessionId,
+    ordinal: index,
+    sampleKey: `k-${id}`,
+    latitude: 37.8 + index * 0.0001,
+    longitude: -122.45 + index * 0.0001,
+    timestamp,
+    capturedAt: timestamp + 10,
+    elapsedRealtimeNanos: id * 1_000_000_000,
+    accuracy: 5,
+    altitude: 14,
+    verticalAccuracy: 3,
+    speed: 2.5,
+    speedAccuracy: 0.4,
+    bearing: 88,
+    bearingAccuracy: 5,
+    provider: 'fused',
+    source: 'gps',
+    isMock: false,
+  };
+}
+
+class FakeWaylineTrackingPlugin implements WaylineTrackingPluginInterface {
+  permissionStatus: WaylinePermissionStatus = {
+    fineLocation: 'granted',
+    coarseLocation: 'granted',
+    locationGranted: true,
+    notifications: 'granted',
+    notificationsRequiredByPlatform: true,
+    locationServicesEnabled: true,
+  };
+  requestedPermissionCalls: Array<WaylinePermissionAlias[] | undefined> = [];
+  permissionRequestOutcome: WaylinePermissionStatus | null = null;
+
+  state: WaylineTrackingStateSnapshot = {
+    phase: 'idle',
+    activeSessionId: null,
+    sampleCount: 0,
+    lastSampleTimestampMs: null,
+    isLocationAvailable: true,
+    lastError: null,
+  };
+
+  startCalls: WaylineStartTrackingOptions[] = [];
+  stopCalls = 0;
+  getSamplesCalls: WaylineGetSamplesOptions[] = [];
+  inFlightGetSamplesCount = 0;
+  maxConcurrentGetSamplesCount = 0;
+
+  readonly samplesBySession = new Map<string, WaylinePersistedSample[]>();
+
+  private stateListeners = new Set<(state: WaylineTrackingStateSnapshot) => void>();
+  private errorListeners = new Set<(error: WaylineTrackingErrorEvent) => void>();
+  public removedListenersCount = 0;
+
+  onStartTracking?: (
+    options: WaylineStartTrackingOptions
+  ) => Promise<WaylineStartTrackingResult> | WaylineStartTrackingResult;
+  onStopTracking?: () => Promise<WaylineStopTrackingResult> | WaylineStopTrackingResult;
+  onGetSamples?: (
+    options: WaylineGetSamplesOptions
+  ) => Promise<WaylineGetSamplesResult> | WaylineGetSamplesResult;
+
+  get activeStateListenerCount(): number {
+    return this.stateListeners.size;
+  }
+
+  get activeErrorListenerCount(): number {
+    return this.errorListeners.size;
+  }
+
+  emitState(snapshot: WaylineTrackingStateSnapshot): void {
+    this.state = snapshot;
+    for (const listener of [...this.stateListeners]) {
+      listener(snapshot);
+    }
+  }
+
+  emitError(event: WaylineTrackingErrorEvent): void {
+    for (const listener of [...this.errorListeners]) {
+      listener(event);
+    }
+  }
+
+  pushSample(sessionId: string, sample: WaylinePersistedSample): void {
+    const existing = this.samplesBySession.get(sessionId) ?? [];
+    existing.push(sample);
+    this.samplesBySession.set(sessionId, existing);
+  }
+
+  async checkPermissions(): Promise<WaylinePermissionStatus> {
+    return { ...this.permissionStatus };
+  }
+
+  async requestPermissions(options?: {
+    permissions?: WaylinePermissionAlias[];
+  }): Promise<WaylinePermissionStatus> {
+    this.requestedPermissionCalls.push(options?.permissions);
+    if (this.permissionRequestOutcome) {
+      this.permissionStatus = { ...this.permissionRequestOutcome };
+    }
+    return { ...this.permissionStatus };
+  }
+
+  async startTracking(
+    options: WaylineStartTrackingOptions
+  ): Promise<WaylineStartTrackingResult> {
+    this.startCalls.push(options);
+    if (this.onStartTracking) {
+      return this.onStartTracking(options);
+    }
+    if (!this.samplesBySession.has(options.sessionId)) {
+      this.samplesBySession.set(options.sessionId, []);
+    }
+    this.state = {
+      phase: 'recording',
+      activeSessionId: options.sessionId,
+      sampleCount: this.samplesBySession.get(options.sessionId)?.length ?? 0,
+      lastSampleTimestampMs: null,
+      isLocationAvailable: true,
+      lastError: null,
+    };
+    return {
+      dispatched: true,
+      started: true,
+      alreadyActive: false,
+      outcome: 'dispatched',
+      sessionId: options.sessionId,
+      sessionName: options.sessionName ?? 'GPS Journey',
+      state: { ...this.state },
+    };
+  }
+
+  async stopTracking(): Promise<WaylineStopTrackingResult> {
+    this.stopCalls++;
+    if (this.onStopTracking) {
+      return this.onStopTracking();
+    }
+    this.state = {
+      phase: 'idle',
+      activeSessionId: null,
+      sampleCount: 0,
+      lastSampleTimestampMs: null,
+      isLocationAvailable: true,
+      lastError: null,
+    };
+    return {
+      stopped: true,
+      outcome: 'dispatched',
+      state: { ...this.state },
+    };
+  }
+
+  async getTrackingState(): Promise<WaylineTrackingStateSnapshot> {
+    return { ...this.state };
+  }
+
+  async getSamples(options: WaylineGetSamplesOptions): Promise<WaylineGetSamplesResult> {
+    this.getSamplesCalls.push(options);
+    this.inFlightGetSamplesCount++;
+    if (this.inFlightGetSamplesCount > this.maxConcurrentGetSamplesCount) {
+      this.maxConcurrentGetSamplesCount = this.inFlightGetSamplesCount;
+    }
+    try {
+      if (this.onGetSamples) {
+        return await this.onGetSamples(options);
+      }
+      return this.defaultGetSamples(options);
+    } finally {
+      this.inFlightGetSamplesCount--;
+    }
+  }
+
+  defaultGetSamples(options: WaylineGetSamplesOptions): WaylineGetSamplesResult {
+    const all = this.samplesBySession.get(options.sessionId);
+    if (!all) {
+      const err = new Error(`Tracking session '${options.sessionId}' does not exist.`);
+      (err as unknown as { code: string }).code = 'SESSION_NOT_FOUND';
+      throw err;
+    }
+    const afterId = options.afterSampleId ?? 0;
+    const limit = options.limit ?? 100;
+    const filtered = all.filter((s) => s.id > afterId).sort((a, b) => a.id - b.id);
+    const page = filtered.slice(0, limit);
+    const hasMore = filtered.length > limit;
+    const nextAfterSampleId = page.reduce((max, s) => Math.max(max, s.id), afterId);
+    return {
+      sessionId: options.sessionId,
+      afterSampleId: afterId,
+      nextAfterSampleId,
+      hasMore,
+      count: page.length,
+      samples: page,
+    };
+  }
+
+  async addListener(
+    eventName: 'trackingStateChanged',
+    listenerFunc: (state: WaylineTrackingStateSnapshot) => void
+  ): Promise<PluginListenerHandle>;
+  async addListener(
+    eventName: 'trackingError',
+    listenerFunc: (error: WaylineTrackingErrorEvent) => void
+  ): Promise<PluginListenerHandle>;
+  async addListener(
+    eventName: 'trackingStateChanged' | 'trackingError',
+    listenerFunc:
+      | ((state: WaylineTrackingStateSnapshot) => void)
+      | ((error: WaylineTrackingErrorEvent) => void)
+  ): Promise<PluginListenerHandle> {
+    if (eventName === 'trackingStateChanged') {
+      const fn = listenerFunc as (state: WaylineTrackingStateSnapshot) => void;
+      this.stateListeners.add(fn);
+      return {
+        remove: async () => {
+          if (this.stateListeners.delete(fn)) {
+            this.removedListenersCount++;
+          }
+        },
+      };
+    }
+    const fn = listenerFunc as (error: WaylineTrackingErrorEvent) => void;
+    this.errorListeners.add(fn);
+    return {
+      remove: async () => {
+        if (this.errorListeners.delete(fn)) {
+          this.removedListenersCount++;
+        }
+      },
+    };
+  }
+
+  async removeAllListeners(): Promise<void> {
+    this.removedListenersCount += this.stateListeners.size + this.errorListeners.size;
+    this.stateListeners.clear();
+    this.errorListeners.clear();
+  }
+}
+
+test('WaylineTrackingPlugin permission mapping and native error normalization preserve granularity and nativeCode', () => {
+  assert.equal(
+    mapWaylinePermissionStatus({
+      fineLocation: 'granted',
+      coarseLocation: 'granted',
+      locationGranted: true,
+      notifications: 'granted',
+      notificationsRequiredByPlatform: true,
+      locationServicesEnabled: true,
+    }),
+    'granted'
+  );
+
+  assert.equal(
+    mapWaylinePermissionStatus({
+      fineLocation: 'denied',
+      coarseLocation: 'granted',
+      locationGranted: true,
+      notifications: 'denied',
+      notificationsRequiredByPlatform: true,
+      locationServicesEnabled: true,
+    }),
+    'approximate'
+  );
+
+  assert.equal(
+    mapWaylinePermissionStatus({
+      fineLocation: 'denied',
+      coarseLocation: 'denied',
+      locationGranted: false,
+      notifications: 'denied',
+      notificationsRequiredByPlatform: false,
+      locationServicesEnabled: true,
+    }),
+    'denied'
+  );
+
+  assert.equal(
+    mapWaylinePermissionStatus({
+      fineLocation: 'prompt-with-rationale',
+      coarseLocation: 'prompt',
+      locationGranted: false,
+      notifications: 'prompt',
+      notificationsRequiredByPlatform: true,
+      locationServicesEnabled: true,
+    }),
+    'prompt'
+  );
+
+  const fgRestricted = normalizeWaylineError(
+    {
+      code: 'FOREGROUND_START_NOT_ALLOWED',
+      message: 'App must be in foreground to start location service.',
+    },
+    12345
+  );
+  assert.equal(fgRestricted.code, 'POSITION_UNAVAILABLE');
+  assert.equal(fgRestricted.nativeCode, 'FOREGROUND_START_NOT_ALLOWED');
+  assert.equal(fgRestricted.timestamp, 12345);
+
+  const permMissing = normalizeWaylineError(
+    {
+      message: 'Permission missing',
+      data: { error: { code: 'PERMISSION_MISSING', message: 'Grant location permission.' } },
+    },
+    12346
+  );
+  assert.equal(permMissing.code, 'PERMISSION_DENIED');
+  assert.equal(permMissing.nativeCode, 'PERMISSION_MISSING');
+  assert.equal(permMissing.message, 'Grant location permission.');
+
+  const conflict = normalizeWaylineError({
+    code: 'SESSION_CONFLICT',
+    message: "Tracking session 'other-id' is already active.",
+  });
+  assert.equal(conflict.code, 'UNKNOWN');
+  assert.equal(conflict.nativeCode, 'SESSION_CONFLICT');
+});
+
+test('WaylineNativeGpsProvider requests location and Android 13+ notifications without background location permission', async () => {
+  const plugin = new FakeWaylineTrackingPlugin();
+  plugin.permissionStatus = {
+    fineLocation: 'prompt',
+    coarseLocation: 'prompt',
+    locationGranted: false,
+    notifications: 'prompt',
+    notificationsRequiredByPlatform: true,
+    locationServicesEnabled: true,
+  };
+  plugin.permissionRequestOutcome = {
+    fineLocation: 'denied',
+    coarseLocation: 'granted',
+    locationGranted: true,
+    notifications: 'denied',
+    notificationsRequiredByPlatform: true,
+    locationServicesEnabled: true,
+  };
+
+  const baseTime = Date.now() - 10_000;
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, baseTime),
+    pollIntervalMs: 40,
+  });
+
+  assert.equal(provider.supportsReliableBackgroundTracking, true);
+  assert.equal(await provider.checkPermission(), 'prompt');
+
+  const handle = await provider.startManagedWatch(
+    {
+      targetIntervalMs: 5000,
+      highAccuracy: true,
+      background: true,
+      sessionId: 'sess-perm-1',
+    },
+    { onSample: () => {}, onError: () => {} }
+  );
+
+  assert.deepEqual(plugin.requestedPermissionCalls, [['location', 'notifications']]);
+  assert.equal(await provider.checkPermission(), 'approximate');
+
+  // Ensure ACCESS_BACKGROUND_LOCATION was never requested
+  const flattened = plugin.requestedPermissionCalls.flat();
+  assert.equal(flattened.includes('backgroundLocation' as WaylinePermissionAlias), false);
+
+  await handle.stopAndDrain();
+  handle.dispose();
+});
+
+test('TrackingEngine with WaylineNativeGpsProvider avoids orphaned IndexedDB recordings on native start failures', async (t) => {
+  const baseTime = Date.now() - 10_000;
+  const locks = new TestLockManager();
+  const storage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
+  const ownership = new RecordingOwnership(() => locks);
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, baseTime),
+    pollIntervalMs: 50,
+  });
+
+  const engine = new TrackingEngine({ storage, ownership, liveProvider: provider });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  const errorCodes = [
+    'FOREGROUND_START_NOT_ALLOWED',
+    'PERMISSION_MISSING',
+    'SESSION_CONFLICT',
+    'LOCATION_ENGINE_FAILURE',
+  ] as const;
+
+  for (const nativeCode of errorCodes) {
+    plugin.onStartTracking = () => {
+      const err = new Error(`Native start rejected: ${nativeCode}`);
+      (err as unknown as { code: string }).code = nativeCode;
+      throw err;
+    };
+
+    const started = await engine.startTracking({ useTestMode: false });
+    assert.equal(started, false);
+    const snap = engine.getSnapshot();
+    assert.equal(snap.phase, 'error');
+    assert.equal(snap.activeJourneyId, null);
+    assert.equal(snap.error?.nativeCode, nativeCode);
+    assert.equal((await storage.listJourneys()).length, 0);
+
+    const lease = await ownership.tryAcquire();
+    assert.ok(lease, `Ownership lock must be released after ${nativeCode}`);
+    await lease.release();
+    assert.equal(plugin.activeStateListenerCount, 0);
+    assert.equal(plugin.activeErrorListenerCount, 0);
+  }
+});
+
+test('WaylineNativeGpsProvider confirms dispatched startup via trackingStateChanged, aligns session IDs, paginates Room cursor, handles empty pages, deduplicates, and sorts out-of-order samples', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const storage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
+  const ownership = new RecordingOwnership(() => locks);
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  plugin.onStartTracking = (options) => {
+    plugin.samplesBySession.set(options.sessionId, []);
+    plugin.state = {
+      phase: 'starting',
+      activeSessionId: options.sessionId,
+      sampleCount: 0,
+      lastSampleTimestampMs: null,
+      isLocationAvailable: true,
+      lastError: null,
+    };
+    setTimeout(() => {
+      plugin.emitState({
+        phase: 'recording',
+        activeSessionId: options.sessionId,
+        sampleCount: 0,
+        lastSampleTimestampMs: null,
+        isLocationAvailable: true,
+        lastError: null,
+      });
+    }, 15);
+    return {
+      dispatched: true,
+      started: false,
+      alreadyActive: false,
+      outcome: 'dispatched',
+      sessionId: options.sessionId,
+      sessionName: options.sessionName ?? 'GPS Journey',
+      state: { ...plugin.state },
+    };
+  };
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    pollIntervalMs: 30,
+    pageLimit: 2,
+    now: () => fakeNow,
+  });
+
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  const started = await engine.startTracking({ useTestMode: false, customName: 'Native Paginated Run' });
+  assert.equal(started, true);
+  const activeJourneyId = engine.getSnapshot().activeJourneyId!;
+  assert.ok(activeJourneyId);
+  assert.equal(plugin.startCalls[0].sessionId, activeJourneyId);
+
+  // Advance clock & insert multi-page out-of-order timestamps + distinct same-timestamp records + duplicate ID re-poll
+  fakeNow += 25_000;
+  // Page 1 (limit=2): id 1 (t+10s), id 2 (t+5s) -> out-of-order within page, sorted to t+5s then t+10s
+  plugin.pushSample(activeJourneyId, makePersistedSample(1, activeJourneyId, fakeNow - 15_000, 2));
+  plugin.pushSample(activeJourneyId, makePersistedSample(2, activeJourneyId, fakeNow - 20_000, 1));
+  // Page 2 (limit=2): id 3 (t+15s) and id 4 (t+15s with distinct id/ordinal/sampleKey), id 5 (t+20s)
+  plugin.pushSample(activeJourneyId, makePersistedSample(3, activeJourneyId, fakeNow - 10_000, 3));
+  plugin.pushSample(activeJourneyId, makePersistedSample(4, activeJourneyId, fakeNow - 10_000, 4));
+  plugin.pushSample(activeJourneyId, makePersistedSample(5, activeJourneyId, fakeNow - 5_000, 5));
+
+  plugin.emitState({
+    phase: 'recording',
+    activeSessionId: activeJourneyId,
+    sampleCount: 5,
+    lastSampleTimestampMs: fakeNow - 5_000,
+    isLocationAvailable: true,
+    lastError: null,
+  });
+
+  // Wait for multi-page drain (initial + ids 1..5 = 6 samples)
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Timed out waiting for paginated samples')), 1500);
+    const unsub = engine.subscribe((snap) => {
+      if (snap.rawSamples.length >= 6) {
+        clearTimeout(timeout);
+        unsub();
+        resolve();
+      }
+    });
+  });
+
+  // Also allow an empty poll cycle (`samples: [], hasMore: false`)
+  await new Promise((r) => setTimeout(r, 45));
+
+  // Final stop triggers native stop -> waits for idle -> final drain
+  fakeNow += 5_000;
+  let releaseStop!: () => void;
+  plugin.onStopTracking = async () => {
+    plugin.emitState({
+      phase: 'stopping',
+      activeSessionId: activeJourneyId,
+      sampleCount: 5,
+      lastSampleTimestampMs: fakeNow - 10_000,
+      isLocationAvailable: true,
+      lastError: null,
+    });
+    // Native service flushes one final sample (id 6) before reaching idle
+    setTimeout(() => {
+      plugin.pushSample(activeJourneyId, makePersistedSample(6, activeJourneyId, fakeNow, 6));
+      plugin.emitState({
+        phase: 'idle',
+        activeSessionId: null,
+        sampleCount: 0,
+        lastSampleTimestampMs: null,
+        isLocationAvailable: true,
+        lastError: null,
+      });
+      releaseStop?.();
+    }, 20);
+    return {
+      stopped: true,
+      outcome: 'dispatched',
+      state: { ...plugin.state },
+    };
+  };
+
+  const stopPromise = engine.stopTracking();
+  await new Promise<void>((r) => {
+    releaseStop = r;
+  });
+
+  const saved = await stopPromise;
+  assert.ok(saved);
+  assert.equal(saved.id, activeJourneyId);
+  assert.equal(saved.status, 'completed');
+  // Initial (1) + 5 distinct chronological Room samples (id 2, 1, 3, 4, 5) + final drained (id 6) = 7
+  assert.equal(saved.sampleCount, 7);
+  assert.deepEqual(
+    saved.rawSamples.map((s) => s.timestamp),
+    [
+      1_800_000_000_000,
+      1_800_000_005_000,
+      1_800_000_010_000,
+      1_800_000_015_000,
+      1_800_000_015_000,
+      1_800_000_020_000,
+      1_800_000_030_000,
+    ]
+  );
+  assert.equal(plugin.activeStateListenerCount, 0);
+  assert.equal(plugin.activeErrorListenerCount, 0);
+});
+
+test('WaylineNativeGpsProvider catches up Room samples older than 120s after WebView background suspension', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const storage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
+  const ownership = new RecordingOwnership(() => locks);
+  const plugin = new FakeWaylineTrackingPlugin();
+  const resumeHolder: { trigger: (() => void) | null } = { trigger: null };
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    pollIntervalMs: 10_000, // Long poll interval; catch-up relies on visibility resume + final drain
+    now: () => fakeNow,
+    subscribeVisibility: (onVisible) => {
+      resumeHolder.trigger = onVisible;
+      return () => {
+        resumeHolder.trigger = null;
+      };
+    },
+  });
+
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  assert.equal(await engine.startTracking({ useTestMode: false }), true);
+  const sessionId = engine.getSnapshot().activeJourneyId!;
+
+  // Simulate 5 minutes passing while WebView was suspended in background
+  const sessionStart = fakeNow;
+  fakeNow += 300_000;
+  plugin.pushSample(sessionId, makePersistedSample(1, sessionId, sessionStart + 30_000, 1));
+  plugin.pushSample(sessionId, makePersistedSample(2, sessionId, sessionStart + 120_000, 2));
+  plugin.pushSample(sessionId, makePersistedSample(3, sessionId, sessionStart + 240_000, 3));
+
+  resumeHolder.trigger?.();
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for catch-up samples')), 1500);
+    const unsub = engine.subscribe((snap) => {
+      if (snap.rawSamples.length === 4) {
+        clearTimeout(timer);
+        unsub();
+        resolve();
+      }
+    });
+  });
+
+  assert.equal(engine.getSnapshot().error, null);
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.sampleCount, 4);
+});
+
+test('WaylineNativeGpsProvider guarantees single-flight non-overlapping polls, listener cleanup across re-registration, and stale session isolation', async () => {
+  const fakeNow = 1_800_000_000_000;
+  const plugin = new FakeWaylineTrackingPlugin();
+  const visibilityHolder: { trigger: (() => void) | null } = { trigger: null };
+
+  let releaseSlowPoll!: () => void;
+  let slowPollGate: Promise<void> | null = new Promise<void>((resolve) => {
+    releaseSlowPoll = resolve;
+  });
+
+  plugin.onGetSamples = async (options) => {
+    if (slowPollGate) {
+      const gate = slowPollGate;
+      slowPollGate = null;
+      await gate;
+    }
+    return {
+      sessionId: options.sessionId,
+      afterSampleId: options.afterSampleId ?? 0,
+      nextAfterSampleId: 1,
+      hasMore: false,
+      count: 1,
+      samples: [makePersistedSample(1, options.sessionId, fakeNow + 5000, 1)],
+    };
+  };
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    pollIntervalMs: 15,
+    now: () => fakeNow + 20_000,
+    subscribeVisibility: (onVisible) => {
+      visibilityHolder.trigger = onVisible;
+      return () => {
+        visibilityHolder.trigger = null;
+      };
+    },
+  });
+
+  const sessionASamples: GpsSample[] = [];
+  const callbacksA: GpsWatchCallbacks = {
+    onSample: (s) => sessionASamples.push(s),
+    onError: () => {},
+  };
+
+  const handleA = await provider.startManagedWatch(
+    { targetIntervalMs: 5000, highAccuracy: true, sessionId: 'sess-A' },
+    callbacksA
+  );
+
+  // Trigger concurrent poll requests while first getSamples is blocked
+  visibilityHolder.trigger?.();
+  plugin.emitState({
+    phase: 'recording',
+    activeSessionId: 'sess-A',
+    sampleCount: 1,
+    lastSampleTimestampMs: fakeNow + 5000,
+    isLocationAvailable: true,
+    lastError: null,
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(plugin.maxConcurrentGetSamplesCount, 1);
+
+  // Dispose session A and start session B BEFORE session A's slow getSamples resolves
+  handleA.dispose();
+  const sessionBSamples: GpsSample[] = [];
+  plugin.onGetSamples = async (options) => {
+    if (options.sessionId === 'sess-A') {
+      return {
+        sessionId: 'sess-A',
+        afterSampleId: 0,
+        nextAfterSampleId: 1,
+        hasMore: false,
+        count: 1,
+        samples: [makePersistedSample(1, 'sess-A', fakeNow + 5000, 1)],
+      };
+    }
+    return {
+      sessionId: 'sess-B',
+      afterSampleId: 0,
+      nextAfterSampleId: 2,
+      hasMore: false,
+      count: 1,
+      samples: [makePersistedSample(2, 'sess-B', fakeNow + 15_000, 2)],
+    };
+  };
+
+  const handleB = await provider.startManagedWatch(
+    { targetIntervalMs: 5000, highAccuracy: true, sessionId: 'sess-B' },
+    {
+      onSample: (s) => sessionBSamples.push(s),
+      onError: () => {},
+    }
+  );
+
+  releaseSlowPoll();
+  await new Promise((r) => setTimeout(r, 40));
+
+  // Stale session A poll did NOT leak into session A after dispose or into session B
+  assert.equal(sessionASamples.length, 0);
+  assert.equal(sessionBSamples.length, 1);
+  assert.equal(sessionBSamples[0].timestamp, fakeNow + 15_000);
+  assert.equal(plugin.activeStateListenerCount, 1);
+  assert.equal(plugin.activeErrorListenerCount, 1);
+
+  await handleB.stopAndDrain();
+  handleB.dispose();
+  assert.equal(plugin.activeStateListenerCount, 0);
+  assert.equal(plugin.activeErrorListenerCount, 0);
+
+  // Also test createWaylineListenerRegistry async-handle deduplication
+  let resolveSlowSubscribe!: (handle: PluginListenerHandle) => void;
+  let removedSlowHandle = false;
+  const registry = createWaylineListenerRegistry();
+  const firstReg = registry.register(
+    'trackingStateChanged',
+    () =>
+      new Promise<PluginListenerHandle>((resolve) => {
+        resolveSlowSubscribe = resolve;
+      })
+  );
+  await registry.removeAll();
+  resolveSlowSubscribe({
+    remove: async () => {
+      removedSlowHandle = true;
+    },
+  });
+  await firstReg;
+  assert.equal(removedSlowHandle, true);
+  assert.equal(registry.size(), 0);
+});
+
+test('TrackingEngine preserves Room samples on IndexedDB failure and completes on retryPersistence without duplication, and fails stop cleanly if final drain fails', async (t) => {
+  const fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const realStorage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
+  const ownership = new RecordingOwnership(() => locks);
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  let failOrdinal1Once = true;
+  const flakyStorage: typeof realStorage = Object.create(realStorage);
+  flakyStorage.appendSampleAndMeta = async (journeyId, ordinal, capturedAt, sample, checkpoint) => {
+    if (ordinal === 1 && failOrdinal1Once) {
+      failOrdinal1Once = false;
+      throw new Error('Disk full in IndexedDB');
+    }
+    return realStorage.appendSampleAndMeta(journeyId, ordinal, capturedAt, sample, checkpoint);
+  };
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    pollIntervalMs: 25,
+    now: () => fakeNow + 20_000,
+  });
+
+  const engine = new TrackingEngine({
+    storage: flakyStorage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow + 20_000,
+  });
+  t.after(() => {
+    engine.cleanup();
+    realStorage.close();
+  });
+
+  assert.equal(await engine.startTracking({ useTestMode: false }), true);
+  const sessionId = engine.getSnapshot().activeJourneyId!;
+  plugin.pushSample(sessionId, makePersistedSample(1, sessionId, fakeNow + 5000, 1));
+  plugin.pushSample(sessionId, makePersistedSample(2, sessionId, fakeNow + 10_000, 2));
+
+  // Wait for IndexedDB write failure to surface
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for persistenceError')), 1500);
+    const unsub = engine.subscribe((snap) => {
+      if (snap.persistenceError !== null) {
+        clearTimeout(timer);
+        unsub();
+        resolve();
+      }
+    });
+  });
+
+  // Retry succeeds and saves all 3 samples without losing Room samples
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.sampleCount, 3);
+  assert.equal((await realStorage.getJourneySnapshot(saved.id))?.records.length, 3);
+
+  // Also test failed final getSamples during stopTracking -> stopTracking rejects and retryPersistence completes
+  assert.equal(await engine.startTracking({ useTestMode: false }), true);
+  const session2 = engine.getSnapshot().activeJourneyId!;
+  plugin.pushSample(session2, makePersistedSample(10, session2, fakeNow + 15_000, 1));
+
+  let failFinalDrainOnce = true;
+  const origGetSamples = plugin.getSamples.bind(plugin);
+  plugin.onGetSamples = async (opts) => {
+    if (plugin.stopCalls > 0 && failFinalDrainOnce) {
+      failFinalDrainOnce = false;
+      const err = new Error('Room database locked during final drain');
+      (err as unknown as { code: string }).code = 'PERSISTENCE_FAILURE';
+      throw err;
+    }
+    plugin.onGetSamples = undefined;
+    return origGetSamples(opts);
+  };
+
+  await assert.rejects(
+    () => engine.stopTracking(),
+    (err: unknown) =>
+      typeof err === 'object' &&
+      err !== null &&
+      'message' in err &&
+      String((err as { message: unknown }).message).includes('Room database locked during final drain')
+  );
+  assert.equal(engine.getSnapshot().phase, 'error');
+  assert.equal(engine.getSnapshot().error?.nativeCode, 'PERSISTENCE_FAILURE');
+
+  const retried = await engine.retryPersistence();
+  assert.ok(retried);
+  assert.equal(retried.status, 'completed');
+  assert.equal(retried.sampleCount, 2);
+});
+
+test('Controlled provider integration keeps legacy platformGpsProvider default, BrowserGeolocationProvider, and DevTestGpsProvider intact', () => {
+  assert.equal(platformGpsProvider.kind, 'browser-geolocation'); // non-native test env uses browser fallback
+  assert.equal(capacitorNativeGpsProvider.kind, 'capacitor-native');
+  assert.equal(browserGeolocationProvider.kind, 'browser-geolocation');
+  assert.equal(devTestGpsProvider.kind, 'dev-test-route');
+  assert.equal(selectPlatformGpsProvider('default'), browserGeolocationProvider);
+  assert.equal(selectPlatformGpsProvider('browser'), browserGeolocationProvider);
+  assert.equal(selectPlatformGpsProvider('wayline-native'), browserGeolocationProvider);
+  assert.equal(selectPlatformGpsProvider('capacitor-legacy'), browserGeolocationProvider);
+
+  const engineErrorEvents: GpsError[] = [];
+  assert.equal(typeof engineErrorEvents.length, 'number');
+});
+
+test('WaylineNativeGpsProvider preserves out-of-order samples across page boundaries, late Room insertions, stop-time late samples, duplicate polls, and canonical statistics', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const storage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
+  const ownership = new RecordingOwnership(() => locks);
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  const initialSample = makeSample(0, fakeNow); // 1_800_000_000_000 (idx 0)
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => initialSample,
+    pollIntervalMs: 30,
+    pageLimit: 2,
+    now: () => fakeNow,
+  });
+
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  assert.equal(await engine.startTracking({ useTestMode: false, customName: 'Out-of-order Integrity Run' }), true);
+  const sessionId = engine.getSnapshot().activeJourneyId!;
+
+  // Advance clock 40s and push samples across 3 pages where timestamps are out-of-order BOTH within AND across pages
+  fakeNow += 40_000;
+  const tBase = 1_800_000_000_000;
+  // Page 1 (ids 1, 2): t+10s, t+30s
+  plugin.pushSample(sessionId, { ...makePersistedSample(1, sessionId, tBase + 10_000, 2), speed: 3.1 });
+  plugin.pushSample(sessionId, { ...makePersistedSample(2, sessionId, tBase + 30_000, 5), speed: 6.4 });
+  // Page 2 (ids 3, 4): t+20s (earlier than id 2!), t+5s (earlier than id 1!)
+  plugin.pushSample(sessionId, { ...makePersistedSample(3, sessionId, tBase + 20_000, 4), speed: 4.5 });
+  plugin.pushSample(sessionId, { ...makePersistedSample(4, sessionId, tBase + 5_000, 1), speed: 2.0 });
+
+  plugin.emitState({
+    phase: 'recording',
+    activeSessionId: sessionId,
+    sampleCount: 4,
+    lastSampleTimestampMs: tBase + 30_000,
+    isLocationAvailable: true,
+    lastError: null,
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for cross-page drain')), 1500);
+    const unsub = engine.subscribe((snap) => {
+      if (snap.rawSamples.length === 5) {
+        clearTimeout(timer);
+        unsub();
+        resolve();
+      }
+    });
+  });
+
+  // Verify duplicate polling produces zero duplicate deliveries and chronological ordering is exact
+  const pollsBeforeWait = plugin.getSamplesCalls.length;
+  await new Promise((r) => setTimeout(r, 80));
+  assert.ok(plugin.getSamplesCalls.length > pollsBeforeWait);
+  assert.equal(engine.getSnapshot().rawSamples.length, 5);
+  assert.equal(engine.getSnapshot().latestSample?.timestamp, tBase + 30_000);
+  assert.equal(engine.getSnapshot().currentSpeedMps, 6.4);
+
+  // NOW simulate a LATER Room insertion (id 5) with an EARLIER timestamp (t+15s) than id 2 (t+30s)!
+  const lateSample = { ...makePersistedSample(5, sessionId, tBase + 15_000, 3), speed: 1.2 };
+  plugin.pushSample(sessionId, lateSample);
+  plugin.emitState({
+    phase: 'recording',
+    activeSessionId: sessionId,
+    sampleCount: 5,
+    lastSampleTimestampMs: tBase + 15_000,
+    isLocationAvailable: true,
+    lastError: null,
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for late Room sample')), 1500);
+    const unsub = engine.subscribe((snap) => {
+      if (snap.rawSamples.length === 6) {
+        clearTimeout(timer);
+        unsub();
+        resolve();
+      }
+    });
+  });
+
+  // Live latestSample and currentSpeedMps must remain at the chronologically newest point (t+30s, 6.4 m/s)
+  assert.equal(engine.getSnapshot().latestSample?.timestamp, tBase + 30_000);
+  assert.equal(engine.getSnapshot().currentSpeedMps, 6.4);
+  assert.deepEqual(
+    engine.getSnapshot().rawSamples.map((s) => s.timestamp),
+    [tBase, tBase + 5_000, tBase + 10_000, tBase + 15_000, tBase + 20_000, tBase + 30_000]
+  );
+
+  // During stop, native service flushes BOTH a late out-of-order sample (t+25s) AND a final monotonic sample (t+45s)
+  fakeNow += 5_000;
+  plugin.onStopTracking = async () => {
+    plugin.pushSample(sessionId, { ...makePersistedSample(6, sessionId, tBase + 25_000, 5), speed: 5.2 });
+    plugin.pushSample(sessionId, { ...makePersistedSample(7, sessionId, tBase + 45_000, 7), speed: 7.0 });
+    plugin.emitState({
+      phase: 'idle',
+      activeSessionId: null,
+      sampleCount: 0,
+      lastSampleTimestampMs: null,
+      isLocationAvailable: true,
+      lastError: null,
+    });
+    return {
+      stopped: true,
+      outcome: 'dispatched',
+      state: { ...plugin.state },
+    };
+  };
+
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.sampleCount, 8);
+
+  const expectedTimestamps = [
+    tBase,
+    tBase + 5_000,
+    tBase + 10_000,
+    tBase + 15_000,
+    tBase + 20_000,
+    tBase + 25_000,
+    tBase + 30_000,
+    tBase + 45_000,
+  ];
+  assert.deepEqual(saved.rawSamples.map((s) => s.timestamp), expectedTimestamps);
+
+  // Verify IndexedDB snapshot matches chronological order and exact canonical statistics
+  const storedSnapshot = await storage.getJourneySnapshot(saved.id);
+  assert.ok(storedSnapshot);
+  assert.equal(storedSnapshot.records.length, 8);
+  assert.deepEqual(storedSnapshot.rawSamples.map((s) => s.timestamp), expectedTimestamps);
+
+  const expectedStats = calculateJourneyStatistics(
+    saved.rawSamples,
+    saved.startedAt,
+    saved.endedAt!,
+    CURRENT_STATISTICS_VERSION
+  );
+  assert.equal(saved.distanceMeters, expectedStats.distanceMeters);
+  assert.equal(saved.filteredPointCount, expectedStats.filteredPointCount);
+  assert.equal(saved.maxSpeedMps, expectedStats.maxSpeedMps);
+  assert.deepEqual(saved.startLocation, expectedStats.startLocation);
+  assert.deepEqual(saved.endLocation, expectedStats.endLocation);
+  assert.deepEqual(saved.previewCoordinates, expectedStats.previewCoordinates);
+});
+
+test('WaylineNativeGpsProvider does not advance pagination cursor when multi-page fetch fails mid-drain or is interrupted by stop', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const storage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
+  const ownership = new RecordingOwnership(() => locks);
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    pollIntervalMs: 10_000,
+    pageLimit: 2,
+    now: () => fakeNow + 30_000,
+  });
+
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow + 30_000,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  assert.equal(await engine.startTracking({ useTestMode: false }), true);
+  const sessionId = engine.getSnapshot().activeJourneyId!;
+
+  fakeNow += 25_000;
+  // Page 1: ids 1, 2; Page 2: ids 3, 4 (id 4 has earlier timestamp than id 2)
+  plugin.pushSample(sessionId, makePersistedSample(1, sessionId, fakeNow - 20_000, 1));
+  plugin.pushSample(sessionId, makePersistedSample(2, sessionId, fakeNow - 10_000, 3));
+  plugin.pushSample(sessionId, makePersistedSample(3, sessionId, fakeNow - 5_000, 4));
+  plugin.pushSample(sessionId, makePersistedSample(4, sessionId, fakeNow - 15_000, 2));
+
+  // Fail Page 2 (afterSampleId === 2) during first stop attempt -> Page 1 MUST NOT be skipped on retryPersistence!
+  let failPage2Once = true;
+  plugin.onGetSamples = async (opts) => {
+    if ((opts.afterSampleId ?? 0) >= 2 && failPage2Once) {
+      failPage2Once = false;
+      const err = new Error('Transient Room error on page 2');
+      (err as unknown as { code: string }).code = 'PERSISTENCE_FAILURE';
+      throw err;
+    }
+    return plugin.defaultGetSamples(opts);
+  };
+
+  await assert.rejects(
+    () => engine.stopTracking(),
+    (err: unknown) =>
+      typeof err === 'object' &&
+      err !== null &&
+      'message' in err &&
+      String((err as { message: unknown }).message).includes('Transient Room error on page 2')
+  );
+
+  // Now retryPersistence succeeds and recovers ALL 4 Room samples (including Page 1's ids 1, 2!) + initial = 5
+  const saved = await engine.retryPersistence();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.sampleCount, 5);
+  assert.deepEqual(
+    saved.rawSamples.map((s) => s.timestamp),
+    [
+      1_800_000_000_000,
+      fakeNow - 20_000,
+      fakeNow - 15_000,
+      fakeNow - 10_000,
+      fakeNow - 5_000,
+    ]
+  );
+
+  const snapshot = await storage.getJourneySnapshot(saved.id);
+  assert.equal(snapshot?.records.length, 5);
+});
+
+test('WaylineNativeGpsProvider preserves Page 1 samples when stopTracking interrupts live multi-page drain before Page 2 completes, and catches up pre-startedAt samples after WebView suspension', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const storage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
+  const ownership = new RecordingOwnership(() => locks);
+  const plugin = new FakeWaylineTrackingPlugin();
+  const resumeHolder: { trigger: (() => void) | null } = { trigger: null };
+
+  let releasePage2!: () => void;
+  let page2Gate: Promise<void> | null = null;
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    pollIntervalMs: 10_000,
+    pageLimit: 2,
+    now: () => fakeNow,
+    subscribeVisibility: (onVisible) => {
+      resumeHolder.trigger = onVisible;
+      return () => {
+        resumeHolder.trigger = null;
+      };
+    },
+  });
+
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  assert.equal(await engine.startTracking({ useTestMode: false }), true);
+  const sessionId = engine.getSnapshot().activeJourneyId!;
+
+  // Simulate 5 minutes passing while WebView was suspended, with a valid Room sample captured 1s before startedAt
+  const tStart = fakeNow;
+  fakeNow += 300_000;
+  plugin.pushSample(sessionId, makePersistedSample(1, sessionId, tStart - 1_000, 0));
+  plugin.pushSample(sessionId, makePersistedSample(2, sessionId, tStart + 10_000, 2));
+  plugin.pushSample(sessionId, makePersistedSample(3, sessionId, tStart + 20_000, 3));
+  plugin.pushSample(sessionId, makePersistedSample(4, sessionId, tStart + 5_000, 1));
+
+  // Block Page 2 of the resume catch-up poll so we can call stopTracking() while Page 1 was fetched but Page 2 hasn't finished
+  let blockedOnce = false;
+  let notifyPage2Entered!: () => void;
+  const page2Entered = new Promise<void>((resolve) => {
+    notifyPage2Entered = resolve;
+  });
+
+  plugin.onGetSamples = async (opts) => {
+    if ((opts.afterSampleId ?? 0) >= 2 && !blockedOnce) {
+      blockedOnce = true;
+      page2Gate = new Promise<void>((resolve) => {
+        releasePage2 = resolve;
+      });
+      notifyPage2Entered();
+      await page2Gate;
+      plugin.onGetSamples = undefined;
+    }
+    return plugin.defaultGetSamples(opts);
+  };
+
+  resumeHolder.trigger?.();
+  await page2Entered;
+
+  // Interrupt mid-pagination with stopTracking(), then unblock Page 2
+  const stopPromise = engine.stopTracking();
+  releasePage2();
+
+  const saved = await stopPromise;
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+  // Initial (tStart) + Page 1 (id 1: tStart-1s, id 2: tStart+10s) + Page 2 (id 3: tStart+20s, id 4: tStart+5s) = 5
+  assert.equal(saved.sampleCount, 5);
+  assert.deepEqual(
+    saved.rawSamples.map((s) => s.timestamp),
+    [tStart - 1_000, tStart, tStart + 5_000, tStart + 10_000, tStart + 20_000]
+  );
+  const stored = await storage.getJourneySnapshot(saved.id);
+  assert.equal(stored?.records.length, 5);
+});
+
+test('WaylineNativeGpsProvider and TrackingEngine retain distinct native IDs sharing identical timestamps, deduplicate repeated IDs/sampleKeys, survive stop drain, and match canonical statistics', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const storage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
+  const ownership = new RecordingOwnership(() => locks);
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  const tBase = fakeNow;
+  const initialSample = makeSample(0, tBase); // index 0
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => initialSample,
+    pollIntervalMs: 30,
+    pageLimit: 2,
+    now: () => fakeNow,
+  });
+
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  assert.equal(await engine.startTracking({ useTestMode: false, customName: 'Same-Timestamp Integrity' }), true);
+  const sessionId = engine.getSnapshot().activeJourneyId!;
+
+  // Poll 1:
+  // - id 1 (ordinal 2) and id 2 (ordinal 1) share timestamp tBase + 10s (both should be retained, ordered ordinal 1 then ordinal 2)
+  // - id 3 (ordinal 3) and id 4 (ordinal 4) both fall inside +10s future tolerance and clamp to same fakeNow (tBase + 30s)
+  fakeNow += 30_000;
+  const r2: WaylinePersistedSample = { ...makePersistedSample(2, sessionId, tBase + 10_000, 1), speed: 2.2 };
+  const r1: WaylinePersistedSample = { ...makePersistedSample(1, sessionId, tBase + 10_000, 2), speed: 3.4 };
+  const r3: WaylinePersistedSample = { ...makePersistedSample(3, sessionId, fakeNow + 5_000, 3), speed: 4.1 };
+  const r4: WaylinePersistedSample = { ...makePersistedSample(4, sessionId, fakeNow + 8_000, 4), speed: 5.7 };
+
+  plugin.pushSample(sessionId, r1);
+  plugin.pushSample(sessionId, r2);
+  plugin.pushSample(sessionId, r3);
+  plugin.pushSample(sessionId, r4);
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for same-timestamp samples')), 1500);
+    const unsub = engine.subscribe((snap) => {
+      if (snap.rawSamples.length === 5) {
+        clearTimeout(timer);
+        unsub();
+        resolve();
+      }
+    });
+  });
+
+  // Live snapshot retains ALL 5 (initial + 4 distinct native IDs), sorted deterministically, with latestSample = r4 (ordinal 4, speed 5.7)
+  assert.equal(engine.getSnapshot().rawSamples.length, 5);
+  assert.equal(engine.getSnapshot().latestSample?.speed, 5.7);
+  assert.equal(engine.getSnapshot().currentSpeedMps, 5.7);
+  assert.deepEqual(
+    engine.getSnapshot().rawSamples.map((s) => s.speed),
+    [2.5, 2.2, 3.4, 4.1, 5.7]
+  );
+
+  // Repeated polling that re-returns already-seen IDs (id 1, 2) or a duplicate sampleKey under a bogus ID must NOT duplicate
+  const origDefault = plugin.defaultGetSamples.bind(plugin);
+  plugin.onGetSamples = async (opts) => {
+    if ((opts.afterSampleId ?? 0) === 4) {
+      return {
+        sessionId: opts.sessionId,
+        afterSampleId: 4,
+        nextAfterSampleId: 4,
+        hasMore: false,
+        count: 3,
+        samples: [
+          r1,
+          r2,
+          { ...r3, id: 999, sampleKey: r3.sampleKey }, // same sampleKey as r3 -> duplicate identity
+        ],
+      };
+    }
+    return origDefault(opts);
+  };
+
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(engine.getSnapshot().rawSamples.length, 5);
+
+  // During stop, Room flushes two more distinct same-timestamp records:
+  // - id 1005 (ordinal 0, timestamp tBase + 10s, lower ordinal than r2/r1 -> sorts BEFORE r2!)
+  // - id 1006 (ordinal 5, timestamp fakeNow = tBase + 30s, matches clamped r3/r4 -> sorts AFTER r4!)
+  plugin.onGetSamples = undefined;
+  plugin.onStopTracking = async () => {
+    plugin.pushSample(sessionId, { ...makePersistedSample(1005, sessionId, tBase + 10_000, 0), speed: 1.9 });
+    plugin.pushSample(sessionId, { ...makePersistedSample(1006, sessionId, tBase + 30_000, 5), speed: 8.3 });
+    plugin.emitState({
+      phase: 'idle',
+      activeSessionId: null,
+      sampleCount: 0,
+      lastSampleTimestampMs: null,
+      isLocationAvailable: true,
+      lastError: null,
+    });
+    return {
+      stopped: true,
+      outcome: 'dispatched',
+      state: { ...plugin.state },
+    };
+  };
+
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+  // Initial (1) + 6 distinct native IDs (ids 1..4, 1005, 1006) = 7
+  assert.equal(saved.sampleCount, 7);
+  assert.deepEqual(
+    saved.rawSamples.map((s) => s.timestamp),
+    [
+      tBase,
+      tBase + 10_000,
+      tBase + 10_000,
+      tBase + 10_000,
+      tBase + 30_000,
+      tBase + 30_000,
+      tBase + 30_000,
+    ]
+  );
+  // Deterministic tie-broken order: initial (2.5) -> ord 0 (1.9) -> ord 1 (2.2) -> ord 2 (3.4) -> ord 3 (4.1) -> ord 4 (5.7) -> ord 5 (8.3)
+  assert.deepEqual(
+    saved.rawSamples.map((s) => s.speed),
+    [2.5, 1.9, 2.2, 3.4, 4.1, 5.7, 8.3]
+  );
+
+  // Verify IndexedDB snapshot count and order match identically after save
+  const stored = await storage.getJourneySnapshot(saved.id);
+  assert.ok(stored);
+  assert.equal(stored.records.length, 7);
+  assert.deepEqual(stored.rawSamples, saved.rawSamples);
+
+  // Verify canonical statistics consistency
+  const canonical = calculateJourneyStatistics(
+    saved.rawSamples,
+    saved.startedAt,
+    saved.endedAt!,
+    CURRENT_STATISTICS_VERSION
+  );
+  assert.equal(saved.sampleCount, canonical.sampleCount);
+  assert.equal(saved.filteredPointCount, canonical.filteredPointCount);
+  assert.equal(saved.distanceMeters, canonical.distanceMeters);
+  assert.equal(saved.maxSpeedMps, 8.3);
+  assert.deepEqual(saved.startLocation, canonical.startLocation);
+  assert.deepEqual(saved.endLocation, canonical.endLocation);
+  assert.deepEqual(saved.previewCoordinates, canonical.previewCoordinates);
+});

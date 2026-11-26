@@ -1,0 +1,1035 @@
+import { Capacitor } from '@capacitor/core';
+import { Geolocation } from '@capacitor/geolocation';
+import type {
+  GpsError,
+  GpsPermissionStatus,
+  GpsProvider,
+  GpsSample,
+  GpsWatchCallbacks,
+  GpsWatchOptions,
+  ManagedGpsProvider,
+  ManagedGpsWatchHandle,
+} from '../../types/gps';
+import {
+  clampFutureToleranceSample,
+  LIVE_GPS_FUTURE_TOLERANCE_MS,
+} from '../../utils/liveGpsValidation';
+import {
+  normalizeNativeSampleKey,
+  toNativeSampleIdentity,
+} from '../../utils/sampleOrder';
+import { browserGeolocationProvider } from './GpsProvider';
+import {
+  createWaylineListenerRegistry,
+  mapWaylinePermissionStatus,
+  mapWaylineSampleToGpsSample,
+  normalizeWaylineError,
+  WAYLINE_MAX_SAMPLES_PAGE_LIMIT,
+  WaylineTracking,
+  type WaylineLocationConfig,
+  type WaylinePermissionAlias,
+  type WaylinePermissionStatus,
+  type WaylinePersistedSample,
+  type WaylineTrackingErrorEvent,
+  type WaylineTrackingPluginInterface,
+  type WaylineTrackingStateSnapshot,
+} from './WaylineTrackingPlugin';
+
+const DEFAULT_POLL_INTERVAL_MS = 2500;
+const DEFAULT_PAGE_LIMIT = 200;
+const DEFAULT_START_CONFIRM_TIMEOUT_MS = 5000;
+const DEFAULT_STOP_CONFIRM_TIMEOUT_MS = 5000;
+const STATE_POLL_STEP_MS = 200;
+
+export interface WaylineNativeGpsProviderOptions {
+  plugin?: WaylineTrackingPluginInterface;
+  webFallback?: GpsProvider;
+  initialPositionFetcher?: () => Promise<GpsSample>;
+  isNativePlatform?: () => boolean;
+  isAndroidPlatform?: () => boolean;
+  pollIntervalMs?: number;
+  pageLimit?: number;
+  startConfirmTimeoutMs?: number;
+  stopConfirmTimeoutMs?: number;
+  now?: () => number;
+  subscribeVisibility?: (onVisible: () => void) => () => void;
+}
+
+interface ActiveSessionContext {
+  generation: number;
+  sessionId: string;
+  stop: () => Promise<void>;
+  dispose: () => void;
+}
+
+function defaultVisibilitySubscriber(onVisible: () => void): () => void {
+  if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+    return () => {};
+  }
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'visible') {
+      onVisible();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  const hasWindow =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  if (hasWindow) {
+    window.addEventListener('focus', onVisible);
+  }
+  return () => {
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    if (hasWindow) {
+      window.removeEventListener('focus', onVisible);
+    }
+  };
+}
+
+async function defaultInitialPositionFetcher(): Promise<GpsSample> {
+  const position = await Geolocation.getCurrentPosition({
+    enableHighAccuracy: true,
+    timeout: 20000,
+    maximumAge: 0,
+    enableLocationFallback: true,
+  });
+  return {
+    latitude: position.coords.latitude,
+    longitude: position.coords.longitude,
+    timestamp:
+      Number.isFinite(position.timestamp) && position.timestamp > 0
+        ? position.timestamp
+        : Date.now(),
+    accuracy:
+      Number.isFinite(position.coords.accuracy) && position.coords.accuracy >= 0
+        ? position.coords.accuracy
+        : 9999,
+    altitude:
+      position.coords.altitude !== null && Number.isFinite(position.coords.altitude)
+        ? position.coords.altitude
+        : null,
+    speed:
+      position.coords.speed !== null &&
+      Number.isFinite(position.coords.speed) &&
+      position.coords.speed >= 0
+        ? position.coords.speed
+        : null,
+    heading:
+      position.coords.heading !== null &&
+      Number.isFinite(position.coords.heading) &&
+      position.coords.heading >= 0
+        ? position.coords.heading
+        : null,
+  };
+}
+
+function generateNativeSessionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `jrn-${crypto.randomUUID()}`;
+  }
+  return `jrn-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function isPromptableState(state: WaylinePermissionStatus['fineLocation']): boolean {
+  return state === 'prompt' || state === 'prompt-with-rationale';
+}
+
+function canPromptLocation(status: WaylinePermissionStatus): boolean {
+  return (
+    !status.locationGranted &&
+    (isPromptableState(status.fineLocation) || isPromptableState(status.coarseLocation))
+  );
+}
+
+function canPromptNotifications(status: WaylinePermissionStatus): boolean {
+  return status.notificationsRequiredByPlatform && isPromptableState(status.notifications);
+}
+
+function sortSamplesChronologically(samples: WaylinePersistedSample[]): WaylinePersistedSample[] {
+  return [...samples].sort((a, b) => {
+    if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+    const ordA = a.ordinal ?? Number.MAX_SAFE_INTEGER;
+    const ordB = b.ordinal ?? Number.MAX_SAFE_INTEGER;
+    if (ordA !== ordB) return ordA - ordB;
+    return a.id - b.id;
+  });
+}
+
+function buildLocationConfig(options: GpsWatchOptions): WaylineLocationConfig {
+  const intervalMillis = Math.max(1000, Math.round(options.targetIntervalMs || 5000));
+  const minUpdateIntervalMillis = Math.max(500, Math.min(2000, intervalMillis));
+  const minUpdateDistanceMeters = Math.max(0, options.distanceFilterMeters ?? 0);
+  return {
+    intervalMillis,
+    minUpdateIntervalMillis,
+    maxUpdateDelayMillis: 0,
+    minUpdateDistanceMeters,
+    priority: options.highAccuracy ? 'highAccuracy' : 'balancedPower',
+    waitForAccurateLocation: false,
+  };
+}
+
+function isTerminalStopState(
+  snapshot: WaylineTrackingStateSnapshot,
+  sessionId: string
+): boolean {
+  return (
+    snapshot.phase === 'idle' ||
+    snapshot.phase === 'error' ||
+    (snapshot.activeSessionId !== null && snapshot.activeSessionId !== sessionId)
+  );
+}
+
+/**
+ * TypeScript GpsProvider adapter for the native Stage 2.4/2.5 WaylineTracking
+ * Android foreground location service and Room sample database.
+ */
+export class WaylineNativeGpsProvider implements ManagedGpsProvider {
+  readonly kind = 'capacitor-native' as const;
+
+  private readonly plugin: WaylineTrackingPluginInterface;
+  private readonly webFallback?: GpsProvider;
+  private readonly initialPositionFetcher: () => Promise<GpsSample>;
+  private readonly isNativePlatform: () => boolean;
+  private readonly isAndroidPlatform: () => boolean;
+  private readonly pollIntervalMs: number;
+  private readonly pageLimit: number;
+  private readonly startConfirmTimeoutMs: number;
+  private readonly stopConfirmTimeoutMs: number;
+  private readonly now: () => number;
+  private readonly subscribeVisibility: (onVisible: () => void) => () => void;
+
+  private activeGeneration = 0;
+  private activeSession: ActiveSessionContext | null = null;
+  private readonly pendingStopPromises = new Set<Promise<void>>();
+
+  constructor(options: WaylineNativeGpsProviderOptions = {}) {
+    this.plugin = options.plugin ?? WaylineTracking;
+    this.webFallback = options.webFallback;
+    this.initialPositionFetcher =
+      options.initialPositionFetcher ?? defaultInitialPositionFetcher;
+    this.isNativePlatform = options.isNativePlatform ?? (() => Capacitor.isNativePlatform());
+    this.isAndroidPlatform =
+      options.isAndroidPlatform ?? (() => Capacitor.getPlatform() === 'android');
+    this.pollIntervalMs = Math.max(20, options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
+    this.pageLimit = Math.min(
+      WAYLINE_MAX_SAMPLES_PAGE_LIMIT,
+      Math.max(1, options.pageLimit ?? DEFAULT_PAGE_LIMIT)
+    );
+    this.startConfirmTimeoutMs = Math.max(
+      100,
+      options.startConfirmTimeoutMs ?? DEFAULT_START_CONFIRM_TIMEOUT_MS
+    );
+    this.stopConfirmTimeoutMs = Math.max(
+      100,
+      options.stopConfirmTimeoutMs ?? DEFAULT_STOP_CONFIRM_TIMEOUT_MS
+    );
+    this.now = options.now ?? (() => Date.now());
+    this.subscribeVisibility =
+      options.subscribeVisibility ?? defaultVisibilitySubscriber;
+  }
+
+  private getWebFallback(): GpsProvider {
+    return this.webFallback ?? browserGeolocationProvider;
+  }
+
+  get supportsReliableBackgroundTracking(): boolean {
+    return this.isNativePlatform() && this.isAndroidPlatform();
+  }
+
+  async checkPermission(): Promise<GpsPermissionStatus> {
+    if (!this.isNativePlatform()) {
+      return this.getWebFallback().checkPermission();
+    }
+    try {
+      const status = await this.plugin.checkPermissions();
+      return mapWaylinePermissionStatus(status);
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  private async ensurePermissions(includeNotifications: boolean): Promise<WaylinePermissionStatus> {
+    let status = await this.plugin.checkPermissions();
+    const aliasesToRequest: WaylinePermissionAlias[] = [];
+    if (canPromptLocation(status)) {
+      aliasesToRequest.push('location');
+    }
+    if (includeNotifications && canPromptNotifications(status)) {
+      aliasesToRequest.push('notifications');
+    }
+
+    if (aliasesToRequest.length > 0) {
+      status = await this.plugin.requestPermissions({ permissions: aliasesToRequest });
+    }
+
+    if (!status.locationGranted) {
+      throw {
+        code: 'PERMISSION_DENIED',
+        message: 'Allow location access to use GPS tracking.',
+        timestamp: this.now(),
+        nativeCode: 'PERMISSION_MISSING',
+      } satisfies GpsError;
+    }
+
+    if (!status.locationServicesEnabled) {
+      throw {
+        code: 'POSITION_UNAVAILABLE',
+        message: 'Device location services are turned off. Enable Location in system settings.',
+        timestamp: this.now(),
+        nativeCode: 'LOCATION_ENGINE_FAILURE',
+      } satisfies GpsError;
+    }
+
+    return status;
+  }
+
+  async requestInitialPosition(): Promise<GpsSample> {
+    if (!this.isNativePlatform()) {
+      return this.getWebFallback().requestInitialPosition();
+    }
+
+    try {
+      await this.ensurePermissions(false);
+    } catch (error) {
+      throw normalizeWaylineError(error, this.now());
+    }
+
+    try {
+      const sample = await this.initialPositionFetcher();
+      return clampFutureToleranceSample(sample, this.now());
+    } catch (error) {
+      throw normalizeWaylineError(error, this.now());
+    }
+  }
+
+  /**
+   * Non-managed GpsProvider wrapper. Prefer `startManagedWatch` (used by TrackingEngine)
+   * when lifecycle ownership and final Room sample draining are required.
+   */
+  startWatching(options: GpsWatchOptions, callbacks: GpsWatchCallbacks): () => void {
+    if (!this.isNativePlatform()) {
+      return this.getWebFallback().startWatching(options, callbacks);
+    }
+
+    let cancelled = false;
+    let resolvedHandle: ManagedGpsWatchHandle | null = null;
+
+    const startPromise = this.startManagedWatch(options, callbacks)
+      .then((handle) => {
+        if (cancelled) {
+          return this.trackPendingStop(
+            handle
+              .stopAndDrain()
+              .catch(() => {})
+              .finally(() => handle.dispose())
+          );
+        }
+        resolvedHandle = handle;
+        return undefined;
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          callbacks.onError(normalizeWaylineError(error, this.now()));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (resolvedHandle) {
+        const handle = resolvedHandle;
+        resolvedHandle = null;
+        void this.trackPendingStop(
+          handle
+            .stopAndDrain()
+            .catch(() => {})
+            .finally(() => handle.dispose())
+        );
+      } else {
+        void this.trackPendingStop(startPromise.then(() => undefined));
+      }
+    };
+  }
+
+  whenPendingStopsSettled(): Promise<void> {
+    return Promise.all([...this.pendingStopPromises]).then(() => undefined);
+  }
+
+  private trackPendingStop(promise: Promise<void>): Promise<void> {
+    this.pendingStopPromises.add(promise);
+    return promise.finally(() => {
+      this.pendingStopPromises.delete(promise);
+    });
+  }
+
+  async startManagedWatch(
+    options: GpsWatchOptions,
+    callbacks: GpsWatchCallbacks
+  ): Promise<ManagedGpsWatchHandle> {
+    if (!this.isNativePlatform()) {
+      const stopWeb = this.getWebFallback().startWatching(options, callbacks);
+      let webDisposed = false;
+      return {
+        async stopAndDrain(): Promise<void> {
+          if (!webDisposed) {
+            webDisposed = true;
+            stopWeb();
+          }
+        },
+        dispose(): void {
+          if (!webDisposed) {
+            webDisposed = true;
+            stopWeb();
+          }
+        },
+      };
+    }
+
+    const generation = ++this.activeGeneration;
+    if (this.activeSession) {
+      this.activeSession.dispose();
+      this.activeSession = null;
+    }
+
+    try {
+      await this.ensurePermissions(true);
+    } catch (error) {
+      throw normalizeWaylineError(error, this.now());
+    }
+
+    if (generation !== this.activeGeneration) {
+      throw normalizeWaylineError(
+        {
+          code: 'SERVICE_START_FAILED',
+          message: 'Tracking start was superseded before native service launch.',
+        },
+        this.now()
+      );
+    }
+
+    const sessionId = options.sessionId?.trim() || generateNativeSessionId();
+    const sessionName = options.sessionName?.trim() || undefined;
+    const createdAtMs = options.createdAtMs ?? this.now();
+    const listenerRegistry = createWaylineListenerRegistry();
+
+    let disposed = false;
+    let stopping = false;
+    let stopCompleted = false;
+    let liveDeliveryOpen = true;
+    let afterSampleId = 0;
+    let lastObservedSampleCount = 0;
+    let sawStartingState = false;
+    const seenSampleIds = new Set<number>();
+    const seenSampleKeys = new Set<string>();
+
+    let pollTimerId: ReturnType<typeof setTimeout> | null = null;
+    let inFlightPoll: Promise<void> | null = null;
+    let repollRequested = false;
+    let stopPromise: Promise<void> | null = null;
+    let unsubscribeVisibility = () => {};
+
+    let resolveStartWait: ((snapshot: WaylineTrackingStateSnapshot) => void) | null = null;
+    let rejectStartWait: ((error: GpsError) => void) | null = null;
+    let resolveStopWait: (() => void) | null = null;
+
+    const isCurrent = (): boolean => !disposed && generation === this.activeGeneration;
+
+    const clearPollTimer = () => {
+      if (pollTimerId !== null) {
+        globalThis.clearTimeout(pollTimerId);
+        pollTimerId = null;
+      }
+    };
+
+    const deliverSample = (raw: WaylinePersistedSample) => {
+      if (!isCurrent() || (!liveDeliveryOpen && !stopping)) {
+        return;
+      }
+      const normalizedSampleKey = normalizeNativeSampleKey(raw.sampleKey);
+      if (
+        seenSampleIds.has(raw.id) ||
+        (normalizedSampleKey !== null && seenSampleKeys.has(normalizedSampleKey))
+      ) {
+        return;
+      }
+
+      const mapped = mapWaylineSampleToGpsSample(raw);
+      const currentNow = this.now();
+
+      if (
+        !Number.isFinite(mapped.latitude) ||
+        mapped.latitude < -90 ||
+        mapped.latitude > 90 ||
+        !Number.isFinite(mapped.longitude) ||
+        mapped.longitude < -180 ||
+        mapped.longitude > 180 ||
+        !Number.isFinite(mapped.accuracy) ||
+        mapped.accuracy < 0 ||
+        !Number.isSafeInteger(mapped.timestamp) ||
+        mapped.timestamp <= 0
+      ) {
+        seenSampleIds.add(raw.id);
+        if (normalizedSampleKey !== null) {
+          seenSampleKeys.add(normalizedSampleKey);
+        }
+        callbacks.onError({
+          code: 'INVALID_SAMPLE',
+          message: 'Native tracking returned an invalid location measurement.',
+          timestamp: currentNow,
+        });
+        return;
+      }
+
+      const nativeMeta = toNativeSampleIdentity(raw);
+      const sampleToDeliver =
+        mapped.timestamp > currentNow + LIVE_GPS_FUTURE_TOLERANCE_MS
+          ? mapped
+          : clampFutureToleranceSample(mapped, currentNow);
+
+      seenSampleIds.add(raw.id);
+      if (normalizedSampleKey !== null) {
+        seenSampleKeys.add(normalizedSampleKey);
+      }
+      try {
+        callbacks.onSample(sampleToDeliver, nativeMeta);
+      } catch (error) {
+        seenSampleIds.delete(raw.id);
+        if (normalizedSampleKey !== null) {
+          seenSampleKeys.delete(normalizedSampleKey);
+        }
+        throw error;
+      }
+    };
+
+    const drainPages = async (allowDuringStop: boolean): Promise<void> => {
+      const canContinue = () =>
+        isCurrent() && (allowDuringStop ? !stopCompleted : liveDeliveryOpen && !stopping);
+
+      let cursor = afterSampleId;
+      const collectedSamples: WaylinePersistedSample[] = [];
+      let hasMore = true;
+      while (hasMore && canContinue()) {
+        const page = await this.plugin.getSamples({
+          sessionId,
+          afterSampleId: cursor,
+          limit: this.pageLimit,
+        });
+
+        if (!canContinue()) {
+          return;
+        }
+        if (page.sessionId !== sessionId) {
+          return;
+        }
+
+        let maxSeenId = cursor;
+        for (const item of page.samples) {
+          if (item.id > maxSeenId) {
+            maxSeenId = item.id;
+          }
+        }
+        const nextCursor = Math.max(cursor, page.nextAfterSampleId, maxSeenId);
+        collectedSamples.push(...page.samples);
+        if (nextCursor <= cursor && page.hasMore) {
+          break;
+        }
+        cursor = nextCursor;
+
+        hasMore = Boolean(page.hasMore);
+      }
+
+      if (!canContinue()) {
+        return;
+      }
+
+      if (collectedSamples.length > 0) {
+        const chronological = sortSamplesChronologically(collectedSamples);
+        for (const sample of chronological) {
+          if (!canContinue()) {
+            return;
+          }
+          deliverSample(sample);
+        }
+      }
+
+      // Advance the persistent pagination cursor only after all drained pages
+      // have been delivered and accepted by the downstream consumer.
+      afterSampleId = Math.max(afterSampleId, cursor);
+    };
+
+    const runSingleFlightPoll = (allowDuringStop: boolean): Promise<void> => {
+      if (inFlightPoll) {
+        repollRequested = true;
+        return inFlightPoll;
+      }
+
+      const task = (async () => {
+        do {
+          repollRequested = false;
+          if (!isCurrent()) return;
+          if (!allowDuringStop && (stopping || !liveDeliveryOpen)) return;
+
+          try {
+            await drainPages(allowDuringStop);
+          } catch (error) {
+            if (!isCurrent()) return;
+            const gpsError = normalizeWaylineError(error, this.now());
+            if (allowDuringStop) {
+              callbacks.onError(gpsError);
+              throw gpsError;
+            }
+            if (gpsError.nativeCode !== 'SESSION_NOT_FOUND') {
+              callbacks.onError(gpsError);
+            }
+            return;
+          }
+        } while (
+          repollRequested &&
+          isCurrent() &&
+          (allowDuringStop ? !stopCompleted : liveDeliveryOpen && !stopping)
+        );
+      })();
+
+      inFlightPoll = task;
+      void task
+        .finally(() => {
+          if (inFlightPoll === task) {
+            inFlightPoll = null;
+          }
+        })
+        .catch(() => {});
+
+      return inFlightPoll;
+    };
+
+    const scheduleNextPoll = (delayMs: number) => {
+      clearPollTimer();
+      if (!isCurrent() || stopping || !liveDeliveryOpen) {
+        return;
+      }
+      pollTimerId = globalThis.setTimeout(() => {
+        pollTimerId = null;
+        if (!isCurrent() || stopping || !liveDeliveryOpen) {
+          return;
+        }
+        void runSingleFlightPoll(false)
+          .catch(() => {})
+          .finally(() => {
+            if (isCurrent() && !stopping && liveDeliveryOpen) {
+              scheduleNextPoll(this.pollIntervalMs);
+            }
+          });
+      }, delayMs);
+    };
+
+    const handleStateSnapshot = (snapshot: WaylineTrackingStateSnapshot) => {
+      if (!isCurrent()) return;
+
+      if (snapshot.activeSessionId === sessionId) {
+        if (snapshot.phase === 'starting') {
+          sawStartingState = true;
+        }
+        if (snapshot.phase === 'recording') {
+          resolveStartWait?.(snapshot);
+        }
+      }
+
+      if (resolveStartWait && snapshot.phase === 'error') {
+        const failure = snapshot.lastError
+          ? normalizeWaylineError(snapshot.lastError, this.now())
+          : normalizeWaylineError(
+              {
+                code: 'SERVICE_START_FAILED',
+                message: 'Native tracking service entered error phase during startup.',
+              },
+              this.now()
+            );
+        rejectStartWait?.(failure);
+      } else if (
+        resolveStartWait &&
+        sawStartingState &&
+        snapshot.phase === 'idle'
+      ) {
+        rejectStartWait?.(
+          normalizeWaylineError(
+            snapshot.lastError ?? {
+              code: 'SERVICE_START_FAILED',
+              message: 'Native tracking service stopped before recording started.',
+            },
+            this.now()
+          )
+        );
+      }
+
+      if (stopping && isTerminalStopState(snapshot, sessionId)) {
+        resolveStopWait?.();
+      }
+
+      if (
+        liveDeliveryOpen &&
+        !stopping &&
+        snapshot.activeSessionId === sessionId &&
+        snapshot.sampleCount > lastObservedSampleCount
+      ) {
+        lastObservedSampleCount = snapshot.sampleCount;
+        void runSingleFlightPoll(false).catch(() => {});
+      }
+    };
+
+    const handleErrorEvent = (event: WaylineTrackingErrorEvent) => {
+      if (!isCurrent()) return;
+      if (event.activeSessionId !== null && event.activeSessionId !== sessionId) {
+        return;
+      }
+
+      const gpsError = normalizeWaylineError(event, this.now());
+      if (rejectStartWait) {
+        rejectStartWait(gpsError);
+        return;
+      }
+      if (liveDeliveryOpen && !stopping) {
+        callbacks.onError(gpsError);
+      }
+    };
+
+    const cleanupResources = async () => {
+      clearPollTimer();
+      unsubscribeVisibility();
+      unsubscribeVisibility = () => {};
+      await listenerRegistry.removeAll();
+    };
+
+    const disposeImmediate = () => {
+      if (disposed) return;
+      disposed = true;
+      liveDeliveryOpen = false;
+      clearPollTimer();
+      unsubscribeVisibility();
+      unsubscribeVisibility = () => {};
+      resolveStartWait = null;
+      rejectStartWait = null;
+      resolveStopWait = null;
+      void listenerRegistry.removeAll().catch(() => {});
+      if (this.activeSession?.generation === generation) {
+        this.activeSession = null;
+      }
+    };
+
+    const waitForStartRecording = (
+      initialState: WaylineTrackingStateSnapshot
+    ): Promise<void> => {
+      if (
+        initialState.activeSessionId === sessionId &&
+        initialState.phase === 'recording'
+      ) {
+        return Promise.resolve();
+      }
+      if (initialState.phase === 'error') {
+        return Promise.reject(
+          normalizeWaylineError(
+            initialState.lastError ?? {
+              code: 'SERVICE_START_FAILED',
+              message: 'Native tracking service entered error state.',
+            },
+            this.now()
+          )
+        );
+      }
+      if (initialState.activeSessionId === sessionId && initialState.phase === 'starting') {
+        sawStartingState = true;
+      }
+
+      return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
+        let stateCheckTimerId: ReturnType<typeof setInterval> | null = null;
+
+        const finish = (error?: GpsError) => {
+          if (settled) return;
+          settled = true;
+          resolveStartWait = null;
+          rejectStartWait = null;
+          if (timeoutId !== null) globalThis.clearTimeout(timeoutId);
+          if (stateCheckTimerId !== null) globalThis.clearInterval(stateCheckTimerId);
+          if (error) reject(error);
+          else resolve();
+        };
+
+        resolveStartWait = () => finish();
+        rejectStartWait = (error) => finish(error);
+
+        timeoutId = globalThis.setTimeout(() => {
+          finish(
+            normalizeWaylineError(
+              {
+                code: 'SERVICE_START_FAILED',
+                message: 'Timed out waiting for native foreground tracking service to start.',
+              },
+              this.now()
+            )
+          );
+        }, this.startConfirmTimeoutMs);
+
+        stateCheckTimerId = globalThis.setInterval(() => {
+          if (!isCurrent()) {
+            finish(
+              normalizeWaylineError(
+                {
+                  code: 'SERVICE_START_FAILED',
+                  message: 'Tracking start was cancelled.',
+                },
+                this.now()
+              )
+            );
+            return;
+          }
+          void this.plugin
+            .getTrackingState()
+            .then((snapshot) => {
+              handleStateSnapshot(snapshot);
+            })
+            .catch(() => {});
+        }, Math.min(STATE_POLL_STEP_MS, Math.max(25, Math.floor(this.startConfirmTimeoutMs / 4))));
+      });
+    };
+
+    const waitForStopCompletion = async (): Promise<void> => {
+      const currentState = await this.plugin.getTrackingState().catch(() => null);
+      if (currentState && isTerminalStopState(currentState, sessionId)) {
+        return;
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
+        let stateCheckTimerId: ReturnType<typeof setInterval> | null = null;
+
+        const finish = (error?: GpsError) => {
+          if (settled) return;
+          settled = true;
+          resolveStopWait = null;
+          if (timeoutId !== null) globalThis.clearTimeout(timeoutId);
+          if (stateCheckTimerId !== null) globalThis.clearInterval(stateCheckTimerId);
+          if (error) reject(error);
+          else resolve();
+        };
+
+        resolveStopWait = () => finish();
+
+        timeoutId = globalThis.setTimeout(() => {
+          finish(
+            normalizeWaylineError(
+              {
+                code: 'SERVICE_STOP_FAILED',
+                message: 'Timed out waiting for native tracking service to stop.',
+              },
+              this.now()
+            )
+          );
+        }, this.stopConfirmTimeoutMs);
+
+        stateCheckTimerId = globalThis.setInterval(() => {
+          if (disposed) {
+            finish();
+            return;
+          }
+          void this.plugin
+            .getTrackingState()
+            .then((snapshot) => {
+              if (isTerminalStopState(snapshot, sessionId)) {
+                finish();
+              }
+            })
+            .catch(() => {});
+        }, Math.min(STATE_POLL_STEP_MS, Math.max(25, Math.floor(this.stopConfirmTimeoutMs / 4))));
+      });
+    };
+
+    const performStopAndDrain = (): Promise<void> => {
+      if (stopCompleted || disposed) {
+        return Promise.resolve();
+      }
+      if (stopPromise) {
+        return stopPromise;
+      }
+
+      stopping = true;
+      liveDeliveryOpen = false;
+      clearPollTimer();
+
+      const operation = (async () => {
+        // 1. Ensure any active live poll finishes before issuing native stop / final drain.
+        if (inFlightPoll) {
+          await inFlightPoll.catch(() => {});
+        }
+
+        // 2. Request native service stop and wait until Room writes flush and phase becomes terminal.
+        let stopOutcome;
+        try {
+          stopOutcome = await this.plugin.stopTracking();
+        } catch (error) {
+          const gpsError = normalizeWaylineError(error, this.now());
+          callbacks.onError(gpsError);
+          throw gpsError;
+        }
+
+        if (
+          stopOutcome.outcome === 'dispatched' &&
+          !isTerminalStopState(stopOutcome.state, sessionId)
+        ) {
+          try {
+            await waitForStopCompletion();
+          } catch (error) {
+            const gpsError = normalizeWaylineError(error, this.now());
+            callbacks.onError(gpsError);
+            throw gpsError;
+          }
+        }
+
+        // 3. Drain all remaining Room samples in deterministic cursor order before closing callbacks.
+        await runSingleFlightPoll(true);
+
+        stopCompleted = true;
+        await cleanupResources();
+        disposed = true;
+        if (this.activeSession?.generation === generation) {
+          this.activeSession = null;
+        }
+      })();
+
+      stopPromise = operation;
+      void operation
+        .finally(() => {
+          if (stopPromise === operation) {
+            stopPromise = null;
+          }
+        })
+        .catch(() => {});
+
+      return stopPromise;
+    };
+
+    try {
+      await listenerRegistry.register('trackingStateChanged', () =>
+        this.plugin.addListener('trackingStateChanged', handleStateSnapshot)
+      );
+      await listenerRegistry.register('trackingError', () =>
+        this.plugin.addListener('trackingError', handleErrorEvent)
+      );
+
+      if (!isCurrent()) {
+        await cleanupResources();
+        throw normalizeWaylineError(
+          {
+            code: 'SERVICE_START_FAILED',
+            message: 'Tracking start was superseded before native service launch.',
+          },
+          this.now()
+        );
+      }
+
+      const startResult = await this.plugin.startTracking({
+        sessionId,
+        sessionName,
+        source: 'gps',
+        createdAtMs,
+        locationConfig: buildLocationConfig(options),
+      });
+
+      if (!isCurrent()) {
+        await cleanupResources();
+        if (startResult.outcome === 'dispatched' || startResult.outcome === 'already_active') {
+          await this.plugin.stopTracking().catch(() => {});
+        }
+        throw normalizeWaylineError(
+          {
+            code: 'SERVICE_START_FAILED',
+            message: 'Tracking start was superseded during native service startup.',
+          },
+          this.now()
+        );
+      }
+
+      if (startResult.outcome === 'already_active') {
+        if (startResult.activeSessionId !== sessionId) {
+          await cleanupResources();
+          throw normalizeWaylineError(
+            {
+              code: 'SESSION_CONFLICT',
+              message: `Tracking session '${startResult.activeSessionId}' is already active.`,
+            },
+            this.now()
+          );
+        }
+      } else if (startResult.outcome === 'not_active') {
+        await cleanupResources();
+        throw normalizeWaylineError(
+          {
+            code: 'SERVICE_START_FAILED',
+            message: 'Native tracking service is not active.',
+          },
+          this.now()
+        );
+      } else if (startResult.outcome === 'dispatched') {
+        if (
+          !(
+            startResult.started &&
+            startResult.state.activeSessionId === sessionId &&
+            startResult.state.phase === 'recording'
+          )
+        ) {
+          try {
+            await waitForStartRecording(startResult.state);
+          } catch (error) {
+            await cleanupResources();
+            await this.plugin.stopTracking().catch(() => {});
+            throw error;
+          }
+        }
+      }
+    } catch (error) {
+      disposeImmediate();
+      throw normalizeWaylineError(error, this.now());
+    }
+
+    if (!isCurrent()) {
+      disposeImmediate();
+      await this.plugin.stopTracking().catch(() => {});
+      throw normalizeWaylineError(
+        {
+          code: 'SERVICE_START_FAILED',
+          message: 'Tracking start was cancelled before polling started.',
+        },
+        this.now()
+      );
+    }
+
+    this.activeSession = {
+      generation,
+      sessionId,
+      stop: performStopAndDrain,
+      dispose: disposeImmediate,
+    };
+
+    unsubscribeVisibility = this.subscribeVisibility(() => {
+      if (isCurrent() && !stopping && liveDeliveryOpen) {
+        void runSingleFlightPoll(false).catch(() => {});
+      }
+    });
+
+    // Perform an immediate catch-up poll then continue with single-flight scheduled polls.
+    void runSingleFlightPoll(false)
+      .catch(() => {})
+      .finally(() => {
+        if (isCurrent() && !stopping && liveDeliveryOpen) {
+          scheduleNextPoll(this.pollIntervalMs);
+        }
+      });
+
+    return {
+      stopAndDrain: performStopAndDrain,
+      dispose: disposeImmediate,
+    };
+  }
+}
+
+export const waylineNativeGpsProvider = new WaylineNativeGpsProvider();

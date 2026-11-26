@@ -44,6 +44,20 @@ interface GpsSampleDao {
     @Query(
         """
         SELECT * FROM gps_samples
+        WHERE session_id = :sessionId AND id > :afterSampleId
+        ORDER BY id ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getSamplesForSessionPageAfterId(
+        sessionId: String,
+        afterSampleId: Long,
+        limit: Int
+    ): List<GpsSampleEntity>
+
+    @Query(
+        """
+        SELECT * FROM gps_samples
         WHERE session_id = :sessionId
           AND timestamp BETWEEN :fromTimestampMs AND :toTimestampMs
         ORDER BY timestamp ASC,

@@ -2,6 +2,7 @@ package com.wayline.gps.tracking.service
 
 import com.wayline.gps.tracking.db.BatchSampleInsertResult
 import com.wayline.gps.tracking.db.GpsSampleEntity
+import com.wayline.gps.tracking.db.GpsSamplePage
 import com.wayline.gps.tracking.db.GpsSampleRecord
 import com.wayline.gps.tracking.db.NewGpsSample
 import com.wayline.gps.tracking.db.NewTrackingSession
@@ -1024,6 +1025,37 @@ class TrackingServiceControllerTest {
 
         override suspend fun getSamplesForSessionAfterId(sessionId: String, afterSampleId: Long): List<GpsSampleRecord> =
             getSamplesForSessionChronological(sessionId).filter { it.id > afterSampleId }
+
+        override suspend fun getSamplesPageForSession(
+            sessionId: String,
+            afterSampleId: Long,
+            limit: Int
+        ): GpsSamplePage {
+            sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
+            val rows = samples
+                .filter { it.sessionId == sessionId && it.id > afterSampleId }
+                .sortedBy { it.id }
+                .take(limit + 1)
+            val hasMore = rows.size > limit
+            val pageEntities = if (hasMore) rows.subList(0, limit) else rows
+            val nextAfterSampleId = pageEntities.maxOfOrNull { it.id } ?: afterSampleId
+            val chronological = pageEntities
+                .map { it.toDomain() }
+                .sortedWith(
+                    compareBy<GpsSampleRecord>(
+                        { it.timestamp },
+                        { it.ordinal ?: Int.MAX_VALUE },
+                        { it.id }
+                    )
+                )
+            return GpsSamplePage(
+                sessionId = sessionId,
+                afterSampleId = afterSampleId,
+                nextAfterSampleId = nextAfterSampleId,
+                hasMore = hasMore,
+                samples = chronological
+            )
+        }
 
         override suspend fun getSamplesForSessionInTimeRange(
             sessionId: String,

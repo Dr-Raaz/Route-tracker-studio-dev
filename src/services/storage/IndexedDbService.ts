@@ -1,4 +1,4 @@
-import type { GpsSample } from '../../types/gps';
+import type { GpsSample, NativeSampleIdentity } from '../../types/gps';
 import type { Journey, JourneyMetadata } from '../../types/journey';
 import { DEFAULT_SETTINGS, type AppSettings } from '../../types/settings';
 import { recordingOwnership } from '../gps/RecordingOwnership';
@@ -8,6 +8,7 @@ import {
   CURRENT_STATISTICS_VERSION,
   validateGpsSample,
 } from '../../utils/journeyStats';
+import { compareChronologicalRecords } from '../../utils/sampleOrder';
 
 const DB_NAME = 'wayline-gps-db';
 const DB_VERSION = 2;
@@ -24,6 +25,9 @@ export interface StoredSampleRecord {
   capturedAt: number;
   timestamp: number;
   sample: GpsSample;
+  nativeSampleId?: number;
+  nativeOrdinal?: number | null;
+  nativeSampleKey?: string;
 }
 
 export interface JourneySnapshot {
@@ -82,8 +86,19 @@ function sameSample(a: GpsSample, b: GpsSample): boolean {
   );
 }
 
-function sameStoredPayload(record: StoredSampleRecord, sample: GpsSample, capturedAt: number): boolean {
-  return record.capturedAt === capturedAt && sameSample(record.sample, sample);
+function sameStoredPayload(
+  record: StoredSampleRecord,
+  sample: GpsSample,
+  capturedAt: number,
+  nativeMeta?: NativeSampleIdentity
+): boolean {
+  return (
+    record.capturedAt === capturedAt &&
+    sameSample(record.sample, sample) &&
+    (record.nativeSampleId ?? undefined) === (nativeMeta?.nativeSampleId ?? undefined) &&
+    (record.nativeOrdinal ?? undefined) === (nativeMeta?.nativeOrdinal ?? undefined) &&
+    (record.nativeSampleKey ?? undefined) === (nativeMeta?.nativeSampleKey ?? undefined)
+  );
 }
 
 function randomJourneyId(): string {
@@ -258,9 +273,22 @@ export class IndexedDbService {
       };
       tx.oncomplete = () => {
         if (!metadata) return resolve(null);
-        records.sort((a, b) => metadata?.statisticsVersion === 0
-          ? (a.timestamp - b.timestamp) || ((a.id ?? 0) - (b.id ?? 0))
-          : (a.ordinal ?? a.id ?? 0) - (b.ordinal ?? b.id ?? 0));
+        records.sort((a, b) =>
+          compareChronologicalRecords(
+            {
+              timestamp: a.timestamp,
+              nativeSampleId: a.nativeSampleId,
+              nativeOrdinal: a.nativeOrdinal,
+              sequence: a.ordinal ?? a.id ?? 0,
+            },
+            {
+              timestamp: b.timestamp,
+              nativeSampleId: b.nativeSampleId,
+              nativeOrdinal: b.nativeOrdinal,
+              sequence: b.ordinal ?? b.id ?? 0,
+            }
+          )
+        );
         resolve({ metadata, records, rawSamples: records.map((record) => record.sample) });
       };
       tx.onabort = () => reject(tx.error ?? new Error('Failed to load journey details.'));
@@ -340,7 +368,8 @@ export class IndexedDbService {
     ordinal: number,
     capturedAt: number,
     sample: GpsSample,
-    checkpoint: JourneyMetadata
+    checkpoint: JourneyMetadata,
+    nativeMeta?: NativeSampleIdentity
   ): Promise<'committed' | 'already-committed'> {
     const invalidSample = validateGpsSample(sample);
     if (
@@ -377,7 +406,7 @@ export class IndexedDbService {
               existing.journeyId !== journeyId ||
               existing.ordinal !== ordinal ||
               existing.sampleKey !== key ||
-              !sameStoredPayload(existing, sample, capturedAt)
+              !sameStoredPayload(existing, sample, capturedAt, nativeMeta)
             ) {
               failure = new StorageConflictError('Sample identity already exists with a different payload.');
               tx.abort();
@@ -409,6 +438,13 @@ export class IndexedDbService {
             capturedAt,
             timestamp: sample.timestamp,
             sample,
+            ...(nativeMeta
+              ? {
+                  nativeSampleId: nativeMeta.nativeSampleId,
+                  nativeOrdinal: nativeMeta.nativeOrdinal,
+                  nativeSampleKey: nativeMeta.nativeSampleKey,
+                }
+              : {}),
           } satisfies StoredSampleRecord);
           addReq.onerror = () => {
             failure = addReq.error ?? new Error('Sample insertion failed.');
@@ -774,10 +810,9 @@ export class IndexedDbService {
       }
 
       const version = snapshot.metadata.statisticsVersion ?? 0;
-      const orderedRecords =
-        version === 0
-          ? [...snapshot.records].sort((a, b) => (a.ordinal ?? a.id ?? 0) - (b.ordinal ?? b.id ?? 0))
-          : snapshot.records;
+      const orderedRecords = [...snapshot.records].sort(
+        (a, b) => (a.ordinal ?? a.id ?? 0) - (b.ordinal ?? b.id ?? 0)
+      );
       for (let index = 0; index < orderedRecords.length; index++) {
         const record = orderedRecords[index];
         if (!record || record.journeyId !== candidate.id) {
@@ -792,7 +827,7 @@ export class IndexedDbService {
         }
       }
 
-      const lastRecord = snapshot.records.at(-1);
+      const lastRecord = orderedRecords.at(-1);
       const boundary = snapshot.metadata.status === 'finalizing' &&
         Number.isFinite(snapshot.metadata.finalizationBoundary)
         ? snapshot.metadata.finalizationBoundary!
