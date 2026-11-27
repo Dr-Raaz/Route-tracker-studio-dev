@@ -2326,6 +2326,76 @@ class TrackingServiceControllerTest {
         }
     }
 
+    @Test
+    fun handleServiceDestroyedCancelledWriteTransitionsToErrorWithoutLeavingStoppingOrFalselyInterrupting() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        var appendCount = 0
+        val cancelGate = CompletableDeferred<Unit>()
+        val writeStarted = CompletableDeferred<Unit>()
+        val store = TestTrackingLocalStore(
+            onAppendSamples = {
+                appendCount += 1
+                if (appendCount == 2) {
+                    writeStarted.complete(Unit)
+                    cancelGate.await()
+                    throw CancellationException("Pending write cancelled during service destroy")
+                }
+            }
+        )
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val configStore = InMemoryTrackingConfigStore()
+        val coordinator = TrackingLifecycleCoordinator()
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore,
+            lifecycleCoordinator = coordinator
+        )
+
+        try {
+            assertTrue(
+                controller.startSession(TrackingStartRequest("jrn-destroy-cancel", "Destroy Cancel"))
+                    is SessionStartOutcome.Started
+            )
+            now += 1_000L
+            gateway.emitSample(37.801, -122.401, now)
+            advanceUntilIdle()
+
+            now += 2_000L
+            gateway.emitSample(37.802, -122.402, now)
+            writeStarted.await()
+
+            val destroyJob = async { controller.handleServiceDestroyed(timeoutMs = 5_000L) }
+            testScheduler.runCurrent()
+            assertEquals(TrackingServicePhase.STOPPING, controller.getPhase())
+            assertEquals(TrackingServicePhase.STOPPING, TrackingServiceStateRegistry.current().phase)
+
+            cancelGate.complete(Unit)
+            destroyJob.await()
+            advanceUntilIdle()
+
+            assertEquals(0, store.finalizeSessionCount)
+            assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-destroy-cancel")!!.status)
+            assertNotNull(configStore.loadConfig("jrn-destroy-cancel"))
+            assertEquals(TrackingServicePhase.ERROR, controller.getPhase())
+            assertEquals("jrn-destroy-cancel", controller.getActiveSessionId())
+            val registry = TrackingServiceStateRegistry.current()
+            assertEquals(TrackingServicePhase.ERROR, registry.phase)
+            assertEquals("jrn-destroy-cancel", registry.activeSessionId)
+            assertTrue(registry.lastError is TrackingServiceError.PersistenceFailure)
+            assertNull(TrackingLifecycleCoordinator.activeOwnedSessionId(registry))
+        } finally {
+            controllerScope.cancel()
+        }
+    }
+
     private class FakePermissions(var granted: Boolean) : LocationPermissionChecker {
         override fun hasLocationPermission(): Boolean = granted
     }

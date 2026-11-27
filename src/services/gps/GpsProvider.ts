@@ -483,9 +483,111 @@ class SharedGpsProvider implements GpsProvider {
   }
 }
 
-const selectedGpsProvider: GpsProvider = Capacitor.isNativePlatform()
-  ? capacitorNativeGpsProvider
-  : browserGeolocationProvider;
+export interface PlatformGpsSelectionEnv {
+  isNativePlatform?: () => boolean;
+  getPlatform?: () => string;
+}
+
+class AndroidSharedLocationProvider implements GpsProvider {
+  readonly kind = 'capacitor-native' as const;
+  readonly supportsReliableBackgroundTracking = false;
+
+  constructor(private readonly nativeProvider: WaylineNativeGpsProvider = waylineNativeGpsProvider) {}
+
+  checkPermission(): Promise<GpsPermissionStatus> {
+    return this.nativeProvider.checkPermission();
+  }
+
+  requestInitialPosition(): Promise<GpsSample> {
+    return this.nativeProvider.requestInitialPosition();
+  }
+
+  startWatching(options: GpsWatchOptions, callbacks: GpsWatchCallbacks): () => void {
+    let active = true;
+    let watcherId: string | null = null;
+    const deliver = createNativeSampleDeliverer(options.targetIntervalMs, callbacks);
+
+    const unsubscribePassive = this.nativeProvider.subscribePassiveLocationUpdates({
+      onSample: (sample) => {
+        if (!active) return;
+        deliver(sample);
+      },
+      onError: (error) => {
+        if (!active) return;
+        callbacks.onError(error);
+      },
+    });
+
+    if (!this.nativeProvider.hasActiveManagedSession()) {
+      void (async () => {
+        try {
+          const permission = await this.nativeProvider.checkPermission();
+          if (!active) return;
+          if (permission !== 'granted' && permission !== 'approximate') {
+            callbacks.onError({
+              code: 'PERMISSION_DENIED',
+              message: 'Allow location access to continue sharing your location.',
+              timestamp: Date.now(),
+            });
+            return;
+          }
+
+          if (this.nativeProvider.hasActiveManagedSession()) {
+            return;
+          }
+
+          const nativeWatchId = await Geolocation.watchPosition(
+            {
+              enableHighAccuracy: options.highAccuracy,
+              timeout: Math.max(15000, options.targetIntervalMs * 3),
+              maximumAge: 0,
+              interval: Math.max(2000, options.targetIntervalMs),
+              minimumUpdateInterval: Math.max(1000, options.targetIntervalMs),
+              enableLocationFallback: true,
+            },
+            (position, error) => {
+              if (!active || this.nativeProvider.hasActiveManagedSession()) return;
+              if (error) {
+                callbacks.onError(nativeError(error));
+                return;
+              }
+              if (position) {
+                deliver(
+                  mapNativePosition({
+                    latitude: position.coords.latitude,
+                    longitude: position.coords.longitude,
+                    accuracy: position.coords.accuracy,
+                    altitude: position.coords.altitude,
+                    speed: position.coords.speed,
+                    heading: position.coords.heading,
+                    time: position.timestamp,
+                  })
+                );
+              }
+            }
+          );
+          if (!active && nativeWatchId) {
+            await Geolocation.clearWatch({ id: nativeWatchId }).catch(() => {});
+            return;
+          }
+          watcherId = nativeWatchId;
+        } catch (error) {
+          if (active) callbacks.onError(nativeError(error));
+        }
+      })();
+    }
+
+    return () => {
+      active = false;
+      unsubscribePassive();
+      const id = watcherId;
+      watcherId = null;
+      if (id) {
+        void Geolocation.clearWatch({ id }).catch(() => {});
+      }
+    };
+  }
+}
 
 export type PlatformGpsProviderMode =
   | 'default'
@@ -494,31 +596,51 @@ export type PlatformGpsProviderMode =
   | 'browser';
 
 export function selectPlatformGpsProvider(
-  mode: PlatformGpsProviderMode = 'default'
+  mode: PlatformGpsProviderMode = 'default',
+  env?: PlatformGpsSelectionEnv
 ): GpsProvider {
+  const isNative = env?.isNativePlatform ? env.isNativePlatform() : Capacitor.isNativePlatform();
+  const platform = env?.getPlatform ? env.getPlatform() : Capacitor.getPlatform();
   switch (mode) {
     case 'wayline-native':
-      return Capacitor.isNativePlatform() ? waylineNativeGpsProvider : browserGeolocationProvider;
+      return isNative ? waylineNativeGpsProvider : browserGeolocationProvider;
     case 'capacitor-legacy':
-      return Capacitor.isNativePlatform() ? capacitorNativeGpsProvider : browserGeolocationProvider;
+      return isNative ? capacitorNativeGpsProvider : browserGeolocationProvider;
     case 'browser':
       return browserGeolocationProvider;
     case 'default':
     default:
-      return selectedGpsProvider;
+      if (!isNative) {
+        return browserGeolocationProvider;
+      }
+      return platform === 'android' ? waylineNativeGpsProvider : capacitorNativeGpsProvider;
   }
 }
 
 export function createPlatformGpsProvider(
-  mode: PlatformGpsProviderMode = 'default'
+  mode: PlatformGpsProviderMode = 'default',
+  env?: PlatformGpsSelectionEnv
 ): GpsProvider {
-  const provider = selectPlatformGpsProvider(mode);
+  const provider = selectPlatformGpsProvider(mode, env);
   return provider === waylineNativeGpsProvider ? provider : new SharedGpsProvider(provider);
+}
+
+export function createPlatformSharedLocationProvider(
+  mode: PlatformGpsProviderMode = 'default',
+  env?: PlatformGpsSelectionEnv
+): GpsProvider {
+  const provider = selectPlatformGpsProvider(mode, env);
+  if (provider === waylineNativeGpsProvider) {
+    return new SharedGpsProvider(new AndroidSharedLocationProvider(waylineNativeGpsProvider));
+  }
+  return new SharedGpsProvider(provider);
 }
 
 export { waylineNativeGpsProvider, WaylineNativeGpsProvider };
 
-export const platformGpsProvider: GpsProvider = new SharedGpsProvider(selectedGpsProvider);
+export const platformGpsProvider: GpsProvider = createPlatformGpsProvider('default');
+export const platformSharedLocationProvider: GpsProvider =
+  createPlatformSharedLocationProvider('default');
 
 /**
  * Predefined coastal out-and-back / loop path in San Francisco (Crissy Field / Marina Green)

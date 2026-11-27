@@ -455,6 +455,50 @@ export class NativeTrackingRecoveryCoordinator {
         }
       }
 
+      const localJourneysById = new Map(
+        (await this.storage.listJourneys().catch(() => [])).map((journey) => [journey.id, journey])
+      );
+
+      for (const session of sessions) {
+        if (!isNativeAndroidSession(session) || session.status !== 'completed') {
+          continue;
+        }
+        if (protectedIds.has(session.sessionId)) {
+          continue;
+        }
+        const localJourney = localJourneysById.get(session.sessionId);
+        if (
+          !localJourney ||
+          (localJourney.status !== 'recording' && localJourney.status !== 'finalizing')
+        ) {
+          continue;
+        }
+
+        protectedIds.add(session.sessionId);
+        try {
+          const completedResult = await this.backfillSessionFromRoom(session, 'completed');
+          if (completedResult.status === 'conflict' && completedResult.metadata.status !== 'completed') {
+            const reason = isMetadataConflictError(completedResult.reason);
+            errors.push(reason);
+            failedRecoveries.push({
+              journeyId: session.sessionId,
+              journeyName: session.name || session.sessionId,
+              status: completedResult.metadata.status,
+              error: reason,
+            });
+          }
+        } catch (completedSyncError) {
+          const gpsErr = normalizeWaylineError(completedSyncError);
+          errors.push(gpsErr.message);
+          failedRecoveries.push({
+            journeyId: session.sessionId,
+            journeyName: session.name || session.sessionId,
+            status: localJourney.status,
+            error: gpsErr.message,
+          });
+        }
+      }
+
       const localOutcome = await this.storage.recoverInterruptedJourneys({
         excludeJourneyIds: protectedIds,
         bypassOwnershipLock: true,
@@ -489,7 +533,9 @@ export class NativeTrackingRecoveryCoordinator {
         return;
       }
 
-      const result = await this.backfillSessionFromRoom(updatedSession, 'interrupted');
+      const targetStatus: 'completed' | 'interrupted' =
+        updatedSession.status === 'completed' ? 'completed' : 'interrupted';
+      const result = await this.backfillSessionFromRoom(updatedSession, targetStatus);
       if (result.status === 'conflict') {
         if (result.metadata.status !== 'completed') {
           const reason = isMetadataConflictError(result.reason);
@@ -518,7 +564,7 @@ export class NativeTrackingRecoveryCoordinator {
 
   private async backfillSessionFromRoom(
     session: WaylinePersistedSession,
-    targetStatus: 'recording' | 'interrupted'
+    targetStatus: 'recording' | 'interrupted' | 'completed'
   ): Promise<BackfillSessionResult> {
     const existingSnapshot = await this.storage.getJourneySnapshot(session.sessionId);
     let cursor = getMaxNativeSampleId(existingSnapshot);

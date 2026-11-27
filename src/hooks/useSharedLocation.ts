@@ -8,7 +8,7 @@ import {
   toUserFacingLocationSharingError,
 } from '../services/locationSharing/locationSharingService';
 import { supabaseClient } from '../services/supabase/client';
-import { platformGpsProvider } from '../services/gps/GpsProvider';
+import { platformSharedLocationProvider } from '../services/gps/GpsProvider';
 import type { GpsPermissionStatus } from '../types/gps';
 import {
   createPublishSampleTrackerState,
@@ -88,7 +88,7 @@ export function useSharedLocation(
   useEffect(() => {
     let active = true;
     if (publishableSessions.length > 0 && currentUserId) {
-      void platformGpsProvider.checkPermission().then((status) => {
+      void platformSharedLocationProvider.checkPermission().then((status) => {
         if (active) setPermissionStatus(status);
       }).catch(() => {
         if (active) setPermissionStatus('unknown');
@@ -162,10 +162,10 @@ export function useSharedLocation(
       }
     };
 
-    const stopWatching = platformGpsProvider.startWatching({
+    const stopWatching = platformSharedLocationProvider.startWatching({
       targetIntervalMs: 5000,
       highAccuracy: true,
-      background: platformGpsProvider.supportsReliableBackgroundTracking,
+      background: platformSharedLocationProvider.supportsReliableBackgroundTracking,
       backgroundTitle: 'Wayline GPS is sharing your location',
       backgroundMessage: 'Your live location is being shared with your selected friend. Open Wayline GPS to stop sharing.',
       distanceFilterMeters: 3,

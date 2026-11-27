@@ -3,12 +3,14 @@ import {
   nativeTrackingRecoveryCoordinator,
   type NativeTrackingRecoveryCoordinator,
 } from '../services/gps/NativeTrackingRecoveryCoordinator';
+import { trackingEngine, type TrackingEngine } from '../services/gps/TrackingEngine';
 import { indexedDbService, type IndexedDbService } from '../services/storage/IndexedDbService';
 import type { Journey, JourneyMetadata } from '../types/journey';
 import { exportJourneyToGpx, parseGpxToJourney } from '../utils/gpx';
 
 export interface UseJourneysDependencies {
   coordinator?: Pick<NativeTrackingRecoveryCoordinator, 'recoverAtStartup'>;
+  engine?: Pick<TrackingEngine, 'subscribeJourneyFinalized'>;
   storage?: Pick<
     IndexedDbService,
     | 'listJourneys'
@@ -38,6 +40,7 @@ function formatRecoveryError(
 
 export function useJourneys(deps: UseJourneysDependencies = {}) {
   const coordinator = deps.coordinator ?? nativeTrackingRecoveryCoordinator;
+  const engine = deps.engine ?? trackingEngine;
   const storage = deps.storage ?? indexedDbService;
 
   const [journeys, setJourneys] = useState<JourneyMetadata[]>([]);
@@ -118,10 +121,20 @@ export function useJourneys(deps: UseJourneysDependencies = {}) {
       }
     })();
 
+    const unsubscribeFinalized = engine.subscribeJourneyFinalized(() => {
+      void storage
+        .listJourneys()
+        .then((list) => {
+          if (active) setJourneys(list);
+        })
+        .catch(() => {});
+    });
+
     return () => {
       active = false;
+      unsubscribeFinalized();
     };
-  }, [coordinator, storage]);
+  }, [coordinator, engine, storage]);
 
   const getJourneyDetails = useCallback(async (id: string): Promise<Journey | null> => {
     return storage.getJourney(id);

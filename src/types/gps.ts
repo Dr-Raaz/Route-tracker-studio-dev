@@ -56,13 +56,23 @@ export interface NativeSampleIdentity {
   nativeSampleKey: string;
 }
 
+export type ExternalStopOutcomeStatus = 'completed' | 'interrupted' | 'recording' | 'unknown';
+
+export interface ExternalNativeStopEvent {
+  status: ExternalStopOutcomeStatus;
+  endedAt: number | null;
+  error?: GpsError;
+}
+
 export interface GpsWatchCallbacks {
   onSample: (sample: GpsSample, meta?: NativeSampleIdentity) => void;
   onError: (error: GpsError) => void;
+  onAvailabilityChanged?: (available: boolean) => void;
+  onExternalStop?: (event: ExternalNativeStopEvent) => void;
 }
 
 export interface ManagedGpsWatchHandle {
-  stopAndDrain(): Promise<void>;
+  stopAndDrain(): Promise<ExternalNativeStopEvent | void>;
   dispose(): void;
 }
 

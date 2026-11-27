@@ -1,5 +1,6 @@
 import {
   isManagedGpsProvider,
+  type ExternalNativeStopEvent,
   type GpsError,
   type GpsPermissionStatus,
   type GpsProvider,
@@ -114,6 +115,7 @@ export interface TrackingEngineDependencies {
     | 'beginFinalization'
     | 'getJourneySnapshot'
     | 'finalizeJourney'
+    | 'finalizeInterruptedJourney'
   >;
   ownership?: Pick<RecordingOwnership, 'tryAcquire'>;
   liveProvider?: GpsProvider;
@@ -130,6 +132,7 @@ export interface ReattachNativeRecordingOptions {
 }
 
 type Subscriber = (state: TrackingStateSnapshot) => void;
+type JourneyFinalizedSubscriber = (journey: Journey) => void;
 const TARGET_RECORDING_INTERVAL_MS = 5000;
 
 function createDefaultName(timestamp: number, isTestMode: boolean): string {
@@ -172,6 +175,7 @@ export class TrackingEngine {
     isSignalLost: false, isTestMode: false,
   };
   private subscribers = new Set<Subscriber>();
+  private finalizedSubscribers = new Set<JourneyFinalizedSubscriber>();
   private stopWatchFn: (() => void) | null = null;
   private managedWatchHandle: ManagedGpsWatchHandle | null = null;
   private durationTimerId: ReturnType<typeof setInterval> | null = null;
@@ -190,6 +194,7 @@ export class TrackingEngine {
   private startInFlight = false;
   private drainPromise: Promise<void> | null = null;
   private stopPromise: Promise<Journey | null> | null = null;
+  private pendingStopOutcome: ExternalNativeStopEvent | null = null;
   private finalizationToken: string | null = null;
   private finalizationBoundary: number | null = null;
   private customFinalName: string | undefined;
@@ -205,6 +210,19 @@ export class TrackingEngine {
     this.subscribers.add(listener);
     listener(this.state);
     return () => this.subscribers.delete(listener);
+  }
+  subscribeJourneyFinalized(listener: JourneyFinalizedSubscriber): () => void {
+    this.finalizedSubscribers.add(listener);
+    return () => this.finalizedSubscribers.delete(listener);
+  }
+  private notifyJourneyFinalized(journey: Journey): void {
+    for (const listener of [...this.finalizedSubscribers]) {
+      try {
+        listener(journey);
+      } catch {
+        // UI listeners must not abort engine finalization.
+      }
+    }
   }
   getSnapshot(): TrackingStateSnapshot { return this.state; }
   private emit(partial: Partial<TrackingStateSnapshot>): void {
@@ -313,6 +331,8 @@ export class TrackingEngine {
       let managedBufferReady = false;
       const bufferedManagedSamples: Array<{ sample: GpsSample; meta?: NativeSampleIdentity }> = [];
       const bufferedManagedErrors: GpsError[] = [];
+      const bufferedManagedAvailability: boolean[] = [];
+      const bufferedManagedExternalStops: ExternalNativeStopEvent[] = [];
 
       if (useManagedWatch) {
         preStartedManagedHandle = await provider.startManagedWatch(watchOptions, {
@@ -329,6 +349,20 @@ export class TrackingEngine {
               return;
             }
             this.handleWatchError(error, generation);
+          },
+          onAvailabilityChanged: (available) => {
+            if (!managedBufferReady) {
+              bufferedManagedAvailability.push(available);
+              return;
+            }
+            this.handleAvailabilityChanged(available, generation);
+          },
+          onExternalStop: (event) => {
+            if (!managedBufferReady) {
+              bufferedManagedExternalStops.push(event);
+              return;
+            }
+            void this.handleExternalStop(event, generation).catch(() => {});
           },
         });
 
@@ -409,11 +443,19 @@ export class TrackingEngine {
         this.managedWatchHandle = preStartedManagedHandle;
         this.stopWatchFn = () => preStartedManagedHandle.dispose();
         managedBufferReady = true;
+        for (const available of bufferedManagedAvailability) {
+          this.handleAvailabilityChanged(available, generation);
+        }
         for (const buffered of bufferedManagedSamples) {
           this.handleIncomingSample(buffered.sample, generation, buffered.meta);
         }
         for (const bufferedError of bufferedManagedErrors) {
           this.handleWatchError(bufferedError, generation);
+        }
+        const earlyExternalStop = bufferedManagedExternalStops.at(-1);
+        if (earlyExternalStop) {
+          await this.handleExternalStop(earlyExternalStop, generation).catch(() => {});
+          return false;
         }
       } else {
         this.stopWatchFn = provider.startWatching(watchOptions, {
@@ -545,6 +587,8 @@ export class TrackingEngine {
       let managedBufferReady = false;
       const bufferedManagedSamples: Array<{ sample: GpsSample; meta?: NativeSampleIdentity }> = [];
       const bufferedManagedErrors: GpsError[] = [];
+      const bufferedManagedAvailability: boolean[] = [];
+      const bufferedManagedExternalStops: ExternalNativeStopEvent[] = [];
 
       handle = await nativeProvider.reattachManagedWatch(
         {
@@ -568,6 +612,20 @@ export class TrackingEngine {
               return;
             }
             this.handleWatchError(error, generation);
+          },
+          onAvailabilityChanged: (available) => {
+            if (!managedBufferReady) {
+              bufferedManagedAvailability.push(available);
+              return;
+            }
+            this.handleAvailabilityChanged(available, generation);
+          },
+          onExternalStop: (event) => {
+            if (!managedBufferReady) {
+              bufferedManagedExternalStops.push(event);
+              return;
+            }
+            void this.handleExternalStop(event, generation).catch(() => {});
           },
         }
       );
@@ -671,11 +729,19 @@ export class TrackingEngine {
 
       this.startTimers();
       managedBufferReady = true;
+      for (const available of bufferedManagedAvailability) {
+        this.handleAvailabilityChanged(available, generation);
+      }
       for (const buffered of bufferedManagedSamples) {
         this.handleIncomingSample(buffered.sample, generation, buffered.meta);
       }
       for (const bufferedError of bufferedManagedErrors) {
         this.handleWatchError(bufferedError, generation);
+      }
+      const earlyExternalStop = bufferedManagedExternalStops.at(-1);
+      if (earlyExternalStop) {
+        await this.handleExternalStop(earlyExternalStop, generation).catch(() => {});
+        return true;
       }
       await this.drainWrites();
       return true;
@@ -930,8 +996,26 @@ export class TrackingEngine {
     });
   }
 
+  private handleAvailabilityChanged(available: boolean, generation: number): void {
+    if (!this.callbackGateOpen || generation !== this.activeWatchGeneration) return;
+    const clearTransientSignalError =
+      available && this.state.error?.code === 'POSITION_UNAVAILABLE';
+    this.emit({
+      isSignalLost: !available,
+      ...(clearTransientSignalError ? { error: null } : {}),
+    });
+  }
+
   private handleWatchError(gpsError: GpsError, generation: number): void {
     if (!this.callbackGateOpen || generation !== this.activeWatchGeneration) return;
+    if (this.managedWatchHandle !== null) {
+      if (gpsError.code === 'PERMISSION_DENIED') {
+        this.emit({ permissionStatus: 'denied', isSignalLost: true, error: gpsError });
+        return;
+      }
+      this.emit({ isSignalLost: true, error: gpsError });
+      return;
+    }
     if (gpsError.code === 'PERMISSION_DENIED') {
       this.emit({ permissionStatus: 'denied', error: gpsError });
       if (this.state.phase !== 'stopping') {
@@ -940,6 +1024,36 @@ export class TrackingEngine {
       return;
     }
     this.emit({ isSignalLost: true, error: gpsError });
+  }
+
+  private handleExternalStop(
+    event: ExternalNativeStopEvent,
+    generation: number
+  ): Promise<Journey | null> {
+    if (this.stopPromise) return this.stopPromise;
+    if (
+      !this.callbackGateOpen ||
+      generation !== this.activeWatchGeneration ||
+      !this.activeMeta ||
+      !['recording', 'error', 'stopping'].includes(this.state.phase)
+    ) {
+      return Promise.resolve(null);
+    }
+
+    this.stopInitiated = true;
+    this.sessionGeneration++;
+    this.pendingStopOutcome = event;
+    this.emit({ phase: 'stopping' });
+    this.clearTimers();
+
+    const operation = this.finishStop(event);
+    this.stopPromise = operation;
+    void operation
+      .finally(() => {
+        if (this.stopPromise === operation) this.stopPromise = null;
+      })
+      .catch(() => {});
+    return operation;
   }
 
   stopTracking(customName?: string): Promise<Journey | null> {
@@ -980,7 +1094,7 @@ export class TrackingEngine {
       this.stopWatchFn = null;
     }
     if (customName?.trim()) this.customFinalName = customName.trim();
-    const operation = this.finishStop();
+    const operation = this.finishStop(this.pendingStopOutcome ?? undefined);
     this.stopPromise = operation;
     void operation.finally(() => {
       if (this.stopPromise === operation) this.stopPromise = null;
@@ -988,23 +1102,90 @@ export class TrackingEngine {
     return operation;
   }
 
-  private async finishStop(): Promise<Journey | null> {
+  private async finishStop(externalEvent?: ExternalNativeStopEvent): Promise<Journey | null> {
     try {
+      let stopOutcome: ExternalNativeStopEvent | undefined =
+        externalEvent ?? this.pendingStopOutcome ?? undefined;
       if (this.managedWatchHandle) {
         const handle = this.managedWatchHandle;
-        await handle.stopAndDrain();
+        const drainedOutcome = await handle.stopAndDrain();
+        if (drainedOutcome && typeof drainedOutcome === 'object') {
+          stopOutcome = drainedOutcome;
+          this.pendingStopOutcome = drainedOutcome;
+        }
         this.callbackGateOpen = false;
         this.activeWatchGeneration = null;
         handle.dispose();
         this.managedWatchHandle = null;
         this.stopWatchFn = null;
       }
+
+      if (stopOutcome?.status === 'recording') {
+        await this.drainWrites().catch(() => {});
+        const surfaceError = stopOutcome.error ?? {
+          code: 'UNKNOWN' as const,
+          message: 'Native tracking stopped with an unfinished session pending recovery.',
+          timestamp: this.now(),
+        };
+        await this.releaseOwnership();
+        this.resetAfterSave();
+        this.emit({
+          phase: 'error',
+          permissionStatus:
+            surfaceError.code === 'PERMISSION_DENIED'
+              ? 'denied'
+              : this.state.permissionStatus,
+          error: surfaceError,
+          persistenceError: surfaceError.message,
+        });
+        return null;
+      }
+
       await this.drainWrites();
       if (!this.activeMeta) return null;
       if (this.persistedRevision !== this.capturedSamples.length) throw new StorageConflictError('Persisted sample revision does not match the frozen recording sequence.');
 
+      const isInterrupted =
+        stopOutcome?.status === 'interrupted' ||
+        (stopOutcome?.status === 'unknown' && Boolean(stopOutcome.error));
+
+      if (isInterrupted) {
+        const interruptedEndedAt =
+          stopOutcome?.endedAt !== null &&
+          stopOutcome?.endedAt !== undefined &&
+          Number.isFinite(stopOutcome.endedAt)
+            ? Math.max(this.activeMeta.startedAt, stopOutcome.endedAt)
+            : this.now();
+        const journey = await this.storage.finalizeInterruptedJourney(
+          this.activeMeta.id,
+          interruptedEndedAt,
+          this.customFinalName
+        );
+        this.notifyJourneyFinalized(journey);
+        await this.releaseOwnership();
+        this.resetAfterSave();
+        if (stopOutcome?.error) {
+          this.emit({
+            phase: 'error',
+            permissionStatus:
+              stopOutcome.error.code === 'PERMISSION_DENIED'
+                ? 'denied'
+                : this.state.permissionStatus,
+            error: stopOutcome.error,
+          });
+        }
+        return journey;
+      }
+
+      const authoritativeEndedAt =
+        stopOutcome?.status === 'completed' &&
+        stopOutcome.endedAt !== null &&
+        Number.isFinite(stopOutcome.endedAt)
+          ? Math.max(this.activeMeta.startedAt, stopOutcome.endedAt)
+          : null;
+
       this.finalizationToken ??= makeJourneyId();
-      this.finalizationBoundary ??= this.now();
+      this.finalizationBoundary ??= authoritativeEndedAt ?? this.now();
       const token = this.finalizationToken;
       const boundary = this.finalizationBoundary;
       await this.storage.beginFinalization(this.activeMeta.id, token, this.persistedRevision, boundary);
@@ -1031,6 +1212,7 @@ export class TrackingEngine {
       };
       await this.storage.finalizeJourney(finalMeta, token, this.persistedRevision);
       const journey: Journey = { ...finalMeta, rawSamples: snapshot.rawSamples };
+      this.notifyJourneyFinalized(journey);
       await this.releaseOwnership();
       this.resetAfterSave();
       return journey;
@@ -1048,6 +1230,7 @@ export class TrackingEngine {
     this.timelineEntries = [];
     this.nextTimelineSequence = 0;
     this.persistedRevision = 0;
+    this.pendingStopOutcome = null;
     this.finalizationToken = null;
     this.finalizationBoundary = null;
     this.customFinalName = undefined;

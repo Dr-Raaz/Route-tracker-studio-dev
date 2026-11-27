@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
 import type {
+  ExternalNativeStopEvent,
   GpsError,
   GpsPermissionStatus,
   GpsProvider,
@@ -66,8 +67,13 @@ export interface WaylineReattachWatchOptions {
 interface ActiveSessionContext {
   generation: number;
   sessionId: string;
-  stop: () => Promise<void>;
+  stop: () => Promise<ExternalNativeStopEvent>;
   dispose: () => void;
+}
+
+interface PassiveLocationObserver {
+  onSample: (sample: GpsSample) => void;
+  onError: (error: GpsError) => void;
 }
 
 function defaultVisibilitySubscriber(onVisible: () => void): () => void {
@@ -211,6 +217,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
   private activeGeneration = 0;
   private activeSession: ActiveSessionContext | null = null;
   private readonly pendingStopPromises = new Set<Promise<void>>();
+  private readonly liveObservers = new Set<PassiveLocationObserver>();
 
   constructor(options: WaylineNativeGpsProviderOptions = {}) {
     this.plugin = options.plugin ?? WaylineTracking;
@@ -330,7 +337,10 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
           return this.trackPendingStop(
             handle
               .stopAndDrain()
-              .catch(() => {})
+              .then(
+                () => undefined,
+                () => undefined
+              )
               .finally(() => handle.dispose())
           );
         }
@@ -351,13 +361,47 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         void this.trackPendingStop(
           handle
             .stopAndDrain()
-            .catch(() => {})
+            .then(
+              () => undefined,
+              () => undefined
+            )
             .finally(() => handle.dispose())
         );
       } else {
         void this.trackPendingStop(startPromise.then(() => undefined));
       }
     };
+  }
+
+  hasActiveManagedSession(): boolean {
+    return this.activeSession !== null;
+  }
+
+  subscribePassiveLocationUpdates(observer: PassiveLocationObserver): () => void {
+    this.liveObservers.add(observer);
+    return () => {
+      this.liveObservers.delete(observer);
+    };
+  }
+
+  private notifyPassiveSample(sample: GpsSample): void {
+    for (const observer of [...this.liveObservers]) {
+      try {
+        observer.onSample(sample);
+      } catch {
+        // Passive live-sharing observers must never interfere with recording.
+      }
+    }
+  }
+
+  private notifyPassiveError(error: GpsError): void {
+    for (const observer of [...this.liveObservers]) {
+      try {
+        observer.onError(error);
+      } catch {
+        // Passive live-sharing observers must never interfere with recording.
+      }
+    }
   }
 
   whenPendingStopsSettled(): Promise<void> {
@@ -539,11 +583,16 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
 
     let disposed = false;
     let stopping = false;
+    let externalStopping = false;
     let stopCompleted = false;
     let liveDeliveryOpen = true;
     let afterSampleId = setup.mode === 'reattach' ? setup.initialAfterSampleId : 0;
     let lastObservedSampleCount = setup.mode === 'reattach' ? setup.lastObservedSampleCount : 0;
     let sawStartingState = false;
+    let lastKnownAvailability: boolean | undefined =
+      setup.mode === 'start' ? true : undefined;
+    let latestExternalError: GpsError | undefined;
+    let lastStopOutcome: ExternalNativeStopEvent | null = null;
     const seenSampleIds = new Set<number>(
       setup.mode === 'reattach' ? setup.seenNativeSampleIds : undefined
     );
@@ -560,7 +609,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     let pollTimerId: ReturnType<typeof setTimeout> | null = null;
     let inFlightPoll: Promise<void> | null = null;
     let repollRequested = false;
-    let stopPromise: Promise<void> | null = null;
+    let stopPromise: Promise<ExternalNativeStopEvent> | null = null;
     let unsubscribeVisibility = () => {};
 
     let resolveStartWait: ((snapshot: WaylineTrackingStateSnapshot) => void) | null = null;
@@ -568,6 +617,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     let resolveStopWait: (() => void) | null = null;
 
     const isCurrent = (): boolean => !disposed && generation === this.activeGeneration;
+    const isDrainingStop = (): boolean => stopping || externalStopping;
 
     const clearPollTimer = () => {
       if (pollTimerId !== null) {
@@ -576,8 +626,105 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
       }
     };
 
+    const emitAvailabilityIfChanged = (snapshot: WaylineTrackingStateSnapshot) => {
+      if (!isCurrent() || isDrainingStop() || !liveDeliveryOpen) {
+        return;
+      }
+      if (
+        snapshot.activeSessionId === sessionId &&
+        (snapshot.phase === 'starting' || snapshot.phase === 'recording') &&
+        lastKnownAvailability !== snapshot.isLocationAvailable
+      ) {
+        lastKnownAvailability = snapshot.isLocationAvailable;
+        callbacks.onAvailabilityChanged?.(snapshot.isLocationAvailable);
+      }
+    };
+
+    const isExternalTerminationState = (snapshot: WaylineTrackingStateSnapshot): boolean =>
+      snapshot.phase === 'idle' ||
+      snapshot.phase === 'error' ||
+      snapshot.phase === 'stopping' ||
+      (snapshot.activeSessionId !== null && snapshot.activeSessionId !== sessionId);
+
+    const resolveStopOutcome = async (
+      finalSnapshot: WaylineTrackingStateSnapshot | null,
+      explicitStop: boolean
+    ): Promise<ExternalNativeStopEvent> => {
+      const errorSnapshot =
+        latestExternalError ??
+        (finalSnapshot?.lastError
+          ? normalizeWaylineError(finalSnapshot.lastError, this.now())
+          : undefined);
+
+      try {
+        const sessionsResult = await this.plugin.getSessions();
+        const roomSession = sessionsResult.sessions.find((s) => s.sessionId === sessionId);
+        const effectiveSnapshot = sessionsResult.state ?? finalSnapshot;
+        const effectiveError =
+          latestExternalError ??
+          (effectiveSnapshot?.lastError
+            ? normalizeWaylineError(effectiveSnapshot.lastError, this.now())
+            : errorSnapshot);
+
+        if (roomSession) {
+          if (roomSession.status === 'completed') {
+            return {
+              status: 'completed',
+              endedAt: roomSession.endedAt,
+            };
+          }
+          if (roomSession.status === 'interrupted') {
+            return {
+              status: 'interrupted',
+              endedAt: roomSession.endedAt,
+              error: effectiveError,
+            };
+          }
+          return {
+            status: 'recording',
+            endedAt: null,
+            error: effectiveError,
+          };
+        }
+
+        if (effectiveSnapshot?.phase === 'error' || effectiveError) {
+          return {
+            status: 'interrupted',
+            endedAt: null,
+            error: effectiveError,
+          };
+        }
+        if (explicitStop || effectiveSnapshot?.phase === 'idle') {
+          return {
+            status: 'completed',
+            endedAt: null,
+          };
+        }
+      } catch {
+        if (finalSnapshot?.phase === 'error' || errorSnapshot) {
+          return {
+            status: 'interrupted',
+            endedAt: null,
+            error: errorSnapshot,
+          };
+        }
+        if (explicitStop) {
+          return {
+            status: 'completed',
+            endedAt: null,
+          };
+        }
+      }
+
+      return {
+        status: errorSnapshot ? 'interrupted' : explicitStop ? 'completed' : 'unknown',
+        endedAt: null,
+        ...(errorSnapshot ? { error: errorSnapshot } : {}),
+      };
+    };
+
     const deliverSample = (raw: WaylinePersistedSample) => {
-      if (!isCurrent() || (!liveDeliveryOpen && !stopping)) {
+      if (!isCurrent() || (!liveDeliveryOpen && !isDrainingStop())) {
         return;
       }
       const normalizedSampleKey = normalizeNativeSampleKey(raw.sampleKey);
@@ -607,11 +754,13 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         if (normalizedSampleKey !== null) {
           seenSampleKeys.add(normalizedSampleKey);
         }
-        callbacks.onError({
+        const invalidErr: GpsError = {
           code: 'INVALID_SAMPLE',
           message: 'Native tracking returned an invalid location measurement.',
           timestamp: currentNow,
-        });
+        };
+        callbacks.onError(invalidErr);
+        this.notifyPassiveError(invalidErr);
         return;
       }
 
@@ -634,11 +783,12 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         }
         throw error;
       }
+      this.notifyPassiveSample(sampleToDeliver);
     };
 
     const drainPages = async (allowDuringStop: boolean): Promise<void> => {
       const canContinue = () =>
-        isCurrent() && (allowDuringStop ? !stopCompleted : liveDeliveryOpen && !stopping);
+        isCurrent() && (allowDuringStop ? !stopCompleted : liveDeliveryOpen && !isDrainingStop());
 
       let cursor = afterSampleId;
       const collectedSamples: WaylinePersistedSample[] = [];
@@ -702,7 +852,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         do {
           repollRequested = false;
           if (!isCurrent()) return;
-          if (!allowDuringStop && (stopping || !liveDeliveryOpen)) return;
+          if (!allowDuringStop && (isDrainingStop() || !liveDeliveryOpen)) return;
 
           try {
             await drainPages(allowDuringStop);
@@ -718,10 +868,21 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
             }
             return;
           }
+
+          if (!allowDuringStop && isCurrent() && !isDrainingStop() && liveDeliveryOpen) {
+            const polledState = await this.plugin.getTrackingState().catch(() => null);
+            if (polledState && isCurrent() && !isDrainingStop()) {
+              emitAvailabilityIfChanged(polledState);
+              if (!resolveStartWait && isExternalTerminationState(polledState)) {
+                void triggerExternalStop(polledState);
+                return;
+              }
+            }
+          }
         } while (
           repollRequested &&
           isCurrent() &&
-          (allowDuringStop ? !stopCompleted : liveDeliveryOpen && !stopping)
+          (allowDuringStop ? !stopCompleted : liveDeliveryOpen && !isDrainingStop())
         );
       })();
 
@@ -739,22 +900,159 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
 
     const scheduleNextPoll = (delayMs: number) => {
       clearPollTimer();
-      if (!isCurrent() || stopping || !liveDeliveryOpen) {
+      if (!isCurrent() || isDrainingStop() || !liveDeliveryOpen) {
         return;
       }
       pollTimerId = globalThis.setTimeout(() => {
         pollTimerId = null;
-        if (!isCurrent() || stopping || !liveDeliveryOpen) {
+        if (!isCurrent() || isDrainingStop() || !liveDeliveryOpen) {
           return;
         }
         void runSingleFlightPoll(false)
           .catch(() => {})
           .finally(() => {
-            if (isCurrent() && !stopping && liveDeliveryOpen) {
+            if (isCurrent() && !isDrainingStop() && liveDeliveryOpen) {
               scheduleNextPoll(this.pollIntervalMs);
             }
           });
       }, delayMs);
+    };
+
+    const waitForStopCompletion = async (): Promise<void> => {
+      const currentState = await this.plugin.getTrackingState().catch(() => null);
+      if (currentState && isTerminalStopState(currentState, sessionId)) {
+        return;
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
+        let stateCheckTimerId: ReturnType<typeof setInterval> | null = null;
+
+        const finish = (error?: GpsError) => {
+          if (settled) return;
+          settled = true;
+          resolveStopWait = null;
+          if (timeoutId !== null) globalThis.clearTimeout(timeoutId);
+          if (stateCheckTimerId !== null) globalThis.clearInterval(stateCheckTimerId);
+          if (error) reject(error);
+          else resolve();
+        };
+
+        resolveStopWait = () => finish();
+
+        timeoutId = globalThis.setTimeout(() => {
+          finish(
+            normalizeWaylineError(
+              {
+                code: 'SERVICE_STOP_FAILED',
+                message: 'Timed out waiting for native tracking service to stop.',
+              },
+              this.now()
+            )
+          );
+        }, this.stopConfirmTimeoutMs);
+
+        stateCheckTimerId = globalThis.setInterval(() => {
+          if (disposed) {
+            finish();
+            return;
+          }
+          void this.plugin
+            .getTrackingState()
+            .then((snapshot) => {
+              if (isTerminalStopState(snapshot, sessionId)) {
+                finish();
+              }
+            })
+            .catch(() => {});
+        }, Math.min(STATE_POLL_STEP_MS, Math.max(25, Math.floor(this.stopConfirmTimeoutMs / 4))));
+      });
+    };
+
+    const cleanupResources = async () => {
+      clearPollTimer();
+      unsubscribeVisibility();
+      unsubscribeVisibility = () => {};
+      await listenerRegistry.removeAll();
+    };
+
+    const triggerExternalStop = (
+      triggerSnapshot?: WaylineTrackingStateSnapshot,
+      triggerError?: GpsError
+    ): Promise<ExternalNativeStopEvent> => {
+      if (triggerError) {
+        latestExternalError = triggerError;
+      } else if (triggerSnapshot?.lastError) {
+        latestExternalError = normalizeWaylineError(triggerSnapshot.lastError, this.now());
+      }
+
+      if (stopPromise) {
+        return stopPromise;
+      }
+      if (stopCompleted || disposed) {
+        return Promise.resolve(lastStopOutcome ?? { status: 'unknown', endedAt: null });
+      }
+
+      externalStopping = true;
+      liveDeliveryOpen = false;
+      clearPollTimer();
+
+      const operation = (async (): Promise<ExternalNativeStopEvent> => {
+        if (inFlightPoll) {
+          await inFlightPoll.catch(() => {});
+        }
+
+        const initialSnapshot =
+          triggerSnapshot ?? (await this.plugin.getTrackingState().catch(() => null));
+        if (initialSnapshot?.lastError && !latestExternalError) {
+          latestExternalError = normalizeWaylineError(initialSnapshot.lastError, this.now());
+        }
+
+        if (!initialSnapshot || !isTerminalStopState(initialSnapshot, sessionId)) {
+          await waitForStopCompletion().catch((error) => {
+            if (!latestExternalError) {
+              latestExternalError = normalizeWaylineError(error, this.now());
+            }
+          });
+        }
+
+        const terminalSnapshot = await this.plugin
+          .getTrackingState()
+          .catch(() => initialSnapshot);
+        if (terminalSnapshot?.lastError && !latestExternalError) {
+          latestExternalError = normalizeWaylineError(terminalSnapshot.lastError, this.now());
+        }
+
+        await runSingleFlightPoll(true).catch((error) => {
+          const gpsError = normalizeWaylineError(error, this.now());
+          if (!latestExternalError && gpsError.nativeCode !== 'SESSION_NOT_FOUND') {
+            latestExternalError = gpsError;
+          }
+        });
+
+        const outcomeEvent = await resolveStopOutcome(terminalSnapshot, false);
+        lastStopOutcome = outcomeEvent;
+        stopCompleted = true;
+        await cleanupResources();
+        disposed = true;
+        if (this.activeSession?.generation === generation) {
+          this.activeSession = null;
+        }
+        callbacks.onExternalStop?.(outcomeEvent);
+        return outcomeEvent;
+      })();
+
+      stopPromise = operation;
+      void operation
+        .finally(() => {
+          if (stopPromise === operation) {
+            stopPromise = null;
+          }
+        })
+        .catch(() => {});
+
+      return stopPromise;
     };
 
     const handleStateSnapshot = (snapshot: WaylineTrackingStateSnapshot) => {
@@ -796,13 +1094,28 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         );
       }
 
-      if (stopping && isTerminalStopState(snapshot, sessionId)) {
+      if (isDrainingStop() && isTerminalStopState(snapshot, sessionId)) {
+        if (snapshot.lastError && !latestExternalError) {
+          latestExternalError = normalizeWaylineError(snapshot.lastError, this.now());
+        }
         resolveStopWait?.();
+      }
+
+      emitAvailabilityIfChanged(snapshot);
+
+      if (
+        !resolveStartWait &&
+        !isDrainingStop() &&
+        !stopCompleted &&
+        isExternalTerminationState(snapshot)
+      ) {
+        void triggerExternalStop(snapshot);
+        return;
       }
 
       if (
         liveDeliveryOpen &&
-        !stopping &&
+        !isDrainingStop() &&
         snapshot.activeSessionId === sessionId &&
         snapshot.sampleCount > lastObservedSampleCount
       ) {
@@ -822,16 +1135,29 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         rejectStartWait(gpsError);
         return;
       }
-      if (liveDeliveryOpen && !stopping) {
-        callbacks.onError(gpsError);
-      }
-    };
 
-    const cleanupResources = async () => {
-      clearPollTimer();
-      unsubscribeVisibility();
-      unsubscribeVisibility = () => {};
-      await listenerRegistry.removeAll();
+      if (
+        !resolveStartWait &&
+        (event.phase === 'error' ||
+          event.phase === 'stopping' ||
+          event.code === 'PERMISSION_MISSING')
+      ) {
+        void triggerExternalStop(undefined, gpsError);
+        this.notifyPassiveError(gpsError);
+        return;
+      }
+
+      if (isDrainingStop()) {
+        if (!latestExternalError) {
+          latestExternalError = gpsError;
+        }
+        return;
+      }
+
+      if (liveDeliveryOpen) {
+        callbacks.onError(gpsError);
+        this.notifyPassiveError(gpsError);
+      }
     };
 
     const disposeImmediate = () => {
@@ -928,71 +1254,19 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
       });
     };
 
-    const waitForStopCompletion = async (): Promise<void> => {
-      const currentState = await this.plugin.getTrackingState().catch(() => null);
-      if (currentState && isTerminalStopState(currentState, sessionId)) {
-        return;
-      }
-
-      await new Promise<void>((resolve, reject) => {
-        let settled = false;
-        let timeoutId: ReturnType<typeof setTimeout> | null = null;
-        let stateCheckTimerId: ReturnType<typeof setInterval> | null = null;
-
-        const finish = (error?: GpsError) => {
-          if (settled) return;
-          settled = true;
-          resolveStopWait = null;
-          if (timeoutId !== null) globalThis.clearTimeout(timeoutId);
-          if (stateCheckTimerId !== null) globalThis.clearInterval(stateCheckTimerId);
-          if (error) reject(error);
-          else resolve();
-        };
-
-        resolveStopWait = () => finish();
-
-        timeoutId = globalThis.setTimeout(() => {
-          finish(
-            normalizeWaylineError(
-              {
-                code: 'SERVICE_STOP_FAILED',
-                message: 'Timed out waiting for native tracking service to stop.',
-              },
-              this.now()
-            )
-          );
-        }, this.stopConfirmTimeoutMs);
-
-        stateCheckTimerId = globalThis.setInterval(() => {
-          if (disposed) {
-            finish();
-            return;
-          }
-          void this.plugin
-            .getTrackingState()
-            .then((snapshot) => {
-              if (isTerminalStopState(snapshot, sessionId)) {
-                finish();
-              }
-            })
-            .catch(() => {});
-        }, Math.min(STATE_POLL_STEP_MS, Math.max(25, Math.floor(this.stopConfirmTimeoutMs / 4))));
-      });
-    };
-
-    const performStopAndDrain = (): Promise<void> => {
-      if (stopCompleted || disposed) {
-        return Promise.resolve();
-      }
+    const performStopAndDrain = (): Promise<ExternalNativeStopEvent> => {
       if (stopPromise) {
         return stopPromise;
+      }
+      if (stopCompleted || disposed) {
+        return Promise.resolve(lastStopOutcome ?? { status: 'unknown', endedAt: null });
       }
 
       stopping = true;
       liveDeliveryOpen = false;
       clearPollTimer();
 
-      const operation = (async () => {
+      const operation = (async (): Promise<ExternalNativeStopEvent> => {
         // 1. Ensure any active live poll finishes before issuing native stop / final drain.
         if (inFlightPoll) {
           await inFlightPoll.catch(() => {});
@@ -1008,6 +1282,10 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
           throw gpsError;
         }
 
+        if (stopOutcome.state.lastError && !latestExternalError) {
+          latestExternalError = normalizeWaylineError(stopOutcome.state.lastError, this.now());
+        }
+
         if (
           stopOutcome.outcome === 'dispatched' &&
           !isTerminalStopState(stopOutcome.state, sessionId)
@@ -1021,8 +1299,21 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
           }
         }
 
+        const terminalSnapshot = await this.plugin
+          .getTrackingState()
+          .catch(() => stopOutcome.state);
+        if (terminalSnapshot.lastError && !latestExternalError) {
+          latestExternalError = normalizeWaylineError(terminalSnapshot.lastError, this.now());
+        }
+
         // 3. Drain all remaining Room samples in deterministic cursor order before closing callbacks.
         await runSingleFlightPoll(true);
+
+        const resolvedOutcome = await resolveStopOutcome(
+          terminalSnapshot,
+          stopOutcome.outcome === 'dispatched'
+        );
+        lastStopOutcome = resolvedOutcome;
 
         stopCompleted = true;
         await cleanupResources();
@@ -1030,6 +1321,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         if (this.activeSession?.generation === generation) {
           this.activeSession = null;
         }
+        return resolvedOutcome;
       })();
 
       stopPromise = operation;
@@ -1104,6 +1396,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
           );
         }
 
+        lastKnownAvailability = currentState.isLocationAvailable;
         lastObservedSampleCount = Math.max(
           lastObservedSampleCount,
           currentState.sampleCount ?? 0
@@ -1208,7 +1501,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     };
 
     unsubscribeVisibility = this.subscribeVisibility(() => {
-      if (isCurrent() && !stopping && liveDeliveryOpen) {
+      if (isCurrent() && !isDrainingStop() && liveDeliveryOpen) {
         void runSingleFlightPoll(false).catch(() => {});
       }
     });
@@ -1217,7 +1510,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     void runSingleFlightPoll(false)
       .catch(() => {})
       .finally(() => {
-        if (isCurrent() && !stopping && liveDeliveryOpen) {
+        if (isCurrent() && !isDrainingStop() && liveDeliveryOpen) {
           scheduleNextPoll(this.pollIntervalMs);
         }
       });
