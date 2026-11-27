@@ -22,6 +22,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -139,6 +141,62 @@ class TrackingServiceController(
         stopInFlight?.await()
 
         return lifecycleMutex.withLock {
+            val unresolvedErrorSessionId = synchronized(stateLock) {
+                if (phase == TrackingServicePhase.ERROR) activeSessionId else null
+            }
+            if (unresolvedErrorSessionId != null) {
+                if (validRequest.sessionId != unresolvedErrorSessionId) {
+                    val hasPendingWrites = synchronized(stateLock) {
+                        pendingAcceptedWrites.isNotEmpty()
+                    }
+                    if (hasPendingWrites) {
+                        val conflict = TrackingServiceError.SessionConflict(
+                            "Cannot start session '${validRequest.sessionId}' while session '$unresolvedErrorSessionId' still has unresolved pending sample writes."
+                        )
+                        return@withLock SessionStartOutcome.Failed(conflict)
+                    }
+                    val existingUnresolved = try {
+                        repository.getSession(unresolvedErrorSessionId)
+                    } catch (storage: TrackingStorageException) {
+                        val persistenceError = TrackingServiceError.PersistenceFailure(
+                            message = storage.message
+                                ?: "Failed to verify unresolved session '$unresolvedErrorSessionId' before starting '${validRequest.sessionId}'.",
+                            cause = storage
+                        )
+                        return@withLock SessionStartOutcome.Failed(persistenceError)
+                    }
+                    if (existingUnresolved != null && existingUnresolved.status.isUnfinished) {
+                        val conflict = TrackingServiceError.SessionConflict(
+                            "Cannot start session '${validRequest.sessionId}' while unresolved session '$unresolvedErrorSessionId' remains '${existingUnresolved.status.wireValue}'."
+                        )
+                        return@withLock SessionStartOutcome.Failed(conflict)
+                    }
+                } else {
+                    try {
+                        awaitPendingAcceptedWrites()
+                    } catch (cancelled: CancellationException) {
+                        if (!currentCoroutineContext().isActive) {
+                            throw cancelled
+                        }
+                        val persistenceError = TrackingServiceError.PersistenceFailure(
+                            message = "Pending sample writes for session '$unresolvedErrorSessionId' were cancelled before recovery.",
+                            cause = cancelled
+                        )
+                        return@withLock SessionStartOutcome.Failed(persistenceError)
+                    } catch (failure: Throwable) {
+                        if (failure !is Exception) {
+                            throw failure
+                        }
+                        val persistenceError = TrackingServiceError.PersistenceFailure(
+                            message = failure.message
+                                ?: "Pending sample writes for session '$unresolvedErrorSessionId' failed before recovery.",
+                            cause = failure
+                        )
+                        return@withLock SessionStartOutcome.Failed(persistenceError)
+                    }
+                }
+            }
+
             val requestedStartAtMs = synchronized(stateLock) {
                 if (phase == TrackingServicePhase.STARTING || phase == TrackingServicePhase.RECORDING) {
                     val existingId = activeSessionId
@@ -776,7 +834,11 @@ class TrackingServiceController(
                         val stillAccepting = synchronized(stateLock) {
                             writeGeneration == expectedGeneration &&
                                 drainingWritesForSessionId == targetSessionId &&
-                                (phase == TrackingServicePhase.RECORDING || phase == TrackingServicePhase.STOPPING)
+                                (
+                                    phase == TrackingServicePhase.RECORDING ||
+                                        phase == TrackingServicePhase.STOPPING ||
+                                        phase == TrackingServicePhase.ERROR
+                                    )
                         }
                         if (!stillAccepting) {
                             return@withLock null
@@ -931,7 +993,29 @@ class TrackingServiceController(
                     return@withLock
                 }
 
-                awaitPendingAcceptedWrites()
+                try {
+                    awaitPendingAcceptedWrites()
+                } catch (cancelled: CancellationException) {
+                    val serviceScopeShuttingDown = !currentCoroutineContext().isActive
+                    handleAbortedFatalDrain(
+                        sessionId = sessionIdToInterrupt,
+                        originalError = error,
+                        failure = cancelled,
+                        serviceScopeShuttingDown = serviceScopeShuttingDown
+                    )
+                    throw cancelled
+                } catch (failure: Throwable) {
+                    handleAbortedFatalDrain(
+                        sessionId = sessionIdToInterrupt,
+                        originalError = error,
+                        failure = failure,
+                        serviceScopeShuttingDown = false
+                    )
+                    if (failure !is Exception) {
+                        throw failure
+                    }
+                    return@withLock
+                }
 
                 val startedAt = synchronized(stateLock) {
                     if (
@@ -959,6 +1043,52 @@ class TrackingServiceController(
                 }
                 resetToErrorLockedState(error)
                 onFatalInterruption(error)
+            }
+        }
+    }
+
+    private fun handleAbortedFatalDrain(
+        sessionId: String,
+        originalError: TrackingServiceError,
+        failure: Throwable,
+        serviceScopeShuttingDown: Boolean
+    ) {
+        val drainError = if (serviceScopeShuttingDown) {
+            TrackingServiceError.PersistenceFailure(
+                message = "Tracking service scope was cancelled before pending GPS writes finished draining for session '$sessionId' after interruption (${originalError.message}).",
+                cause = failure
+            )
+        } else {
+            TrackingServiceError.PersistenceFailure(
+                message = "Aborted interruption drain for session '$sessionId' after pending GPS write failed or was cancelled (${originalError.message}).",
+                cause = failure
+            )
+        }
+
+        synchronized(stateLock) {
+            if (
+                phase != TrackingServicePhase.STOPPING ||
+                activeSessionId != sessionId ||
+                pendingStopTargetStatus == TrackingSessionStatus.COMPLETED
+            ) {
+                return
+            }
+
+            // Preserve activeSessionId, drainingWritesForSessionId, writeGeneration, and any remaining
+            // non-cancelled pendingAcceptedWrites so other in-flight pre-teardown writes can still
+            // complete and a different session cannot silently take over the unfinished session.
+            phase = TrackingServicePhase.ERROR
+            acceptingSamplesForSessionId = null
+            stopRequestedBeforeStartFinished = false
+            pendingStopTargetStatus = null
+            val latestSampleCount = persistedSampleCount
+            stateRegistry.update { current ->
+                current.copy(
+                    phase = TrackingServicePhase.ERROR,
+                    activeSessionId = sessionId,
+                    sampleCount = maxOf(current.sampleCount, latestSampleCount),
+                    lastError = drainError
+                )
             }
         }
     }
