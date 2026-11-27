@@ -27,6 +27,7 @@ import com.wayline.gps.tracking.location.LocationEngineConfig
 import com.wayline.gps.tracking.location.LocationPermissionChecker
 import com.wayline.gps.tracking.location.LocationSettingsInspector
 import com.wayline.gps.tracking.location.NativeLocationMeasurement
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1905,6 +1906,116 @@ class TrackingServiceControllerTest {
 
         collectorJob.cancel()
         controllerScope.cancel()
+    }
+
+    @Test
+    fun fatalInterruptionAbortsWithoutFinalizingWhenPendingWriteIsCancelledIndependently() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val writeStarted = CompletableDeferred<Unit>()
+        val writeGate = CompletableDeferred<Unit>()
+        val store = TestTrackingLocalStore(
+            onAppendSamples = {
+                writeStarted.complete(Unit)
+                writeGate.await()
+                throw CancellationException("Independent sample write cancellation")
+            }
+        )
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val configStore = InMemoryTrackingConfigStore()
+        val interruptions = mutableListOf<TrackingServiceError>()
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            onFatalInterruption = { interruptions.add(it) },
+            configStore = configStore,
+            lifecycleCoordinator = TrackingLifecycleCoordinator()
+        )
+
+        try {
+            assertTrue(controller.startSession(TrackingStartRequest("jrn-ind-cancel", "Independent Write Cancel")) is SessionStartOutcome.Started)
+            now += 3_000L
+            gateway.emitSample(37.801, -122.401, now)
+            writeStarted.await()
+
+            gateway.emitFailure(IllegalStateException("Provider crashed while write pending"))
+            testScheduler.runCurrent()
+
+            assertEquals(0, store.finalizeSessionCount)
+            assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-ind-cancel")!!.status)
+
+            // Unblock write so it terminates with CancellationException without cancelling controllerScope
+            writeGate.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(0, store.finalizeSessionCount)
+            assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-ind-cancel")!!.status)
+            assertNotNull(configStore.loadConfig("jrn-ind-cancel"))
+            assertTrue(interruptions.isEmpty())
+        } finally {
+            controllerScope.cancel()
+        }
+    }
+
+    @Test
+    fun stopWhilePendingWriteCancelsResetsStoppingPhaseWithoutFinalizingSession() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val writeStarted = CompletableDeferred<Unit>()
+        val writeGate = CompletableDeferred<Unit>()
+        val store = TestTrackingLocalStore(
+            onAppendSamples = {
+                writeStarted.complete(Unit)
+                writeGate.await()
+                throw CancellationException("Pending write cancelled during stop")
+            }
+        )
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val configStore = InMemoryTrackingConfigStore()
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore,
+            lifecycleCoordinator = TrackingLifecycleCoordinator()
+        )
+
+        try {
+            assertTrue(controller.startSession(TrackingStartRequest("jrn-stop-write-cancel", "Stop Drain Cancel")) is SessionStartOutcome.Started)
+            now += 3_000L
+            gateway.emitSample(37.801, -122.401, now)
+            writeStarted.await()
+
+            val stopJob = async { controller.stopSession(TrackingSessionStatus.COMPLETED) }
+            testScheduler.runCurrent()
+            assertEquals(TrackingServicePhase.STOPPING, controller.getPhase())
+
+            writeGate.complete(Unit)
+            var thrown: CancellationException? = null
+            try {
+                stopJob.await()
+            } catch (cancelled: CancellationException) {
+                thrown = cancelled
+            }
+            assertNotNull(thrown)
+            assertEquals(0, store.finalizeSessionCount)
+            assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-stop-write-cancel")!!.status)
+            assertNotNull(configStore.loadConfig("jrn-stop-write-cancel"))
+            assertEquals(TrackingServicePhase.IDLE, controller.getPhase())
+        } finally {
+            controllerScope.cancel()
+        }
     }
 
     private class FakePermissions(var granted: Boolean) : LocationPermissionChecker {

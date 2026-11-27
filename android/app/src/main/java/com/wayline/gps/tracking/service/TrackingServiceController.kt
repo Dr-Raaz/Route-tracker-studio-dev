@@ -338,6 +338,21 @@ class TrackingServiceController(
                             drainingWritesForSessionId = session.id
                             acceptingSamplesForSessionId = session.id
                             phase = TrackingServicePhase.RECORDING
+                            stateRegistry.update {
+                                it.copy(
+                                    phase = TrackingServicePhase.RECORDING,
+                                    activeSessionId = session.id,
+                                    sampleCount = session.sampleCount,
+                                    isLocationAvailable = engineResult.locationServicesEnabled,
+                                    lastError = if (engineResult.locationServicesEnabled) {
+                                        null
+                                    } else {
+                                        TrackingServiceError.LocationEngineFailure(
+                                            "Device location services are currently disabled."
+                                        )
+                                    }
+                                )
+                            }
                             null
                         }
                     }
@@ -360,21 +375,6 @@ class TrackingServiceController(
                         return@withLock SessionStartOutcome.Cancelled("Tracking start was cancelled upon completion.")
                     }
 
-                    stateRegistry.update {
-                        it.copy(
-                            phase = TrackingServicePhase.RECORDING,
-                            activeSessionId = session.id,
-                            sampleCount = session.sampleCount,
-                            isLocationAvailable = engineResult.locationServicesEnabled,
-                            lastError = if (engineResult.locationServicesEnabled) {
-                                null
-                            } else {
-                                TrackingServiceError.LocationEngineFailure(
-                                    "Device location services are currently disabled."
-                                )
-                            }
-                        )
-                    }
                     onNotificationUpdate(
                         session.name,
                         session.sampleCount,
@@ -625,7 +625,17 @@ class TrackingServiceController(
 
                 // Drain any measurement accepted before stop was requested, then prevent further
                 // sample writes before acquiring writeMutex to finalize the session cleanly.
-                awaitPendingAcceptedWrites()
+                try {
+                    awaitPendingAcceptedWrites()
+                } catch (t: Throwable) {
+                    val stillOwnsStopping = synchronized(stateLock) {
+                        phase == TrackingServicePhase.STOPPING && activeSessionId == resolvedId
+                    }
+                    if (stillOwnsStopping) {
+                        resetToIdleLockedState(clearTransientError = false)
+                    }
+                    throw t
+                }
 
                 val effectiveTargetStatus = synchronized(stateLock) {
                     if (phase != TrackingServicePhase.STOPPING || activeSessionId != resolvedId) {
@@ -819,24 +829,23 @@ class TrackingServiceController(
                             cause = storage
                         )
                     )
-                } finally {
-                    synchronized(stateLock) {
-                        pendingAcceptedWrites.remove(writeDone)
-                    }
-                    writeDone.complete(Unit)
                 }
             }
-            job.invokeOnCompletion {
+            job.invokeOnCompletion { cause ->
                 synchronized(stateLock) {
                     pendingAcceptedWrites.remove(writeDone)
                 }
-                writeDone.complete(Unit)
+                if (cause != null) {
+                    writeDone.completeExceptionally(cause)
+                } else {
+                    writeDone.complete(Unit)
+                }
             }
         } catch (t: Throwable) {
             synchronized(stateLock) {
                 pendingAcceptedWrites.remove(writeDone)
             }
-            writeDone.complete(Unit)
+            writeDone.completeExceptionally(t)
             if (t !is CancellationException) {
                 throw t
             }
@@ -1033,7 +1042,11 @@ class TrackingServiceController(
             pendingStopTargetStatus = null
             pendingAcceptedWrites.toList().also { pendingAcceptedWrites.clear() }
         }
-        staleWrites.forEach { it.complete(Unit) }
+        staleWrites.forEach {
+            it.completeExceptionally(
+                CancellationException("Tracking controller reset before pending sample write completed.")
+            )
+        }
         stateRegistry.update {
             TrackingServiceSnapshotState(
                 phase = TrackingServicePhase.IDLE,
@@ -1056,7 +1069,11 @@ class TrackingServiceController(
             pendingStopTargetStatus = null
             pendingAcceptedWrites.toList().also { pendingAcceptedWrites.clear() }
         }
-        staleWrites.forEach { it.complete(Unit) }
+        staleWrites.forEach {
+            it.completeExceptionally(
+                CancellationException("Tracking controller transitioned to error before pending sample write completed.")
+            )
+        }
         stateRegistry.update {
             TrackingServiceSnapshotState(
                 phase = TrackingServicePhase.ERROR,
