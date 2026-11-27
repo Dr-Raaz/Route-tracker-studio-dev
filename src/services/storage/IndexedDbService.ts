@@ -65,7 +65,7 @@ export interface RecoverInterruptedOptions {
 export interface NativeSessionSyncBatchParams {
   session: WaylinePersistedSession;
   samples: WaylinePersistedSample[];
-  targetStatus: 'recording' | 'interrupted';
+  targetStatus: 'recording' | 'interrupted' | 'completed';
   finalizeStatus?: boolean;
 }
 
@@ -659,6 +659,123 @@ export class IndexedDbService {
     });
   }
 
+  async finalizeInterruptedJourney(
+    id: string,
+    endedAt: number,
+    customName?: string
+  ): Promise<Journey> {
+    const db = await this.openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_JOURNEYS, STORE_SAMPLES], 'readwrite');
+      const journeyStore = tx.objectStore(STORE_JOURNEYS);
+      const currentReq = journeyStore.get(id);
+      const samplesReq = tx.objectStore(STORE_SAMPLES).index('by_journey').getAll(IDBKeyRange.only(id));
+      let current: JourneyMetadata | undefined;
+      let records: StoredSampleRecord[] = [];
+      let ready = 0;
+      let failure: Error | null = null;
+      let finalizedJourney: Journey | null = null;
+
+      const proceed = () => {
+        ready++;
+        if (ready !== 2) return;
+        if (!current) {
+          failure = new StorageConflictError('Journey disappeared during interruption finalization.');
+          tx.abort();
+          return;
+        }
+        const currentMeta = current;
+        if (currentMeta.status === 'completed') {
+          failure = new StorageConflictError('Completed journey cannot be converted to interrupted.');
+          tx.abort();
+          return;
+        }
+
+        const version = currentMeta.statisticsVersion ?? CURRENT_STATISTICS_VERSION;
+        const orderedByOrdinal = [...records].sort(
+          (a, b) => (a.ordinal ?? a.id ?? 0) - (b.ordinal ?? b.id ?? 0)
+        );
+        const revision = orderedByOrdinal.length;
+        const expectedRevision = currentMeta.sampleRevision ?? currentMeta.sampleCount ?? 0;
+        if (revision !== expectedRevision) {
+          failure = new StorageConflictError('Persisted sample revision changed during interruption finalization.');
+          tx.abort();
+          return;
+        }
+        if (
+          orderedByOrdinal.some(
+            (record, index) =>
+              record.ordinal !== index || !this.hasValidSampleKey(id, index, record.sampleKey, version)
+          )
+        ) {
+          failure = new StorageConflictError('Persisted sample sequence is incomplete.');
+          tx.abort();
+          return;
+        }
+
+        const chronologicalRecords = [...orderedByOrdinal].sort((a, b) =>
+          compareChronologicalRecords(
+            {
+              timestamp: a.timestamp,
+              nativeSampleId: a.nativeSampleId,
+              nativeOrdinal: a.nativeOrdinal,
+              sequence: a.ordinal ?? a.id ?? 0,
+            },
+            {
+              timestamp: b.timestamp,
+              nativeSampleId: b.nativeSampleId,
+              nativeOrdinal: b.nativeOrdinal,
+              sequence: b.ordinal ?? b.id ?? 0,
+            }
+          )
+        );
+        const rawSamples = chronologicalRecords.map((record) => record.sample);
+        const resolvedEndedAt = Math.max(
+          currentMeta.startedAt,
+          Number.isFinite(endedAt) ? endedAt : currentMeta.startedAt
+        );
+        const stats = calculateJourneyStatistics(
+          rawSamples,
+          currentMeta.startedAt,
+          resolvedEndedAt,
+          version
+        );
+        const updatedMeta: JourneyMetadata = {
+          ...applyJourneyStatistics(currentMeta, stats),
+          name: customName?.trim() ? customName.trim() : currentMeta.name,
+          endedAt: resolvedEndedAt,
+          status: 'interrupted',
+          sampleRevision: revision,
+          sampleCount: revision,
+          statisticsVersion: version,
+          finalizationToken: null,
+        };
+        const putReq = journeyStore.put(updatedMeta);
+        putReq.onerror = () => {
+          failure = putReq.error ?? new Error('Failed to finalize interrupted journey.');
+        };
+        finalizedJourney = { ...updatedMeta, rawSamples };
+      };
+
+      currentReq.onsuccess = () => {
+        current = currentReq.result as JourneyMetadata | undefined;
+        proceed();
+      };
+      samplesReq.onsuccess = () => {
+        records = (samplesReq.result as StoredSampleRecord[]) ?? [];
+        proceed();
+      };
+      tx.oncomplete = () => {
+        if (!finalizedJourney) {
+          reject(new Error('Interrupted journey finalization completed without producing a result.'));
+          return;
+        }
+        resolve(finalizedJourney);
+      };
+      tx.onabort = () => reject(failure ?? tx.error ?? new Error('Interrupted finalization transaction aborted.'));
+    });
+  }
+
   async saveCompleteJourney(journey: Journey): Promise<Journey> {
     const db = await this.openDb();
     let candidate = journey;
@@ -897,7 +1014,7 @@ export class IndexedDbService {
             return;
           }
 
-          if (existingJourney.status === 'finalizing') {
+          if (existingJourney.status === 'finalizing' && !(targetStatus === 'completed' && finalizeStatus)) {
             result = {
               outcome: 'conflict',
               conflictReason: `IndexedDB journey '${session.sessionId}' is currently finalizing and cannot be modified by native backfill.`,
@@ -1062,14 +1179,20 @@ export class IndexedDbService {
           finalizationToken: null,
         };
 
-        const effectiveStatus: 'recording' | 'interrupted' =
+        const effectiveStatus: 'recording' | 'interrupted' | 'completed' =
           targetStatus === 'recording'
             ? 'recording'
-            : finalizeStatus
-              ? 'interrupted'
-              : baseMeta.status === 'interrupted'
+            : targetStatus === 'completed'
+              ? finalizeStatus
+                ? 'completed'
+                : baseMeta.status === 'interrupted'
+                  ? 'interrupted'
+                  : 'recording'
+              : finalizeStatus
                 ? 'interrupted'
-                : 'recording';
+                : baseMeta.status === 'interrupted'
+                  ? 'interrupted'
+                  : 'recording';
 
         const statusChanged =
           !existingJourney || existingJourney.status !== effectiveStatus;
@@ -1113,7 +1236,7 @@ export class IndexedDbService {
         }
 
         const resolvedEndedAt =
-          effectiveStatus === 'interrupted'
+          effectiveStatus === 'interrupted' || effectiveStatus === 'completed'
             ? session.endedAt !== null && Number.isFinite(session.endedAt)
               ? Math.max(baseMeta.startedAt, session.endedAt)
               : Math.max(

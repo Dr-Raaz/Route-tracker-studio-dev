@@ -21,6 +21,7 @@ import com.wayline.gps.tracking.location.NativeLocationMeasurement
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -764,7 +765,18 @@ class TrackingServiceController(
                 TrackingServicePhase.RECORDING,
                 TrackingServicePhase.STARTING -> {
                     phase = TrackingServicePhase.STOPPING
-                    activeSessionId
+                    val stoppingSampleCount = persistedSampleCount
+                    val stoppingSessionId = activeSessionId
+                    if (stoppingSessionId != null) {
+                        stateRegistry.update { current ->
+                            current.copy(
+                                phase = TrackingServicePhase.STOPPING,
+                                activeSessionId = stoppingSessionId,
+                                sampleCount = maxOf(current.sampleCount, stoppingSampleCount)
+                            )
+                        }
+                    }
+                    stoppingSessionId
                 }
                 TrackingServicePhase.STOPPING -> activeSessionId
                 else -> null
@@ -786,7 +798,37 @@ class TrackingServiceController(
                     }
                     if (shouldFinalizeAsInterrupted) {
                         val startedAt = synchronized(stateLock) { activeSessionStartedAtMs }
-                        awaitPendingAcceptedWrites()
+                        try {
+                            awaitPendingAcceptedWrites()
+                        } catch (cancelled: CancellationException) {
+                            if (cancelled is TimeoutCancellationException || !currentCoroutineContext().isActive) {
+                                throw cancelled
+                            }
+                            handleAbortedFatalDrain(
+                                sessionId = sessionToInterrupt,
+                                originalError = TrackingServiceError.PersistenceFailure(
+                                    message = "Tracking service destroyed before pending GPS writes finished draining.",
+                                    cause = cancelled
+                                ),
+                                failure = cancelled,
+                                serviceScopeShuttingDown = !serviceScope.isActive
+                            )
+                            return@withLock
+                        } catch (failure: Throwable) {
+                            handleAbortedFatalDrain(
+                                sessionId = sessionToInterrupt,
+                                originalError = TrackingServiceError.PersistenceFailure(
+                                    message = "Tracking service destroyed before pending GPS writes finished draining.",
+                                    cause = failure
+                                ),
+                                failure = failure,
+                                serviceScopeShuttingDown = false
+                            )
+                            if (failure !is Exception) {
+                                throw failure
+                            }
+                            return@withLock
+                        }
                         synchronized(stateLock) {
                             drainingWritesForSessionId = null
                         }
@@ -996,7 +1038,7 @@ class TrackingServiceController(
                 try {
                     awaitPendingAcceptedWrites()
                 } catch (cancelled: CancellationException) {
-                    val serviceScopeShuttingDown = !currentCoroutineContext().isActive
+                    val serviceScopeShuttingDown = !serviceScope.isActive || !currentCoroutineContext().isActive
                     handleAbortedFatalDrain(
                         sessionId = sessionIdToInterrupt,
                         originalError = error,

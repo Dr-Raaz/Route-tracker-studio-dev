@@ -648,6 +648,11 @@ test('Startup recovery reattaches to active native service without duplicate sta
   fakeNow += 5_000;
   plugin.onStopTracking = async () => {
     plugin.pushSample(sessionId, makePersistedSample(5, sessionId, sessionStart + 30_000, 5));
+    plugin.sessions = plugin.sessions.map((s) =>
+      s.sessionId === sessionId
+        ? { ...s, status: 'completed', endedAt: sessionStart + 30_000, isActiveInService: false }
+        : s
+    );
     plugin.emitState({
       phase: 'idle',
       activeSessionId: null,
@@ -1453,5 +1458,224 @@ test('Startup recovery handles reattachNativeRecording returning false without i
   const reacquiredLease = await ownership.tryAcquire();
   assert.ok(reacquiredLease);
   await reacquiredLease.release();
+});
+
+test('Startup recovery backfills and completes an unfinished IndexedDB journey when Room finished as completed after background Notification Stop', async (t) => {
+  const baseTime = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const storage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
+  const ownership = new RecordingOwnership(() => locks);
+  const sessionId = 'jrn-notif-stopped-while-dead';
+
+  const seedMeta: JourneyMetadata = {
+    id: sessionId,
+    name: 'Morning Run',
+    createdAt: baseTime,
+    startedAt: baseTime,
+    endedAt: null,
+    durationMs: 0,
+    distanceMeters: 0,
+    averageSpeedMps: null,
+    maxSpeedMps: null,
+    sampleCount: 0,
+    filteredPointCount: 0,
+    startLocation: null,
+    endLocation: null,
+    status: 'recording',
+    source: 'gps',
+    providerKind: NATIVE_ANDROID_PROVIDER_KIND,
+    previewCoordinates: [],
+    sampleRevision: 0,
+    statisticsVersion: CURRENT_STATISTICS_VERSION,
+    finalizationToken: null,
+  };
+  await storage.createRecording(seedMeta);
+  const sample0 = makeSample(0, baseTime);
+  await storage.appendSampleAndMeta(
+    sessionId,
+    0,
+    baseTime,
+    sample0,
+    {
+      ...seedMeta,
+      sampleCount: 1,
+      filteredPointCount: 1,
+      sampleRevision: 1,
+      startLocation: { latitude: sample0.latitude, longitude: sample0.longitude },
+      endLocation: { latitude: sample0.latitude, longitude: sample0.longitude },
+      previewCoordinates: [[sample0.longitude, sample0.latitude]],
+    },
+    { nativeSampleId: 1, nativeOrdinal: 0, nativeSampleKey: `native:${sessionId}:1` }
+  );
+
+  const endedAt = baseTime + 20_000;
+  const completedSession = makePersistedSession(sessionId, {
+    name: 'Morning Run',
+    status: 'completed',
+    createdAt: baseTime,
+    startedAt: baseTime,
+    endedAt,
+    durationMs: 20_000,
+    sampleCount: 3,
+    sampleRevision: 3,
+    isActiveInService: false,
+  });
+
+  const plugin = new FakeRecoveryPlugin();
+  plugin.state = {
+    phase: 'idle',
+    activeSessionId: null,
+    sampleCount: 0,
+    lastSampleTimestampMs: null,
+    isLocationAvailable: true,
+    lastError: null,
+  };
+  plugin.sessions = [completedSession];
+  plugin.samplesBySession.set(sessionId, [
+    makePersistedSample(1, sessionId, baseTime, 0),
+    makePersistedSample(2, sessionId, baseTime + 10_000, 1),
+    makePersistedSample(3, sessionId, endedAt, 2),
+  ]);
+
+  const nativeProvider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    now: () => endedAt + 5_000,
+  });
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: nativeProvider,
+    now: () => endedAt + 5_000,
+  });
+  const coordinator = new NativeTrackingRecoveryCoordinator({
+    plugin,
+    storage,
+    ownership,
+    engine,
+    nativeProvider,
+    isNativeAndroid: () => true,
+  });
+
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  const outcome = await coordinator.recoverAtStartup();
+
+  assert.equal(outcome.isNativeRecoveryAttempted, true);
+  assert.equal(outcome.reattachedSessionId, null);
+  assert.equal(outcome.recoveredJourneys.length, 0);
+  assert.equal(outcome.failedRecoveries.length, 0);
+  assert.equal(outcome.errors.length, 0);
+
+  const snapshot = await storage.getJourneySnapshot(sessionId);
+  assert.ok(snapshot);
+  assert.equal(snapshot.metadata.status, 'completed');
+  assert.equal(snapshot.metadata.endedAt, endedAt);
+  assert.equal(snapshot.records.length, 3);
+  assert.deepEqual(snapshot.records.map((r) => r.nativeSampleId), [1, 2, 3]);
+});
+
+test('Startup recovery reconciles mid-reattach Notification Stop as completed instead of interrupted', async (t) => {
+  const baseTime = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const storage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
+  const ownership = new RecordingOwnership(() => locks);
+  const sessionId = 'jrn-mid-reattach-notif-stop';
+  const endedAt = baseTime + 15_000;
+
+  const plugin = new FakeRecoveryPlugin();
+  plugin.state = {
+    phase: 'recording',
+    activeSessionId: sessionId,
+    sampleCount: 1,
+    lastSampleTimestampMs: baseTime,
+    isLocationAvailable: true,
+    lastError: null,
+  };
+  plugin.sessions = [
+    makePersistedSession(sessionId, {
+      name: 'Mid Attach Stop',
+      status: 'recording',
+      createdAt: baseTime,
+      startedAt: baseTime,
+      sampleCount: 1,
+      sampleRevision: 1,
+      isActiveInService: true,
+    }),
+  ];
+  plugin.samplesBySession.set(sessionId, [makePersistedSample(1, sessionId, baseTime, 0)]);
+
+  let stateCalls = 0;
+  plugin.onGetTrackingState = async () => {
+    stateCalls++;
+    if (stateCalls >= 2) {
+      plugin.pushSample(sessionId, makePersistedSample(2, sessionId, endedAt, 1));
+      plugin.sessions = [
+        makePersistedSession(sessionId, {
+          name: 'Mid Attach Stop',
+          status: 'completed',
+          createdAt: baseTime,
+          startedAt: baseTime,
+          endedAt,
+          durationMs: 15_000,
+          sampleCount: 2,
+          sampleRevision: 2,
+          isActiveInService: false,
+        }),
+      ];
+      plugin.state = {
+        phase: 'idle',
+        activeSessionId: null,
+        sampleCount: 0,
+        lastSampleTimestampMs: null,
+        isLocationAvailable: true,
+        lastError: null,
+      };
+    }
+    return { ...plugin.state };
+  };
+
+  const nativeProvider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    now: () => endedAt + 1_000,
+  });
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: nativeProvider,
+    now: () => endedAt + 1_000,
+  });
+  const coordinator = new NativeTrackingRecoveryCoordinator({
+    plugin,
+    storage,
+    ownership,
+    engine,
+    nativeProvider,
+    isNativeAndroid: () => true,
+  });
+
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  const outcome = await coordinator.recoverAtStartup();
+
+  assert.equal(outcome.reattachedSessionId, null);
+  assert.equal(outcome.recoveredJourneys.length, 0);
+  assert.equal(outcome.failedRecoveries.length, 0);
+  assert.equal(outcome.errors.length, 0);
+
+  const stored = await storage.getJourneySnapshot(sessionId);
+  assert.ok(stored);
+  assert.equal(stored.metadata.status, 'completed');
+  assert.equal(stored.metadata.endedAt, endedAt);
+  assert.equal(stored.records.length, 2);
 });
 
