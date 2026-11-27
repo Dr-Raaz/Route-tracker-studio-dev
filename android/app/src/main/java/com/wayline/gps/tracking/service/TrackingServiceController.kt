@@ -82,7 +82,7 @@ class TrackingServiceController(
     private var pendingStopTargetStatus: TrackingSessionStatus? = null
 
     @GuardedBy("stateLock")
-    private var activeStopCompletion: CompletableDeferred<Unit>? = null
+    private var activeStopCompletion: CompletableDeferred<SessionStopOutcome>? = null
 
     @GuardedBy("stateLock")
     private var completedStopDuringStartSessionId: String? = null
@@ -527,34 +527,78 @@ class TrackingServiceController(
     suspend fun stopSession(
         targetStatus: TrackingSessionStatus = TrackingSessionStatus.COMPLETED
     ): SessionStopOutcome {
-        val sessionIdToStop: String?
-        val startedAtMs: Long
-        val stopDeferred = CompletableDeferred<Unit>()
+        var existingStopToAwait: CompletableDeferred<SessionStopOutcome>? = null
+        var ownedStopDeferred: CompletableDeferred<SessionStopOutcome>? = null
+        var ownedStopOutcome: SessionStopOutcome = SessionStopOutcome.NotRunning
+        var stoppingSessionId: String? = null
+        var stoppingStartedAtMs = 0L
 
         synchronized(stateLock) {
-            if (phase == TrackingServicePhase.IDLE || phase == TrackingServicePhase.ERROR) {
-                return SessionStopOutcome.NotRunning
+            when (phase) {
+                TrackingServicePhase.IDLE,
+                TrackingServicePhase.ERROR -> {
+                    return SessionStopOutcome.NotRunning
+                }
+
+                TrackingServicePhase.STOPPING -> {
+                    existingStopToAwait = activeStopCompletion
+                    if (
+                        existingStopToAwait != null &&
+                        targetStatus == TrackingSessionStatus.COMPLETED &&
+                        pendingStopTargetStatus != TrackingSessionStatus.COMPLETED
+                    ) {
+                        pendingStopTargetStatus = TrackingSessionStatus.COMPLETED
+                    }
+                    stoppingSessionId = activeSessionId
+                    stoppingStartedAtMs = activeSessionStartedAtMs
+                }
+
+                TrackingServicePhase.STARTING,
+                TrackingServicePhase.RECORDING -> {
+                    val stopDeferred = CompletableDeferred<SessionStopOutcome>()
+                    if (phase == TrackingServicePhase.STARTING) {
+                        stopRequestedBeforeStartFinished = true
+                    }
+                    if (pendingStopTargetStatus != TrackingSessionStatus.COMPLETED || targetStatus == TrackingSessionStatus.COMPLETED) {
+                        pendingStopTargetStatus = targetStatus
+                    }
+                    acceptingSamplesForSessionId = null
+                    phase = TrackingServicePhase.STOPPING
+                    activeStopCompletion = stopDeferred
+                    ownedStopDeferred = stopDeferred
+                    stoppingSessionId = activeSessionId
+                    stoppingStartedAtMs = activeSessionStartedAtMs
+                    val stoppingSampleCount = persistedSampleCount
+                    val activeIdForSnapshot = stoppingSessionId
+                    if (activeIdForSnapshot != null) {
+                        stateRegistry.update { current ->
+                            current.copy(
+                                phase = TrackingServicePhase.STOPPING,
+                                activeSessionId = activeIdForSnapshot,
+                                sampleCount = maxOf(current.sampleCount, stoppingSampleCount)
+                            )
+                        }
+                    }
+                }
             }
-            if (phase == TrackingServicePhase.STARTING) {
-                stopRequestedBeforeStartFinished = true
+        }
+
+        existingStopToAwait?.let { inFlight ->
+            return inFlight.await()
+        }
+
+        val activeDeferred = ownedStopDeferred
+        if (activeDeferred == null) {
+            return lifecycleMutex.withLock {
+                SessionStopOutcome.NotRunning
             }
-            if (pendingStopTargetStatus != TrackingSessionStatus.COMPLETED || targetStatus == TrackingSessionStatus.COMPLETED) {
-                pendingStopTargetStatus = targetStatus
-            }
-            acceptingSamplesForSessionId = null
-            phase = TrackingServicePhase.STOPPING
-            if (activeStopCompletion == null) {
-                activeStopCompletion = stopDeferred
-            }
-            sessionIdToStop = activeSessionId
-            startedAtMs = activeSessionStartedAtMs
         }
 
         try {
             locationEngine.stop()
 
-            return lifecycleMutex.withLock {
-                val resolvedId = sessionIdToStop ?: synchronized(stateLock) { activeSessionId }
+            ownedStopOutcome = lifecycleMutex.withLock {
+                val resolvedId = stoppingSessionId ?: synchronized(stateLock) { activeSessionId }
                 val preHandledOutcome = synchronized(stateLock) {
                     val recordedId = completedStopDuringStartSessionId
                     val recordedOutcome = completedStopDuringStartOutcome
@@ -570,23 +614,33 @@ class TrackingServiceController(
                     return@withLock preHandledOutcome
                 }
 
-                if (resolvedId == null) {
-                    resetToIdleLockedState(clearTransientError = true)
+                val stillStoppingSession = synchronized(stateLock) {
+                    phase == TrackingServicePhase.STOPPING &&
+                        resolvedId != null &&
+                        activeSessionId == resolvedId
+                }
+                if (!stillStoppingSession || resolvedId == null) {
                     return@withLock SessionStopOutcome.NotRunning
                 }
 
                 // Drain any measurement accepted before stop was requested, then prevent further
                 // sample writes before acquiring writeMutex to finalize the session cleanly.
                 awaitPendingAcceptedWrites()
-                synchronized(stateLock) {
+
+                val effectiveTargetStatus = synchronized(stateLock) {
+                    if (phase != TrackingServicePhase.STOPPING || activeSessionId != resolvedId) {
+                        return@withLock SessionStopOutcome.NotRunning
+                    }
                     drainingWritesForSessionId = null
+                    writeGeneration += 1L
+                    pendingStopTargetStatus ?: targetStatus
                 }
 
                 val finalizeResult = writeMutex.withLock {
                     finalizeSessionInRepository(
                         sessionId = resolvedId,
-                        startedAtMs = startedAtMs,
-                        targetStatus = targetStatus,
+                        startedAtMs = stoppingStartedAtMs,
+                        targetStatus = effectiveTargetStatus,
                         ignoreNotFound = true
                     )
                 }
@@ -597,15 +651,16 @@ class TrackingServiceController(
                 resetToIdleLockedState(clearTransientError = finalizeResult.error == null)
                 SessionStopOutcome.Stopped(finalizeResult.session)
             }
+            return ownedStopOutcome
         } finally {
             synchronized(stateLock) {
-                if (activeStopCompletion === stopDeferred) {
+                if (activeStopCompletion === activeDeferred) {
                     activeStopCompletion = null
                     completedStopDuringStartSessionId = null
                     completedStopDuringStartOutcome = null
                 }
             }
-            stopDeferred.complete(Unit)
+            activeDeferred.complete(ownedStopOutcome)
         }
     }
 
@@ -855,26 +910,43 @@ class TrackingServiceController(
     }
 
     private fun handleFatalRuntimeInterruption(error: TrackingServiceError) {
-        val sessionIdToInterrupt = beginImmediateTeardown()
+        val sessionIdToInterrupt = beginImmediateTeardown() ?: return
         serviceScope.launch {
             lifecycleMutex.withLock {
-                synchronized(stateLock) {
+                val shouldDrain = synchronized(stateLock) {
+                    phase == TrackingServicePhase.STOPPING &&
+                        activeSessionId == sessionIdToInterrupt &&
+                        pendingStopTargetStatus != TrackingSessionStatus.COMPLETED
+                }
+                if (!shouldDrain) {
+                    return@withLock
+                }
+
+                awaitPendingAcceptedWrites()
+
+                val startedAt = synchronized(stateLock) {
+                    if (
+                        phase != TrackingServicePhase.STOPPING ||
+                        activeSessionId != sessionIdToInterrupt ||
+                        pendingStopTargetStatus == TrackingSessionStatus.COMPLETED
+                    ) {
+                        return@withLock
+                    }
                     drainingWritesForSessionId = null
                     writeGeneration += 1L
+                    activeSessionStartedAtMs
                 }
-                if (sessionIdToInterrupt != null) {
-                    val startedAt = synchronized(stateLock) { activeSessionStartedAtMs }
-                    val finalizeResult = writeMutex.withLock {
-                        finalizeSessionInRepository(
-                            sessionId = sessionIdToInterrupt,
-                            startedAtMs = startedAt,
-                            targetStatus = TrackingSessionStatus.INTERRUPTED,
-                            ignoreNotFound = true
-                        )
-                    }
-                    if (finalizeResult.confirmedGoneOrTerminal) {
-                        configStore.clearConfig(sessionIdToInterrupt)
-                    }
+
+                val finalizeResult = writeMutex.withLock {
+                    finalizeSessionInRepository(
+                        sessionId = sessionIdToInterrupt,
+                        startedAtMs = startedAt,
+                        targetStatus = TrackingSessionStatus.INTERRUPTED,
+                        ignoreNotFound = true
+                    )
+                }
+                if (finalizeResult.confirmedGoneOrTerminal) {
+                    configStore.clearConfig(sessionIdToInterrupt)
                 }
                 resetToErrorLockedState(error)
                 onFatalInterruption(error)
