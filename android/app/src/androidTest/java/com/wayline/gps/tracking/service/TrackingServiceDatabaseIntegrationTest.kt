@@ -643,6 +643,94 @@ class TrackingServiceDatabaseIntegrationTest {
         configStore.clearAll()
     }
 
+    @Test
+    fun fatalInterruptionDrainsPendingSampleWritesToRealRoomDatabaseBeforeFinalizingInterrupted() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val configStore = SharedPreferencesTrackingConfigStore(context)
+        configStore.clearAll()
+
+        var now = 1_760_000_000_000L
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            settingsInspector = object : LocationSettingsInspector {
+                override fun isLocationEnabled(): Boolean = true
+            },
+            clockMs = { now }
+        )
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val controllerRepository = TrackingRepository(
+            database = database,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { now }
+        )
+        val interruptions = mutableListOf<TrackingServiceError>()
+        val controller = TrackingServiceController(
+            repository = controllerRepository,
+            locationEngine = engine,
+            permissionChecker = object : LocationPermissionChecker {
+                override fun hasLocationPermission(): Boolean = true
+            },
+            serviceScope = controllerScope,
+            clockMs = { now },
+            onFatalInterruption = { interruptions.add(it) },
+            configStore = configStore
+        )
+
+        assertTrue(
+            controller.startSession(
+                TrackingStartRequest(sessionId = "jrn-room-fatal-drain", sessionName = "Room Fatal Drain")
+            ) is SessionStartOutcome.Started
+        )
+
+        // Emit three fixes while StandardTestDispatcher keeps them queued as pending accepted writes
+        val t1 = now + 3_000L
+        val t2 = now + 6_000L
+        val t3 = now + 9_000L
+        now = t1
+        gateway.emitSample(37.8049, -122.4440, t1)
+        now = t2
+        gateway.emitSample(37.8053, -122.4436, t2)
+        now = t3
+        gateway.emitSample(37.8058, -122.4431, t3)
+
+        // Trigger fatal interruption while all 3 accepted writes are still pending in controllerScope
+        now = 1_760_000_010_000L
+        gateway.emitFailure(SecurityException("Location permission revoked during write backlog"))
+
+        assertEquals(TrackingServicePhase.STOPPING, controller.getPhase())
+        assertEquals(0, repository.getSampleCount("jrn-room-fatal-drain"))
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-room-fatal-drain")!!.status)
+
+        // Any fix arriving after teardown begins must be rejected
+        gateway.emitSample(37.8099, -122.4499, now + 5_000L)
+
+        advanceUntilIdle()
+        controller.awaitPendingSampleWrites()
+
+        val recorded = repository.getSamplesForSession("jrn-room-fatal-drain")
+        assertEquals(3, recorded.size)
+        assertEquals(listOf(t1, t2, t3), recorded.map { it.timestamp })
+
+        val finalSession = repository.getSession("jrn-room-fatal-drain")!!
+        assertEquals(TrackingSessionStatus.INTERRUPTED, finalSession.status)
+        assertEquals(3, finalSession.sampleCount)
+        assertEquals(t3, finalSession.checkpointCaptureAt)
+        assertEquals(1_760_000_010_000L, finalSession.endedAt)
+        assertEquals(10_000L, finalSession.durationMs)
+        assertNull(configStore.loadConfig("jrn-room-fatal-drain"))
+        assertEquals(TrackingServicePhase.ERROR, controller.getPhase())
+        assertEquals(1, interruptions.size)
+        assertTrue(interruptions.single() is TrackingServiceError.PermissionMissing)
+        assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.PermissionMissing)
+
+        controllerScope.cancel()
+        configStore.clearAll()
+    }
+
     private class FakeGateway(
         private val registrationGate: CompletableDeferred<Unit>? = null,
         private val registrationError: Throwable? = null,
@@ -651,6 +739,7 @@ class TrackingServiceDatabaseIntegrationTest {
         var unregisterCount = 0
         var lastConfig: LocationEngineConfig? = null
         private var onLocationsCb: ((List<NativeLocationMeasurement>) -> Unit)? = null
+        private var onFailureCb: ((Throwable) -> Unit)? = null
 
         override suspend fun registerUpdates(
             config: LocationEngineConfig,
@@ -665,6 +754,7 @@ class TrackingServiceDatabaseIntegrationTest {
                 return Result.failure(err)
             }
             onLocationsCb = onLocations
+            onFailureCb = onFailure
             return Result.success(
                 object : LocationClientSubscription {
                     override fun unregister() {
@@ -695,6 +785,10 @@ class TrackingServiceDatabaseIntegrationTest {
                     )
                 )
             )
+        }
+
+        fun emitFailure(t: Throwable) {
+            onFailureCb?.invoke(t)
         }
     }
 }

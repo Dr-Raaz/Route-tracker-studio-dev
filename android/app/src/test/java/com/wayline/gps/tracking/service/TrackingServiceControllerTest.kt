@@ -27,9 +27,11 @@ import com.wayline.gps.tracking.location.LocationEngineConfig
 import com.wayline.gps.tracking.location.LocationPermissionChecker
 import com.wayline.gps.tracking.location.LocationSettingsInspector
 import com.wayline.gps.tracking.location.NativeLocationMeasurement
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -1220,6 +1222,691 @@ class TrackingServiceControllerTest {
         assertEquals(0L, skewed.durationMs)
     }
 
+    @Test
+    fun fatalInterruptionDrainsSampleAcceptedImmediatelyBeforeInterruptionBeforeFinalizingInterrupted() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val interruptions = mutableListOf<TrackingServiceError>()
+        val configStore = InMemoryTrackingConfigStore()
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            onFatalInterruption = { interruptions.add(it) },
+            configStore = configStore
+        )
+
+        assertTrue(controller.startSession(TrackingStartRequest("jrn-ext05-1", "Immediate Fatal")) is SessionStartOutcome.Started)
+
+        now += 4_000L
+        gateway.emitSample(37.801, -122.401, now)
+        now += 1_000L
+        gateway.emitFailure(SecurityException("Location permission revoked mid-fix"))
+
+        // Before drain executes, teardown stops accepting fixes while Room session is still RECORDING
+        assertEquals(TrackingServicePhase.STOPPING, controller.getPhase())
+        assertEquals(0, repository.getSampleCount("jrn-ext05-1"))
+
+        advanceUntilIdle()
+
+        assertEquals(listOf("append:jrn-ext05-1:1", "finalize:jrn-ext05-1:interrupted"), store.operations)
+        assertEquals(1, repository.getSampleCount("jrn-ext05-1"))
+        val session = repository.getSession("jrn-ext05-1")!!
+        assertEquals(TrackingSessionStatus.INTERRUPTED, session.status)
+        assertEquals(1, session.sampleCount)
+        assertEquals(1, interruptions.size)
+        assertTrue(interruptions.single() is TrackingServiceError.PermissionMissing)
+        assertEquals(TrackingServicePhase.ERROR, controller.getPhase())
+        assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.PermissionMissing)
+        assertNull(configStore.loadConfig("jrn-ext05-1"))
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun fatalInterruptionDrainsMultiplePendingAcceptedWritesBeforeFinalizing() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val firstWriteStarted = CompletableDeferred<Unit>()
+        val appendGate = CompletableDeferred<Unit>()
+        var blockFirstAppend = true
+        val store = TestTrackingLocalStore(
+            onAppendSamples = {
+                if (blockFirstAppend) {
+                    blockFirstAppend = false
+                    firstWriteStarted.complete(Unit)
+                    appendGate.await()
+                }
+            }
+        )
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val interruptions = mutableListOf<TrackingServiceError>()
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            onFatalInterruption = { interruptions.add(it) }
+        )
+
+        assertTrue(controller.startSession(TrackingStartRequest("jrn-ext05-2", "Multi Drain")) is SessionStartOutcome.Started)
+
+        now += 2_000L
+        gateway.emitSample(37.801, -122.401, now)
+        firstWriteStarted.await()
+        now += 2_000L
+        gateway.emitSample(37.802, -122.402, now)
+        now += 2_000L
+        gateway.emitSample(37.803, -122.403, now)
+
+        now += 2_000L
+        gateway.emitFailure(IllegalStateException("Fused location client failure"))
+        testScheduler.runCurrent()
+
+        // While first write is still blocked, session has NOT finalized prematurely
+        assertEquals(0, store.finalizeSessionCount)
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-ext05-2")!!.status)
+
+        appendGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                "append:jrn-ext05-2:1",
+                "append:jrn-ext05-2:1",
+                "append:jrn-ext05-2:1",
+                "finalize:jrn-ext05-2:interrupted"
+            ),
+            store.operations
+        )
+        assertEquals(3, repository.getSampleCount("jrn-ext05-2"))
+        assertEquals(
+            listOf(1_760_000_002_000L, 1_760_000_004_000L, 1_760_000_006_000L),
+            repository.getSamplesForSession("jrn-ext05-2").map { it.timestamp }
+        )
+        val persisted = repository.getSession("jrn-ext05-2")!!
+        assertEquals(TrackingSessionStatus.INTERRUPTED, persisted.status)
+        assertEquals(3, persisted.sampleCount)
+        assertEquals(1, interruptions.size)
+        assertTrue(interruptions.single() is TrackingServiceError.LocationEngineFailure)
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun fatalInterruptionRejectsNewSamplesAfterTeardownBegins() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val writeStarted = CompletableDeferred<Unit>()
+        val appendGate = CompletableDeferred<Unit>()
+        val store = TestTrackingLocalStore(
+            onAppendSamples = {
+                writeStarted.complete(Unit)
+                appendGate.await()
+            }
+        )
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now }
+        )
+
+        assertTrue(controller.startSession(TrackingStartRequest("jrn-ext05-3", "Reject Post-Teardown")) is SessionStartOutcome.Started)
+
+        now += 3_000L
+        gateway.emitSample(37.801, -122.401, now)
+        writeStarted.await()
+
+        gateway.emitFailure(SecurityException("Permission revoked"))
+        assertEquals(TrackingServicePhase.STOPPING, controller.getPhase())
+
+        // Late arrivals during drain must be rejected immediately
+        gateway.emitSample(37.809, -122.409, now + 5_000L)
+        gateway.emitSample(37.810, -122.410, now + 6_000L)
+
+        appendGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(1, repository.getSampleCount("jrn-ext05-3"))
+        assertEquals(TrackingSessionStatus.INTERRUPTED, repository.getSession("jrn-ext05-3")!!.status)
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun fatalInterruptionFailedDrainOrFinalizeDoesNotFalselyReportFinalizedInterrupted() = runTest {
+        // Part A: Room finalization fails after draining pending writes -> session stays RECORDING and config retained
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val storeA = TestTrackingLocalStore()
+        val repositoryA = TrackingRepository(storeA, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gatewayA = FakeGateway()
+        val engineA = FusedLocationEngine(gatewayA, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val scopeA = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val configStoreA = InMemoryTrackingConfigStore()
+        val controllerA = TrackingServiceController(
+            repository = repositoryA,
+            locationEngine = engineA,
+            permissionChecker = FakePermissions(true),
+            serviceScope = scopeA,
+            clockMs = { now },
+            configStore = configStoreA
+        )
+
+        assertTrue(controllerA.startSession(TrackingStartRequest("jrn-ext05-4a", "Finalize Fails")) is SessionStartOutcome.Started)
+        now += 3_000L
+        gatewayA.emitSample(37.801, -122.401, now)
+        storeA.finalizeFailure = TrackingDatabaseException("Disk full on finalize")
+        gatewayA.emitFailure(SecurityException("Permission revoked"))
+        advanceUntilIdle()
+
+        assertEquals(1, repositoryA.getSampleCount("jrn-ext05-4a"))
+        assertEquals(TrackingSessionStatus.RECORDING, repositoryA.getSession("jrn-ext05-4a")!!.status)
+        assertNotNull(configStoreA.loadConfig("jrn-ext05-4a"))
+        assertEquals(TrackingServicePhase.ERROR, controllerA.getPhase())
+        assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.PermissionMissing)
+        scopeA.cancel()
+
+        // Part B: Drain aborted by scope cancellation -> finalize is not called and session is not falsely marked INTERRUPTED
+        TrackingServiceStateRegistry.resetForTesting()
+        val writeStarted = CompletableDeferred<Unit>()
+        val neverUnblocks = CompletableDeferred<Unit>()
+        val storeB = TestTrackingLocalStore(
+            onAppendSamples = {
+                writeStarted.complete(Unit)
+                neverUnblocks.await()
+            }
+        )
+        val repositoryB = TrackingRepository(storeB, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gatewayB = FakeGateway()
+        val engineB = FusedLocationEngine(gatewayB, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val scopeB = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val configStoreB = InMemoryTrackingConfigStore()
+        val interruptionsB = mutableListOf<TrackingServiceError>()
+        val controllerB = TrackingServiceController(
+            repository = repositoryB,
+            locationEngine = engineB,
+            permissionChecker = FakePermissions(true),
+            serviceScope = scopeB,
+            clockMs = { now },
+            onFatalInterruption = { interruptionsB.add(it) },
+            configStore = configStoreB
+        )
+
+        assertTrue(controllerB.startSession(TrackingStartRequest("jrn-ext05-4b", "Cancelled Drain")) is SessionStartOutcome.Started)
+        now += 3_000L
+        gatewayB.emitSample(37.801, -122.401, now)
+        writeStarted.await()
+        gatewayB.emitFailure(IllegalStateException("Provider crashed"))
+        testScheduler.runCurrent()
+
+        // Cancel scope while awaitPendingAcceptedWrites() is still waiting on the blocked write
+        scopeB.cancel()
+        advanceUntilIdle()
+
+        assertEquals(0, storeB.finalizeSessionCount)
+        assertEquals(TrackingSessionStatus.RECORDING, repositoryB.getSession("jrn-ext05-4b")!!.status)
+        assertNotNull(configStoreB.loadConfig("jrn-ext05-4b"))
+        assertTrue(interruptionsB.isEmpty())
+    }
+
+    @Test
+    fun fatalInterruptionDoesNotInvalidateWriteGenerationBeforePendingWritesExecute() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now }
+        )
+
+        assertTrue(controller.startSession(TrackingStartRequest("jrn-ext05-5", "Generation Order")) is SessionStartOutcome.Started)
+
+        now += 2_000L
+        gateway.emitSample(37.801, -122.401, now)
+        now += 2_000L
+        gateway.emitSample(37.802, -122.402, now)
+        // Fire fatal interruption BEFORE either queued write coroutine has executed its writeGeneration check
+        gateway.emitFailure(IllegalStateException("Provider failure"))
+        advanceUntilIdle()
+
+        assertEquals(2, repository.getSampleCount("jrn-ext05-5"))
+        assertEquals(TrackingSessionStatus.INTERRUPTED, repository.getSession("jrn-ext05-5")!!.status)
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun delayedCompletionFromOldSessionCannotAffectNewerSession() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val oldWriteEntered = CompletableDeferred<Unit>()
+        val releaseOldWrite = CompletableDeferred<Unit>()
+        var blockSessionId: String? = "jrn-old-session"
+        val store = TestTrackingLocalStore(
+            onAppendSamples = { sessionId ->
+                if (sessionId == blockSessionId) {
+                    blockSessionId = null
+                    oldWriteEntered.complete(Unit)
+                    releaseOldWrite.await()
+                }
+            }
+        )
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val interruptions = mutableListOf<TrackingServiceError>()
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            onFatalInterruption = { interruptions.add(it) }
+        )
+
+        // Start old session and leave one write blocked inside writeMutex while service destroy times out
+        assertTrue(controller.startSession(TrackingStartRequest("jrn-old-session", "Old Session")) is SessionStartOutcome.Started)
+        now += 2_000L
+        gateway.emitSample(37.801, -122.401, now)
+        oldWriteEntered.await()
+
+        // Also trigger fatal interruption so a coroutine from old session is queued on lifecycleMutex
+        gateway.emitFailure(IllegalStateException("Old session provider error"))
+        // Destroy timeout resets controller to IDLE so a new session can start immediately
+        controller.handleServiceDestroyed(timeoutMs = 1L)
+        assertEquals(TrackingServicePhase.IDLE, controller.getPhase())
+
+        // Start newer session while old session's write and fatal interruption unwind
+        now += 5_000L
+        assertTrue(controller.startSession(TrackingStartRequest("jrn-new-session", "New Session")) is SessionStartOutcome.Started)
+        releaseOldWrite.complete(Unit)
+        advanceUntilIdle()
+
+        // Emit valid sample for the new session
+        now += 2_000L
+        gateway.emitSample(37.805, -122.405, now)
+        advanceUntilIdle()
+
+        assertEquals(TrackingServicePhase.RECORDING, controller.getPhase())
+        assertEquals("jrn-new-session", controller.getActiveSessionId())
+        assertEquals(1, repository.getSampleCount("jrn-new-session"))
+        assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-new-session")!!.status)
+        assertTrue(interruptions.isEmpty())
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun recordingStopPublishesStoppingWithSessionIdAndSampleCountBeforeIdle() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val finalizeEntered = CompletableDeferred<Unit>()
+        val finalizeGate = CompletableDeferred<Unit>()
+        val store = TestTrackingLocalStore(
+            onFinalizeSession = { _, _ ->
+                finalizeEntered.complete(Unit)
+                finalizeGate.await()
+            }
+        )
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now }
+        )
+
+        val observedStates = mutableListOf<TrackingServiceSnapshotState>()
+        val collectorJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+            TrackingServiceStateRegistry.state.collect { observedStates.add(it) }
+        }
+
+        assertTrue(controller.startSession(TrackingStartRequest("jrn-ext07-1", "Stopping Flow")) is SessionStartOutcome.Started)
+        now += 2_000L
+        gateway.emitSample(37.801, -122.401, now)
+        now += 2_000L
+        gateway.emitSample(37.802, -122.402, now)
+        assertEquals(2, TrackingServiceStateRegistry.current().sampleCount)
+
+        val stopJob = async { controller.stopSession(TrackingSessionStatus.COMPLETED) }
+        finalizeEntered.await()
+
+        val stoppingSnapshot = TrackingServiceStateRegistry.current()
+        assertEquals(TrackingServicePhase.STOPPING, stoppingSnapshot.phase)
+        assertEquals("jrn-ext07-1", stoppingSnapshot.activeSessionId)
+        assertEquals(2, stoppingSnapshot.sampleCount)
+
+        finalizeGate.complete(Unit)
+        assertTrue(stopJob.await() is SessionStopOutcome.Stopped)
+
+        assertEquals(
+            listOf(
+                TrackingServicePhase.IDLE,
+                TrackingServicePhase.STARTING,
+                TrackingServicePhase.RECORDING,
+                TrackingServicePhase.RECORDING,
+                TrackingServicePhase.RECORDING,
+                TrackingServicePhase.STOPPING,
+                TrackingServicePhase.IDLE
+            ),
+            observedStates.map { it.phase }
+        )
+        val stoppingEvent = observedStates.first { it.phase == TrackingServicePhase.STOPPING }
+        assertEquals("jrn-ext07-1", stoppingEvent.activeSessionId)
+        assertEquals(2, stoppingEvent.sampleCount)
+
+        collectorJob.cancel()
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun startingStopPublishesStoppingBeforeIdleAndCompletesCleanly() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val gate = CompletableDeferred<Unit>()
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway(registrationGate = gate)
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now }
+        )
+
+        val observedPhases = mutableListOf<TrackingServicePhase>()
+        val collectorJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+            TrackingServiceStateRegistry.state.collect { observedPhases.add(it.phase) }
+        }
+
+        val startJob = async { controller.startSession(TrackingStartRequest("jrn-ext07-2", "Start Cancel")) }
+        testScheduler.runCurrent()
+        assertEquals(TrackingServicePhase.STARTING, controller.getPhase())
+
+        now += 3_000L
+        val stopJob = async { controller.stopSession(TrackingSessionStatus.COMPLETED) }
+        testScheduler.runCurrent()
+
+        assertEquals(TrackingServicePhase.STOPPING, TrackingServiceStateRegistry.current().phase)
+        assertEquals("jrn-ext07-2", TrackingServiceStateRegistry.current().activeSessionId)
+
+        gate.complete(Unit)
+        assertTrue(startJob.await() is SessionStartOutcome.Cancelled)
+        assertTrue(stopJob.await() is SessionStopOutcome.Stopped)
+
+        assertEquals(
+            listOf(
+                TrackingServicePhase.IDLE,
+                TrackingServicePhase.STARTING,
+                TrackingServicePhase.STOPPING,
+                TrackingServicePhase.IDLE
+            ),
+            observedPhases
+        )
+
+        collectorJob.cancel()
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun stoppingPreservesActiveSessionIdSampleCountAndMetadataUntilTerminalCompletion() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val finalizeEntered = CompletableDeferred<Unit>()
+        val finalizeGate = CompletableDeferred<Unit>()
+        val store = TestTrackingLocalStore(
+            onFinalizeSession = { _, _ ->
+                finalizeEntered.complete(Unit)
+                finalizeGate.await()
+            }
+        )
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now }
+        )
+
+        assertTrue(controller.startSession(TrackingStartRequest("jrn-ext07-3", "Metadata")) is SessionStartOutcome.Started)
+        now += 5_000L
+        gateway.emitSample(37.801, -122.401, now)
+        now += 5_000L
+        gateway.emitSample(37.802, -122.402, now)
+        gateway.emitAvailability(false)
+
+        val stopJob = async { controller.stopSession(TrackingSessionStatus.COMPLETED) }
+        finalizeEntered.await()
+
+        val duringStopping = TrackingServiceStateRegistry.current()
+        assertEquals(TrackingServicePhase.STOPPING, duringStopping.phase)
+        assertEquals("jrn-ext07-3", duringStopping.activeSessionId)
+        assertEquals(2, duringStopping.sampleCount)
+        assertEquals(now, duringStopping.lastSampleTimestampMs)
+        assertFalse(duringStopping.isLocationAvailable)
+
+        finalizeGate.complete(Unit)
+        assertTrue(stopJob.await() is SessionStopOutcome.Stopped)
+
+        val terminal = TrackingServiceStateRegistry.current()
+        assertEquals(TrackingServicePhase.IDLE, terminal.phase)
+        assertNull(terminal.activeSessionId)
+        assertEquals(0, terminal.sampleCount)
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun duplicateAndConcurrentStopDoNotEraseLastErrorOrResetErrorPhase() = runTest {
+        // Subcase A: Duplicate stop during STOPPING when first stop's finalize throws
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val finalizeEntered = CompletableDeferred<Unit>()
+        val finalizeGate = CompletableDeferred<Unit>()
+        val storeA = TestTrackingLocalStore(
+            onFinalizeSession = { _, _ ->
+                finalizeEntered.complete(Unit)
+                finalizeGate.await()
+            }
+        )
+        val repositoryA = TrackingRepository(storeA, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gatewayA = FakeGateway()
+        val engineA = FusedLocationEngine(gatewayA, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val scopeA = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controllerA = TrackingServiceController(
+            repository = repositoryA,
+            locationEngine = engineA,
+            permissionChecker = FakePermissions(true),
+            serviceScope = scopeA,
+            clockMs = { now }
+        )
+
+        assertTrue(controllerA.startSession(TrackingStartRequest("jrn-ext07-4a", "Concurrent Stop Error")) is SessionStartOutcome.Started)
+        storeA.finalizeFailure = TrackingDatabaseException("Disk full during finalize")
+
+        val stop1 = async { controllerA.stopSession(TrackingSessionStatus.COMPLETED) }
+        finalizeEntered.await()
+
+        // Second stop arrives while first stop is blocked in finalizeSession
+        val stop2 = async { controllerA.stopSession(TrackingSessionStatus.COMPLETED) }
+        testScheduler.runCurrent()
+
+        finalizeGate.complete(Unit)
+        val out1 = stop1.await()
+        val out2 = stop2.await()
+
+        assertTrue(out1 is SessionStopOutcome.Stopped && out1.session == null)
+        assertTrue(out2 is SessionStopOutcome.Stopped && out2.session == null)
+        assertEquals(1, storeA.finalizeSessionCount)
+        assertEquals(TrackingServicePhase.IDLE, controllerA.getPhase())
+        assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.PersistenceFailure)
+        assertEquals(TrackingSessionStatus.RECORDING, repositoryA.getSession("jrn-ext07-4a")!!.status)
+        scopeA.cancel()
+
+        // Subcase B: Concurrent stop during fatal interruption teardown and post-error stop keep ERROR & lastError
+        TrackingServiceStateRegistry.resetForTesting()
+        val fatalFinalizeEntered = CompletableDeferred<Unit>()
+        val fatalFinalizeGate = CompletableDeferred<Unit>()
+        val storeB = TestTrackingLocalStore(
+            onFinalizeSession = { _, _ ->
+                fatalFinalizeEntered.complete(Unit)
+                fatalFinalizeGate.await()
+            }
+        )
+        val repositoryB = TrackingRepository(storeB, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gatewayB = FakeGateway()
+        val engineB = FusedLocationEngine(gatewayB, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val scopeB = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controllerB = TrackingServiceController(
+            repository = repositoryB,
+            locationEngine = engineB,
+            permissionChecker = FakePermissions(true),
+            serviceScope = scopeB,
+            clockMs = { now }
+        )
+
+        assertTrue(controllerB.startSession(TrackingStartRequest("jrn-ext07-4b", "Fatal vs Stop")) is SessionStartOutcome.Started)
+        gatewayB.emitFailure(SecurityException("Permission revoked"))
+        fatalFinalizeEntered.await()
+
+        val racingStop = async { controllerB.stopSession(TrackingSessionStatus.COMPLETED) }
+        testScheduler.runCurrent()
+
+        fatalFinalizeGate.complete(Unit)
+        assertEquals(SessionStopOutcome.NotRunning, racingStop.await())
+
+        // Controller remains in ERROR with PermissionMissing and Room stays INTERRUPTED
+        assertEquals(TrackingServicePhase.ERROR, controllerB.getPhase())
+        assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.PermissionMissing)
+        assertEquals(TrackingSessionStatus.INTERRUPTED, repositoryB.getSession("jrn-ext07-4b")!!.status)
+
+        // Calling stop again while ERROR must NOT reset ERROR -> IDLE or clear lastError
+        assertEquals(SessionStopOutcome.NotRunning, controllerB.stopSession(TrackingSessionStatus.COMPLETED))
+        assertEquals(TrackingServicePhase.ERROR, controllerB.getPhase())
+        assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.PermissionMissing)
+        scopeB.cancel()
+    }
+
+    @Test
+    fun normalStopFinalizationFailurePreservesErrorRetainsConfigAndKeepsRoomSessionRecoverable() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val configStore = InMemoryTrackingConfigStore()
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            configStore = configStore
+        )
+
+        assertTrue(
+            controller.startSession(
+                TrackingStartRequest(
+                    sessionId = "jrn-ext07-5",
+                    sessionName = "Finalize Failure",
+                    locationConfig = LocationEngineConfig(intervalMillis = 2_000L)
+                )
+            ) is SessionStartOutcome.Started
+        )
+        now += 3_000L
+        gateway.emitSample(37.801, -122.401, now)
+
+        store.finalizeFailure = TrackingDatabaseException("Simulated Room finalize error")
+        val stopOutcome = controller.stopSession(TrackingSessionStatus.COMPLETED)
+
+        assertTrue(stopOutcome is SessionStopOutcome.Stopped)
+        assertNull((stopOutcome as SessionStopOutcome.Stopped).session)
+        assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.PersistenceFailure)
+        assertEquals(2_000L, configStore.loadConfig("jrn-ext07-5")?.intervalMillis)
+        val persisted = repository.getSession("jrn-ext07-5")!!
+        assertEquals(TrackingSessionStatus.RECORDING, persisted.status)
+        assertEquals(1, persisted.sampleCount)
+
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun stopWithNoActiveSessionDoesNotPublishFalseStoppingOrClearExistingError() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler))
+        val gateway = FakeGateway()
+        val permissions = FakePermissions(false)
+        val engine = FusedLocationEngine(gateway, permissions, FakeSettings(true))
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = permissions,
+            serviceScope = controllerScope
+        )
+
+        val observedPhases = mutableListOf<TrackingServicePhase>()
+        val collectorJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+            TrackingServiceStateRegistry.state.collect { observedPhases.add(it.phase) }
+        }
+
+        // Stop while IDLE
+        assertEquals(SessionStopOutcome.NotRunning, controller.stopSession())
+        assertEquals(listOf(TrackingServicePhase.IDLE), observedPhases)
+
+        // Start fails with PermissionMissing -> ERROR phase with lastError
+        assertTrue(controller.startSession(TrackingStartRequest("jrn-ext07-6", "Denied")) is SessionStartOutcome.Failed)
+        assertEquals(TrackingServicePhase.ERROR, controller.getPhase())
+
+        // Stop while ERROR must NOT emit STOPPING, reset to IDLE, or clear lastError
+        assertEquals(SessionStopOutcome.NotRunning, controller.stopSession())
+        assertFalse(TrackingServicePhase.STOPPING in observedPhases)
+        assertEquals(TrackingServicePhase.ERROR, controller.getPhase())
+        assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.PermissionMissing)
+
+        collectorJob.cancel()
+        controllerScope.cancel()
+    }
+
     private class FakePermissions(var granted: Boolean) : LocationPermissionChecker {
         override fun hasLocationPermission(): Boolean = granted
     }
@@ -1296,7 +1983,9 @@ class TrackingServiceControllerTest {
     }
 
     private class TestTrackingLocalStore(
-        private val getSessionGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        private val getSessionGate: CompletableDeferred<Unit>? = null,
+        private val onAppendSamples: (suspend (sessionId: String) -> Unit)? = null,
+        private val onFinalizeSession: (suspend (sessionId: String, status: TrackingSessionStatus) -> Unit)? = null
     ) : TrackingLocalStore {
         private val sessions = LinkedHashMap<String, TrackingSessionEntity>()
         private val samples = ArrayList<GpsSampleEntity>()
@@ -1304,6 +1993,7 @@ class TrackingServiceControllerTest {
         var createSessionCount = 0
         var finalizeSessionCount = 0
         var finalizeFailure: TrackingStorageException? = null
+        val operations = ArrayList<String>()
 
         override suspend fun createSession(input: NewTrackingSession): TrackingSession {
             if (sessions.containsKey(input.id)) {
@@ -1364,6 +2054,8 @@ class TrackingServiceControllerTest {
             updatedAt: Long
         ): TrackingSession {
             finalizeSessionCount += 1
+            onFinalizeSession?.invoke(sessionId, status)
+            operations.add("finalize:$sessionId:${status.wireValue}")
             finalizeFailure?.let { throw it }
             val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
             if (!existing.status.isUnfinished && status == TrackingSessionStatus.INTERRUPTED) {
@@ -1408,6 +2100,8 @@ class TrackingServiceControllerTest {
             samples: List<NewGpsSample>,
             updatedAt: Long
         ): BatchSampleInsertResult {
+            onAppendSamples?.invoke(sessionId)
+            operations.add("append:$sessionId:${samples.size}")
             val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
             if (samples.isEmpty()) {
                 return BatchSampleInsertResult(emptyList(), 0, 0, getSampleCountForSession(sessionId))
