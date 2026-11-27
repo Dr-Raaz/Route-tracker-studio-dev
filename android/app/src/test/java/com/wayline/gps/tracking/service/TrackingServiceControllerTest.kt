@@ -2163,7 +2163,7 @@ class TrackingServiceControllerTest {
             val completed = repository.getSession("jrn-recover-drain")!!
             assertEquals(TrackingSessionStatus.COMPLETED, completed.status)
             assertEquals(3, completed.sampleCount)
-            assertEquals(listOf(t1, t3, t4), repository.getSamplesForSessionChronological("jrn-recover-drain").map { it.timestamp })
+            assertEquals(listOf(t1, t3, t4), repository.getSamplesForSession("jrn-recover-drain").map { it.timestamp })
             assertEquals(TrackingServicePhase.IDLE, controller.getPhase())
             assertNull(controller.getActiveSessionId())
         } finally {
