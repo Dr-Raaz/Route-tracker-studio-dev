@@ -10,7 +10,7 @@ import {
 } from '../../types/gps';
 import { IndexedDbService } from '../storage/IndexedDbService';
 import { RecordingOwnership, type WebLockManagerLike } from './RecordingOwnership';
-import { TrackingEngine } from './TrackingEngine';
+import { getPersistenceAlertState, TrackingEngine } from './TrackingEngine';
 import { calculateJourneyStatistics, CURRENT_STATISTICS_VERSION } from '../../utils/journeyStats';
 import {
   AndroidSharedLocationProvider,
@@ -2004,4 +2004,567 @@ test('platform GPS provider selection uses waylineNativeGpsProvider by default o
   assert.equal(androidShared.supportsReliableBackgroundTracking, false);
   assert.equal(isManagedGpsProvider(androidShared), false);
 });
+
+test('Regression 1: stale idle or error trackingStateChanged before startup finishes never triggers premature triggerExternalStop or Tracking start was cancelled', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const ownership = new RecordingOwnership(() => locks);
+  const storage = new IndexedDbService(nextDbName(), ownership);
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  const sessionSamples = [
+    makePersistedSample(1, 'jrn-prestartup-race', fakeNow + 5_000, 1),
+    makePersistedSample(2, 'jrn-prestartup-race', fakeNow + 10_000, 2),
+  ];
+
+  // Emit a stale idle event while addListener is registering AND skip waitForStartRecording via started=true
+  plugin.onStartTracking = async (options) => {
+    plugin.samplesBySession.set(options.sessionId, [...sessionSamples]);
+    plugin.state = {
+      phase: 'recording',
+      activeSessionId: options.sessionId,
+      sampleCount: 0,
+      lastSampleTimestampMs: null,
+      isLocationAvailable: true,
+      lastError: null,
+    };
+    return {
+      dispatched: true,
+      started: true,
+      alreadyActive: false,
+      outcome: 'dispatched',
+      sessionId: options.sessionId,
+      sessionName: options.sessionName ?? 'GPS Journey',
+      state: { ...plugin.state },
+    };
+  };
+
+  const origAddListener = plugin.addListener.bind(plugin);
+  plugin.addListener = (async (eventName: any, listenerFunc: any) => {
+    const handle = await origAddListener(eventName, listenerFunc);
+    if (eventName === 'trackingStateChanged') {
+      // Stale pre-startup idle snapshot arriving before startupEstablished becomes true
+      listenerFunc({
+        phase: 'idle',
+        activeSessionId: null,
+        sampleCount: 0,
+        lastSampleTimestampMs: null,
+        isLocationAvailable: true,
+        lastError: null,
+      });
+    }
+    return handle;
+  }) as typeof plugin.addListener;
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    pollIntervalMs: 25,
+    now: () => fakeNow + 15_000,
+  });
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow + 15_000,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  const started = await engine.startTracking({ useTestMode: false, customName: 'Prestartup Race' });
+  assert.equal(started, true);
+  assert.equal(engine.getSnapshot().phase, 'recording');
+  assert.equal(engine.getSnapshot().error, null);
+  assert.equal(engine.getSnapshot().persistenceError, null);
+  assert.equal(plugin.stopTrackingCalls, 0);
+
+  // Sync the simulated Room sample ids for the actual generated session ID
+  const activeId = engine.getSnapshot().activeJourneyId!;
+  plugin.samplesBySession.set(
+    activeId,
+    sessionSamples.map((s) => ({ ...s, sessionId: activeId, sampleKey: `native:${activeId}:${s.id}` }))
+  );
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for Room catch-up')), 1500);
+    const unsub = engine.subscribe((snap) => {
+      if (snap.rawSamples.length === 3 && snap.persistedSampleCount === 3) {
+        clearTimeout(timer);
+        unsub();
+        resolve();
+      }
+    });
+  });
+
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.sampleCount, 3);
+});
+
+test('Regression 2: stale pre-dispatch ERROR snapshot from an earlier session does not abort a fresh dispatched startTracking attempt', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const ownership = new RecordingOwnership(() => locks);
+  const storage = new IndexedDbService(nextDbName(), ownership);
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  // Leftover error state from a prior unrelated run before fresh start is dispatched
+  plugin.state = {
+    phase: 'error',
+    activeSessionId: 'jrn-old-failed',
+    sampleCount: 0,
+    lastSampleTimestampMs: null,
+    isLocationAvailable: true,
+    lastError: {
+      code: 'LOCATION_ENGINE_FAILURE',
+      message: 'Previous run failed.',
+    },
+  };
+
+  plugin.onStartTracking = (options) => {
+    plugin.samplesBySession.set(options.sessionId, []);
+    // Simulate async ForegroundService startup: returns dispatched while registry still temporarily shows stale ERROR
+    setTimeout(() => {
+      plugin.emitError({
+        code: 'LOCATION_ENGINE_FAILURE',
+        message: 'Stale pre-dispatch noise.',
+        phase: 'idle',
+        activeSessionId: null,
+      });
+      plugin.emitState({
+        phase: 'starting',
+        activeSessionId: options.sessionId,
+        sampleCount: 0,
+        lastSampleTimestampMs: null,
+        isLocationAvailable: true,
+        lastError: null,
+      });
+      setTimeout(() => {
+        plugin.emitState({
+          phase: 'recording',
+          activeSessionId: options.sessionId,
+          sampleCount: 0,
+          lastSampleTimestampMs: null,
+          isLocationAvailable: true,
+          lastError: null,
+        });
+      }, 20);
+    }, 20);
+    return {
+      dispatched: true,
+      started: false,
+      alreadyActive: false,
+      outcome: 'dispatched',
+      sessionId: options.sessionId,
+      sessionName: options.sessionName ?? 'GPS Journey',
+      state: { ...plugin.state },
+    };
+  };
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    startConfirmTimeoutMs: 500,
+    pollIntervalMs: 25,
+    now: () => fakeNow + 5_000,
+  });
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow + 5_000,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  const started = await engine.startTracking({ useTestMode: false, customName: 'Fresh After Error' });
+  assert.equal(started, true);
+  assert.equal(engine.getSnapshot().phase, 'recording');
+  assert.equal(engine.getSnapshot().error, null);
+  assert.equal(plugin.stopTrackingCalls, 0);
+
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+});
+
+test('Regression 3: superseded startManagedWatch never issues unscoped stopTracking against the newer active native session', async () => {
+  const fakeNow = 1_800_000_000_000;
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  plugin.onStartTracking = (options) => {
+    plugin.samplesBySession.set(options.sessionId, []);
+    if (options.sessionId === 'sess-superseded') {
+      // Never transitions sess-superseded to recording synchronously
+      plugin.state = {
+        phase: 'starting',
+        activeSessionId: 'sess-superseded',
+        sampleCount: 0,
+        lastSampleTimestampMs: null,
+        isLocationAvailable: true,
+        lastError: null,
+      };
+      return {
+        dispatched: true,
+        started: false,
+        alreadyActive: false,
+        outcome: 'dispatched',
+        sessionId: options.sessionId,
+        sessionName: 'Old Start',
+        state: { ...plugin.state },
+      };
+    }
+    plugin.state = {
+      phase: 'recording',
+      activeSessionId: options.sessionId,
+      sampleCount: 0,
+      lastSampleTimestampMs: null,
+      isLocationAvailable: true,
+      lastError: null,
+    };
+    return {
+      dispatched: true,
+      started: true,
+      alreadyActive: false,
+      outcome: 'dispatched',
+      sessionId: options.sessionId,
+      sessionName: 'New Active Start',
+      state: { ...plugin.state },
+    };
+  };
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    startConfirmTimeoutMs: 120,
+    pollIntervalMs: 30,
+    now: () => fakeNow,
+  });
+
+  const firstStartPromise = provider.startManagedWatch(
+    { targetIntervalMs: 5000, highAccuracy: true, sessionId: 'sess-superseded' },
+    { onSample: () => {}, onError: () => {} }
+  );
+
+  await new Promise((r) => setTimeout(r, 15));
+
+  const secondHandle = await provider.startManagedWatch(
+    { targetIntervalMs: 5000, highAccuracy: true, sessionId: 'sess-winner' },
+    { onSample: () => {}, onError: () => {} }
+  );
+
+  await assert.rejects(firstStartPromise, /superseded/);
+  assert.equal(plugin.stopTrackingCalls, 0);
+  assert.equal(plugin.state.phase, 'recording');
+  assert.equal(plugin.state.activeSessionId, 'sess-winner');
+
+  await secondHandle.stopAndDrain();
+  secondHandle.dispose();
+  assert.equal(plugin.stopTrackingCalls, 1);
+});
+
+test('Regression 4: startConfirmTimeout boundary checks live state so an already-recording native session succeeds instead of being stopped, and failure never stops another session', async () => {
+  const fakeNow = 1_800_000_000_000;
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  plugin.onStartTracking = (options) => {
+    plugin.samplesBySession.set(options.sessionId, []);
+    plugin.state = {
+      phase: 'starting',
+      activeSessionId: options.sessionId,
+      sampleCount: 0,
+      lastSampleTimestampMs: null,
+      isLocationAvailable: true,
+      lastError: null,
+    };
+    return {
+      dispatched: true,
+      started: false,
+      alreadyActive: false,
+      outcome: 'dispatched',
+      sessionId: options.sessionId,
+      sessionName: 'Boundary Session',
+      state: { ...plugin.state },
+    };
+  };
+
+  // getTrackingState returns 'starting' for periodic checks, then switches to 'recording' right on final timeout check
+  let getStateCount = 0;
+  plugin.onGetTrackingState = () => {
+    getStateCount += 1;
+    if (getStateCount >= 2) {
+      plugin.state = {
+        ...plugin.state,
+        phase: 'recording',
+      };
+    }
+    return { ...plugin.state };
+  };
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    startConfirmTimeoutMs: 60,
+    pollIntervalMs: 30,
+    now: () => fakeNow,
+  });
+
+  const handle = await provider.startManagedWatch(
+    { targetIntervalMs: 5000, highAccuracy: true, sessionId: 'sess-edge-ok' },
+    { onSample: () => {}, onError: () => {} }
+  );
+  assert.equal(plugin.stopTrackingCalls, 0);
+  assert.equal(plugin.state.phase, 'recording');
+  await handle.stopAndDrain();
+  handle.dispose();
+
+  // Also verify failed startup does not call stopTracking if another session owns native state
+  const pluginOther = new FakeWaylineTrackingPlugin();
+  pluginOther.onStartTracking = (options) => {
+    pluginOther.state = {
+      phase: 'recording',
+      activeSessionId: 'sess-external-owner',
+      sampleCount: 4,
+      lastSampleTimestampMs: fakeNow,
+      isLocationAvailable: true,
+      lastError: null,
+    };
+    return {
+      dispatched: true,
+      started: false,
+      alreadyActive: false,
+      outcome: 'dispatched',
+      sessionId: options.sessionId,
+      sessionName: 'Timed Out',
+      state: {
+        phase: 'starting',
+        activeSessionId: options.sessionId,
+        sampleCount: 0,
+        lastSampleTimestampMs: null,
+        isLocationAvailable: true,
+        lastError: null,
+      },
+    };
+  };
+  const providerOther = new WaylineNativeGpsProvider({
+    plugin: pluginOther,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    startConfirmTimeoutMs: 50,
+    pollIntervalMs: 30,
+    now: () => fakeNow,
+  });
+  await assert.rejects(
+    providerOther.startManagedWatch(
+      { targetIntervalMs: 5000, highAccuracy: true, sessionId: 'sess-mine' },
+      { onSample: () => {}, onError: () => {} }
+    ),
+    /Timed out/
+  );
+  assert.equal(pluginOther.stopTrackingCalls, 0);
+});
+
+test('Regression 5: active native session on stop/external check keeps live counts and reattaches instead of reporting Native tracking stopped or Persisted 0 of 0', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const ownership = new RecordingOwnership(() => locks);
+  const storage = new IndexedDbService(nextDbName(), ownership);
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    pollIntervalMs: 25,
+    pageLimit: 50,
+    now: () => fakeNow,
+  });
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  assert.equal(await engine.startTracking({ useTestMode: false, customName: 'Still Active Native' }), true);
+  const sessionId = engine.getSnapshot().activeJourneyId!;
+
+  fakeNow += 5_000;
+  plugin.pushSample(sessionId, makePersistedSample(1, sessionId, fakeNow, 1));
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for first native sample')), 1500);
+    const unsub = engine.subscribe((snap) => {
+      if (snap.rawSamples.length === 2 && snap.persistedSampleCount === 2) {
+        clearTimeout(timer);
+        unsub();
+        resolve();
+      }
+    });
+  });
+
+  // Simulate transient stop failure where Room session stays 'recording' AND service is STILL active
+  plugin.onStopTracking = async () => ({
+    stopped: false,
+    outcome: 'service_not_running',
+    state: {
+      phase: 'recording',
+      activeSessionId: sessionId,
+      sampleCount: 1,
+      lastSampleTimestampMs: fakeNow,
+      isLocationAvailable: true,
+      lastError: null,
+    },
+  });
+  plugin.onGetSessions = async () => ({
+    count: 1,
+    sessions: [
+      {
+        sessionId,
+        name: 'Still Active Native',
+        status: 'recording',
+        source: 'gps',
+        providerKind: 'android-fused-service',
+        createdAt: fakeNow - 5_000,
+        startedAt: fakeNow - 5_000,
+        endedAt: null,
+        durationMs: 5_000,
+        checkpointCaptureAt: fakeNow,
+        updatedAt: fakeNow,
+        sampleCount: 1,
+        sampleRevision: 1,
+        isActiveInService: true,
+      },
+    ],
+    state: {
+      phase: 'recording',
+      activeSessionId: sessionId,
+      sampleCount: 1,
+      lastSampleTimestampMs: fakeNow,
+      isLocationAvailable: true,
+      lastError: null,
+    },
+  });
+
+  const prematureResult = await engine.stopTracking();
+  assert.equal(prematureResult, null);
+
+  const afterActiveReattach = engine.getSnapshot();
+  assert.equal(afterActiveReattach.phase, 'recording');
+  assert.equal(afterActiveReattach.activeJourneyId, sessionId);
+  assert.equal(afterActiveReattach.rawSamples.length, 2);
+  assert.equal(afterActiveReattach.persistedSampleCount, 2);
+  assert.equal(afterActiveReattach.persistenceError, null);
+  assert.equal(afterActiveReattach.error, null);
+
+  // Subsequent sample arrives cleanly, and normal stop saves all 3 samples
+  fakeNow += 5_000;
+  plugin.pushSample(sessionId, makePersistedSample(2, sessionId, fakeNow, 2));
+  plugin.onStopTracking = undefined;
+  plugin.onGetSessions = undefined;
+
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.sampleCount, 3);
+});
+
+test('Regression 6: cancelling start during requesting-permission waits for native cleanup before launching a new start, and LiveTrackingScreen alert never exposes 0-of-0 counts or a dead Retry button when activeJourneyId is null', async (t) => {
+  const baseTime = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const ownership = new RecordingOwnership(() => locks);
+  const storage = new IndexedDbService(nextDbName(), ownership);
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  let releaseFirstStart!: () => void;
+  const firstStartGate = new Promise<void>((resolve) => {
+    releaseFirstStart = resolve;
+  });
+
+  let startCallIndex = 0;
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => {
+      startCallIndex += 1;
+      if (startCallIndex === 1) {
+        await firstStartGate;
+      }
+      return makeSample(0, baseTime);
+    },
+    pollIntervalMs: 30,
+    now: () => baseTime + 5_000,
+  });
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => baseTime + 5_000,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  const firstAttempt = engine.startTracking({ useTestMode: false, customName: 'Cancelled First' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(engine.getSnapshot().phase, 'requesting-permission');
+
+  // Cancel while initial position prompt/fetch is in flight, then immediately start a new recording
+  const cancelPromise = engine.stopTracking();
+  const secondAttempt = engine.startTracking({ useTestMode: false, customName: 'Second Start' });
+  releaseFirstStart();
+
+  const [firstOk, , secondOk] = await Promise.all([firstAttempt, cancelPromise, secondAttempt]);
+  assert.equal(firstOk, false);
+  assert.equal(secondOk, true);
+  assert.equal(engine.getSnapshot().phase, 'recording');
+  assert.equal(engine.getSnapshot().activeJourneyName, 'Second Start');
+  assert.equal(plugin.stopTrackingCalls, 0);
+
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+
+  // Verify shared LiveTrackingScreen alert state contract
+  const noJourneyAlert = getPersistenceAlertState({
+    activeJourneyId: null,
+    persistenceError: 'Native tracking ended before the session could be finalized.',
+    rawSamples: [],
+    persistedSampleCount: 0,
+    finalizationPending: false,
+  });
+  assert.equal(noJourneyAlert.visible, true);
+  assert.equal(noJourneyAlert.showCounts, false);
+  assert.equal(noJourneyAlert.showRetryButton, false);
+
+  const activeJourneyAlert = getPersistenceAlertState({
+    activeJourneyId: 'jrn-active-retry',
+    persistenceError: 'IndexedDB temporarily locked.',
+    rawSamples: [makeSample(0, baseTime)],
+    persistedSampleCount: 0,
+    finalizationPending: false,
+  });
+  assert.equal(activeJourneyAlert.visible, true);
+  assert.equal(activeJourneyAlert.showCounts, true);
+  assert.equal(activeJourneyAlert.persistedCount, 0);
+  assert.equal(activeJourneyAlert.receivedCount, 1);
+  assert.equal(activeJourneyAlert.showRetryButton, true);
+});
+
 

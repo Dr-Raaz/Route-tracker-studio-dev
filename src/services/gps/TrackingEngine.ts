@@ -76,6 +76,48 @@ export interface TrackingStateSnapshot {
   isTestMode: boolean;
 }
 
+export interface PersistenceAlertState {
+  visible: boolean;
+  message: string;
+  showCounts: boolean;
+  persistedCount: number;
+  receivedCount: number;
+  showRetryButton: boolean;
+  retryLabel: string;
+}
+
+export function getPersistenceAlertState(
+  tracking: Pick<
+    TrackingStateSnapshot,
+    'activeJourneyId' | 'persistenceError' | 'rawSamples' | 'persistedSampleCount' | 'finalizationPending'
+  >
+): PersistenceAlertState {
+  if (!tracking.persistenceError) {
+    return {
+      visible: false,
+      message: '',
+      showCounts: false,
+      persistedCount: 0,
+      receivedCount: 0,
+      showRetryButton: false,
+      retryLabel: 'Retry saving measurements',
+    };
+  }
+  const hasActiveOrSamples =
+    tracking.activeJourneyId !== null ||
+    tracking.rawSamples.length > 0 ||
+    tracking.persistedSampleCount > 0;
+  return {
+    visible: true,
+    message: tracking.persistenceError,
+    showCounts: hasActiveOrSamples,
+    persistedCount: tracking.persistedSampleCount,
+    receivedCount: tracking.rawSamples.length,
+    showRetryButton: tracking.activeJourneyId !== null,
+    retryLabel: tracking.finalizationPending ? 'Retry final save' : 'Retry saving measurements',
+  };
+}
+
 interface CapturedSample {
   sample: GpsSample;
   capturedAt: number;
@@ -192,6 +234,8 @@ export class TrackingEngine {
   private activeWatchGeneration: number | null = null;
   private stopInitiated = false;
   private startInFlight = false;
+  private activeStartAttemptPromise: Promise<void> | null = null;
+  private sameTabRecoveryPromise: Promise<void> | null = null;
   private drainPromise: Promise<void> | null = null;
   private stopPromise: Promise<Journey | null> | null = null;
   private pendingStopOutcome: ExternalNativeStopEvent | null = null;
@@ -225,6 +269,21 @@ export class TrackingEngine {
     }
   }
   getSnapshot(): TrackingStateSnapshot { return this.state; }
+  whenStartAttemptSettled(): Promise<void> {
+    return this.activeStartAttemptPromise ?? Promise.resolve();
+  }
+  registerSameTabRecovery(promise: Promise<unknown>): void {
+    const tracked = promise.then(
+      () => undefined,
+      () => undefined
+    );
+    this.sameTabRecoveryPromise = tracked;
+    void tracked.finally(() => {
+      if (this.sameTabRecoveryPromise === tracked) {
+        this.sameTabRecoveryPromise = null;
+      }
+    });
+  }
   private emit(partial: Partial<TrackingStateSnapshot>): void {
     this.state = { ...this.state, ...partial };
     for (const subscriber of this.subscribers) subscriber(this.state);
@@ -264,7 +323,7 @@ export class TrackingEngine {
     } catch (err) {
       const gpsErr = toGpsError(err);
       const permissionStatus = await provider.checkPermission().catch(() => 'unknown' as const);
-      this.emit({ permissionStatus, error: gpsErr });
+      this.emit({ permissionStatus, error: gpsErr, persistenceError: null });
       return null;
     }
   }
@@ -273,11 +332,29 @@ export class TrackingEngine {
     if (this.startInFlight || this.state.activeJourneyId || this.state.phase === 'recording' || this.state.phase === 'stopping') return false;
     this.startInFlight = true;
     const generation = ++this.sessionGeneration;
+    const previousStartAttempt = this.activeStartAttemptPromise;
+    let resolveStartAttempt!: () => void;
+    const currentStartAttempt = new Promise<void>((resolve) => {
+      resolveStartAttempt = resolve;
+    });
+    this.activeStartAttemptPromise = currentStartAttempt;
     const provider = this.selectProvider(options.useTestMode);
     const source: JourneySource = options.useTestMode ? 'dev-test' : 'gps';
     this.emit({ phase: 'requesting-permission', error: null, persistenceError: null, finalizationPending: false, isSignalLost: false, isTestMode: options.useTestMode, source });
     let acquiredLease: RecordingLockLease | null = null;
     try {
+      if (previousStartAttempt) {
+        await previousStartAttempt.catch(() => {});
+      }
+      if (this.sameTabRecoveryPromise) {
+        await this.sameTabRecoveryPromise.catch(() => {});
+      }
+      if (generation !== this.sessionGeneration) {
+        return false;
+      }
+      if (this.activeMeta || this.state.activeJourneyId || this.state.phase === 'recording' || this.state.phase === 'stopping') {
+        return false;
+      }
       acquiredLease = await this.ownership.tryAcquire();
       if (!acquiredLease) throw new Error('Another Route Tracker tab currently owns recording. Stop the recording there before starting a new one.');
       this.pendingOwnershipLease = acquiredLease;
@@ -501,6 +578,10 @@ export class TrackingEngine {
       return false;
     } finally {
       if (generation === this.sessionGeneration) this.startInFlight = false;
+      if (this.activeStartAttemptPromise === currentStartAttempt) {
+        this.activeStartAttemptPromise = null;
+      }
+      resolveStartAttempt();
     }
   }
 
@@ -761,6 +842,7 @@ export class TrackingEngine {
       this.emit({
         permissionStatus,
         error: gpsErr,
+        persistenceError: null,
       });
       throw error;
     } finally {
@@ -1122,9 +1204,106 @@ export class TrackingEngine {
 
       if (stopOutcome?.status === 'recording') {
         await this.drainWrites().catch(() => {});
+        if (stopOutcome.isActiveInService && this.activeMeta && this.state.source === 'gps') {
+          const activeId = this.activeMeta.id;
+          let maxNativeSampleId = 0;
+          for (const id of this.seenNativeSampleIds) {
+            if (id > maxNativeSampleId) maxNativeSampleId = id;
+          }
+          const generation = ++this.sessionGeneration;
+          this.stopInitiated = false;
+          this.pendingStopOutcome = null;
+          const providerForReattach =
+            this.liveProvider instanceof WaylineNativeGpsProvider
+              ? this.liveProvider
+              : waylineNativeGpsProvider;
+          let managedBufferReady = false;
+          const bufferedSamples: Array<{ sample: GpsSample; meta?: NativeSampleIdentity }> = [];
+          const bufferedErrors: GpsError[] = [];
+          const bufferedAvailability: boolean[] = [];
+          const bufferedExternalStops: ExternalNativeStopEvent[] = [];
+
+          try {
+            const reattachedHandle = await providerForReattach.reattachManagedWatch(
+              {
+                sessionId: activeId,
+                initialAfterSampleId: maxNativeSampleId,
+                seenNativeSampleIds: this.seenNativeSampleIds,
+                seenNativeSampleKeys: this.seenNativeSampleKeys,
+                lastObservedSampleCount: this.persistedRevision,
+              },
+              {
+                onSample: (sample, meta) => {
+                  if (!managedBufferReady) {
+                    bufferedSamples.push({ sample, meta });
+                    return;
+                  }
+                  this.handleIncomingSample(sample, generation, meta);
+                },
+                onError: (error) => {
+                  if (!managedBufferReady) {
+                    bufferedErrors.push(error);
+                    return;
+                  }
+                  this.handleWatchError(error, generation);
+                },
+                onAvailabilityChanged: (available) => {
+                  if (!managedBufferReady) {
+                    bufferedAvailability.push(available);
+                    return;
+                  }
+                  this.handleAvailabilityChanged(available, generation);
+                },
+                onExternalStop: (event) => {
+                  if (!managedBufferReady) {
+                    bufferedExternalStops.push(event);
+                    return;
+                  }
+                  void this.handleExternalStop(event, generation).catch(() => {});
+                },
+              }
+            );
+            this.managedWatchHandle = reattachedHandle;
+            this.stopWatchFn = () => reattachedHandle.dispose();
+            this.callbackGateOpen = true;
+            this.activeWatchGeneration = generation;
+            this.emit({
+              phase: 'recording',
+              error: stopOutcome.error ?? null,
+              persistenceError: null,
+              finalizationPending: false,
+            });
+            this.startTimers();
+            managedBufferReady = true;
+            for (const available of bufferedAvailability) {
+              this.handleAvailabilityChanged(available, generation);
+            }
+            for (const item of bufferedSamples) {
+              this.handleIncomingSample(item.sample, generation, item.meta);
+            }
+            for (const err of bufferedErrors) {
+              this.handleWatchError(err, generation);
+            }
+            const nextExternalStop = bufferedExternalStops.at(-1);
+            if (nextExternalStop) {
+              return await this.handleExternalStop(nextExternalStop, generation);
+            }
+            return null;
+          } catch (reattachError) {
+            const surfaceError = stopOutcome.error ?? toGpsError(reattachError);
+            this.emit({
+              phase: 'error',
+              error: surfaceError,
+              persistenceError: null,
+              finalizationPending: false,
+            });
+            return null;
+          }
+        }
+
         const surfaceError = stopOutcome.error ?? {
           code: 'UNKNOWN' as const,
-          message: 'Native tracking stopped with an unfinished session pending recovery.',
+          message: 'Native tracking ended before the session could be finalized.',
           timestamp: this.now(),
         };
         await this.releaseOwnership();
@@ -1136,7 +1315,7 @@ export class TrackingEngine {
               ? 'denied'
               : this.state.permissionStatus,
           error: surfaceError,
-          persistenceError: surfaceError.message,
+          persistenceError: null,
         });
         return null;
       }

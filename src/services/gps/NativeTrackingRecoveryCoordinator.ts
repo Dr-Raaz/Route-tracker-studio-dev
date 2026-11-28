@@ -200,6 +200,9 @@ export class NativeTrackingRecoveryCoordinator {
     }
     const operation = this.executeRecovery();
     this.inFlightRecovery = operation;
+    if (typeof (this.engine as Partial<TrackingEngine>).registerSameTabRecovery === 'function') {
+      this.engine.registerSameTabRecovery(operation);
+    }
     void operation
       .finally(() => {
         if (this.inFlightRecovery === operation) {
@@ -223,11 +226,19 @@ export class NativeTrackingRecoveryCoordinator {
       };
     }
 
+    if (
+      this.engine.getSnapshot().phase === 'requesting-permission' &&
+      typeof (this.engine as Partial<TrackingEngine>).whenStartAttemptSettled === 'function'
+    ) {
+      await this.engine.whenStartAttemptSettled().catch(() => {});
+    }
+
     const currentEngineSnapshot = this.engine.getSnapshot();
     const alreadyOwnsInThisTab =
-      currentEngineSnapshot.activeJourneyId !== null &&
-      (currentEngineSnapshot.phase === 'recording' ||
-        currentEngineSnapshot.phase === 'stopping');
+      (currentEngineSnapshot.activeJourneyId !== null &&
+        (currentEngineSnapshot.phase === 'recording' ||
+          currentEngineSnapshot.phase === 'stopping')) ||
+      currentEngineSnapshot.phase === 'requesting-permission';
 
     let lease: RecordingLockLease | null = null;
     if (!alreadyOwnsInThisTab) {
