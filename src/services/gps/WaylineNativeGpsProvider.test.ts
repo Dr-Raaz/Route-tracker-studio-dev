@@ -13,6 +13,7 @@ import { RecordingOwnership, type WebLockManagerLike } from './RecordingOwnershi
 import { TrackingEngine } from './TrackingEngine';
 import { calculateJourneyStatistics, CURRENT_STATISTICS_VERSION } from '../../utils/journeyStats';
 import {
+  AndroidSharedLocationProvider,
   browserGeolocationProvider,
   capacitorNativeGpsProvider,
   createPlatformGpsProvider,
@@ -20,6 +21,7 @@ import {
   devTestGpsProvider,
   platformGpsProvider,
   selectPlatformGpsProvider,
+  SharedGpsProvider,
 } from './GpsProvider';
 import {
   createWaylineListenerRegistry,
@@ -1863,3 +1865,143 @@ test('WaylineNativeGpsProvider aborted fatal drain leaving Room recording does n
   assert.ok(lease);
   await lease.release();
 });
+
+test('AndroidSharedLocationProvider isolates live sharing from journey tracking across interleaved starts and stops', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const storage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
+  const ownership = new RecordingOwnership(() => locks);
+  const plugin = new FakeWaylineTrackingPlugin();
+  const tBase = fakeNow;
+
+  const nativeProvider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, tBase),
+    pollIntervalMs: 25,
+    pageLimit: 50,
+    now: () => fakeNow,
+  });
+
+  let foregroundStartCount = 0;
+  let foregroundStopCount = 0;
+  const foregroundWatcher: { emit: ((sample: GpsSample) => void) | null } = { emit: null };
+
+  const sharedProvider = new SharedGpsProvider(
+    new AndroidSharedLocationProvider(nativeProvider, {
+      checkPermission: async () => 'granted',
+      watchForegroundPosition: async (_options, onSample) => {
+        foregroundStartCount += 1;
+        foregroundWatcher.emit = onSample;
+        return () => {
+          foregroundStopCount += 1;
+          foregroundWatcher.emit = null;
+        };
+      },
+    })
+  );
+
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: nativeProvider,
+    now: () => fakeNow,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  // 1. Starting live sharing while journey is idle uses foreground watch and does NOT start native journey tracking
+  const sharedSamples: GpsSample[] = [];
+  const sharedErrors: GpsError[] = [];
+  const stopSharing1 = sharedProvider.startWatching(
+    { targetIntervalMs: 5000, highAccuracy: true, background: false },
+    {
+      onSample: (sample) => sharedSamples.push(sample),
+      onError: (error) => sharedErrors.push(error),
+    }
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(foregroundStartCount, 1);
+  assert.equal(plugin.startCalls.length, 0);
+  assert.equal(engine.getSnapshot().phase, 'idle');
+
+  fakeNow += 5_000;
+  assert.ok(foregroundWatcher.emit);
+  foregroundWatcher.emit(makeSample(1, fakeNow, 0));
+  assert.equal(sharedSamples.length, 1);
+
+  // 2. Starting a journey while live sharing is active pauses duplicate foreground watch and streams passive native updates
+  assert.equal(await engine.startTracking({ useTestMode: false, customName: 'Coexisting Journey' }), true);
+  assert.equal(foregroundStopCount, 1);
+  assert.equal(plugin.startCalls.length, 1);
+  const journeyId = engine.getSnapshot().activeJourneyId!;
+
+  fakeNow += 5_000;
+  plugin.pushSample(journeyId, makePersistedSample(1, journeyId, fakeNow, 1));
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(sharedSamples.length, 2);
+  assert.equal(engine.getSnapshot().rawSamples.length, 2);
+
+  // 3. Stopping live sharing does NOT stop the active journey recording
+  stopSharing1();
+  assert.equal(plugin.stopCalls, 0);
+  assert.equal(engine.getSnapshot().phase, 'recording');
+  assert.equal(engine.getSnapshot().activeJourneyId, journeyId);
+
+  // 4. Starting live sharing AGAIN while journey is already recording does NOT start duplicate foreground watch,
+  //    receives passive native updates, and stopping the journey seamlessly resumes fallback foreground watch!
+  const sharedAfterRestart: GpsSample[] = [];
+  const stopSharing2 = sharedProvider.startWatching(
+    { targetIntervalMs: 5000, highAccuracy: true, background: false },
+    {
+      onSample: (sample) => sharedAfterRestart.push(sample),
+      onError: (error) => sharedErrors.push(error),
+    }
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(foregroundStartCount, 1);
+
+  fakeNow += 5_000;
+  plugin.pushSample(journeyId, makePersistedSample(2, journeyId, fakeNow, 2));
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(sharedAfterRestart.length, 1);
+
+  // Stop the journey -> native managed session ends -> live sharing MUST automatically resume fallback watch
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(foregroundStartCount, 2);
+
+  fakeNow += 5_000;
+  assert.ok(foregroundWatcher.emit);
+  foregroundWatcher.emit(makeSample(4, fakeNow, 0));
+  assert.equal(sharedAfterRestart.length, 2);
+
+  stopSharing2();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(foregroundStopCount, 2);
+  assert.equal(sharedErrors.length, 0);
+});
+
+test('platform GPS provider selection uses waylineNativeGpsProvider by default on native Android and keeps web/iOS behavior intact', () => {
+  const androidEnv = { isNativePlatform: () => true, getPlatform: () => 'android' };
+  const iosEnv = { isNativePlatform: () => true, getPlatform: () => 'ios' };
+  const webEnv = { isNativePlatform: () => false, getPlatform: () => 'web' };
+
+  const androidJourneyProvider = createPlatformGpsProvider('default', androidEnv);
+  assert.equal(androidJourneyProvider.kind, 'capacitor-native');
+  assert.equal(isManagedGpsProvider(androidJourneyProvider), true);
+
+  assert.equal(selectPlatformGpsProvider('default', iosEnv), capacitorNativeGpsProvider);
+  assert.equal(selectPlatformGpsProvider('default', webEnv), browserGeolocationProvider);
+
+  const androidShared = createPlatformSharedLocationProvider('default', androidEnv);
+  assert.equal(androidShared.kind, 'capacitor-native');
+  assert.equal(androidShared.supportsReliableBackgroundTracking, false);
+  assert.equal(isManagedGpsProvider(androidShared), false);
+});
+

@@ -218,6 +218,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
   private activeSession: ActiveSessionContext | null = null;
   private readonly pendingStopPromises = new Set<Promise<void>>();
   private readonly liveObservers = new Set<PassiveLocationObserver>();
+  private readonly sessionStateListeners = new Set<(active: boolean) => void>();
 
   constructor(options: WaylineNativeGpsProviderOptions = {}) {
     this.plugin = options.plugin ?? WaylineTracking;
@@ -377,6 +378,28 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     return this.activeSession !== null;
   }
 
+  subscribeManagedSessionState(listener: (active: boolean) => void): () => void {
+    this.sessionStateListeners.add(listener);
+    return () => {
+      this.sessionStateListeners.delete(listener);
+    };
+  }
+
+  private setActiveSession(next: ActiveSessionContext | null): void {
+    const wasActive = this.activeSession !== null;
+    this.activeSession = next;
+    const isActive = this.activeSession !== null;
+    if (wasActive !== isActive) {
+      for (const listener of [...this.sessionStateListeners]) {
+        try {
+          listener(isActive);
+        } catch {
+          // Live-sharing observers must never interfere with recording.
+        }
+      }
+    }
+  }
+
   subscribePassiveLocationUpdates(observer: PassiveLocationObserver): () => void {
     this.liveObservers.add(observer);
     return () => {
@@ -443,7 +466,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     const generation = ++this.activeGeneration;
     if (this.activeSession) {
       this.activeSession.dispose();
-      this.activeSession = null;
+      this.setActiveSession(null);
     }
 
     let status: WaylinePermissionStatus;
@@ -521,7 +544,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     const generation = ++this.activeGeneration;
     if (this.activeSession) {
       this.activeSession.dispose();
-      this.activeSession = null;
+      this.setActiveSession(null);
     }
 
     try {
@@ -1037,7 +1060,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         await cleanupResources();
         disposed = true;
         if (this.activeSession?.generation === generation) {
-          this.activeSession = null;
+          this.setActiveSession(null);
         }
         callbacks.onExternalStop?.(outcomeEvent);
         return outcomeEvent;
@@ -1172,7 +1195,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
       resolveStopWait = null;
       void listenerRegistry.removeAll().catch(() => {});
       if (this.activeSession?.generation === generation) {
-        this.activeSession = null;
+        this.setActiveSession(null);
       }
     };
 
@@ -1319,7 +1342,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         await cleanupResources();
         disposed = true;
         if (this.activeSession?.generation === generation) {
-          this.activeSession = null;
+          this.setActiveSession(null);
         }
         return resolvedOutcome;
       })();
@@ -1493,12 +1516,12 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
       );
     }
 
-    this.activeSession = {
+    this.setActiveSession({
       generation,
       sessionId,
       stop: performStopAndDrain,
       dispose: disposeImmediate,
-    };
+    });
 
     unsubscribeVisibility = this.subscribeVisibility(() => {
       if (isCurrent() && !isDrainingStop() && liveDeliveryOpen) {
