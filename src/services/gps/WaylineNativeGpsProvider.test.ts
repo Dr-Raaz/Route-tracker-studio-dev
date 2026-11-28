@@ -143,6 +143,9 @@ class FakeWaylineTrackingPlugin implements WaylineTrackingPluginInterface {
     options: WaylineStartTrackingOptions
   ) => Promise<WaylineStartTrackingResult> | WaylineStartTrackingResult;
   onStopTracking?: () => Promise<WaylineStopTrackingResult> | WaylineStopTrackingResult;
+  onGetTrackingState?: () =>
+    | Promise<WaylineTrackingStateSnapshot>
+    | WaylineTrackingStateSnapshot;
   onGetSamples?: (
     options: WaylineGetSamplesOptions
   ) => Promise<WaylineGetSamplesResult> | WaylineGetSamplesResult;
@@ -241,6 +244,9 @@ class FakeWaylineTrackingPlugin implements WaylineTrackingPluginInterface {
   }
 
   async getTrackingState(): Promise<WaylineTrackingStateSnapshot> {
+    if (this.onGetTrackingState) {
+      return this.onGetTrackingState();
+    }
     return { ...this.state };
   }
 
@@ -2080,7 +2086,7 @@ test('Regression 1: stale idle or error trackingStateChanged before startup fini
   assert.equal(engine.getSnapshot().phase, 'recording');
   assert.equal(engine.getSnapshot().error, null);
   assert.equal(engine.getSnapshot().persistenceError, null);
-  assert.equal(plugin.stopTrackingCalls, 0);
+  assert.equal(plugin.stopCalls, 0);
 
   // Sync the simulated Room sample ids for the actual generated session ID
   const activeId = engine.getSnapshot().activeJourneyId!;
@@ -2090,13 +2096,19 @@ test('Regression 1: stale idle or error trackingStateChanged before startup fini
   );
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Timed out waiting for Room catch-up')), 1500);
-    const unsub = engine.subscribe((snap) => {
-      if (snap.rawSamples.length === 3 && snap.persistedSampleCount === 3) {
+    let unsub: (() => void) | null = null;
+    let resolved = false;
+    unsub = engine.subscribe((snap) => {
+      if (!resolved && snap.rawSamples.length === 3 && snap.persistedSampleCount === 3) {
+        resolved = true;
         clearTimeout(timer);
-        unsub();
+        unsub?.();
         resolve();
       }
     });
+    if (resolved) {
+      unsub();
+    }
   });
 
   const saved = await engine.stopTracking();
@@ -2189,7 +2201,7 @@ test('Regression 2: stale pre-dispatch ERROR snapshot from an earlier session do
   assert.equal(started, true);
   assert.equal(engine.getSnapshot().phase, 'recording');
   assert.equal(engine.getSnapshot().error, null);
-  assert.equal(plugin.stopTrackingCalls, 0);
+  assert.equal(plugin.stopCalls, 0);
 
   const saved = await engine.stopTracking();
   assert.ok(saved);
@@ -2262,14 +2274,21 @@ test('Regression 3: superseded startManagedWatch never issues unscoped stopTrack
     { onSample: () => {}, onError: () => {} }
   );
 
-  await assert.rejects(firstStartPromise, /superseded/);
-  assert.equal(plugin.stopTrackingCalls, 0);
+  await assert.rejects(
+    firstStartPromise,
+    (err: unknown) =>
+      typeof err === 'object' &&
+      err !== null &&
+      'message' in err &&
+      /superseded/.test(String((err as { message: unknown }).message))
+  );
+  assert.equal(plugin.stopCalls, 0);
   assert.equal(plugin.state.phase, 'recording');
   assert.equal(plugin.state.activeSessionId, 'sess-winner');
 
   await secondHandle.stopAndDrain();
   secondHandle.dispose();
-  assert.equal(plugin.stopTrackingCalls, 1);
+  assert.equal(plugin.stopCalls, 1);
 });
 
 test('Regression 4: startConfirmTimeout boundary checks live state so an already-recording native session succeeds instead of being stopped, and failure never stops another session', async () => {
@@ -2323,7 +2342,7 @@ test('Regression 4: startConfirmTimeout boundary checks live state so an already
     { targetIntervalMs: 5000, highAccuracy: true, sessionId: 'sess-edge-ok' },
     { onSample: () => {}, onError: () => {} }
   );
-  assert.equal(plugin.stopTrackingCalls, 0);
+  assert.equal(plugin.stopCalls, 0);
   assert.equal(plugin.state.phase, 'recording');
   await handle.stopAndDrain();
   handle.dispose();
@@ -2369,9 +2388,13 @@ test('Regression 4: startConfirmTimeout boundary checks live state so an already
       { targetIntervalMs: 5000, highAccuracy: true, sessionId: 'sess-mine' },
       { onSample: () => {}, onError: () => {} }
     ),
-    /Timed out/
+    (err: unknown) =>
+      typeof err === 'object' &&
+      err !== null &&
+      'message' in err &&
+      /Timed out/.test(String((err as { message: unknown }).message))
   );
-  assert.equal(pluginOther.stopTrackingCalls, 0);
+  assert.equal(pluginOther.stopCalls, 0);
 });
 
 test('Regression 5: active native session on stop/external check keeps live counts and reattaches instead of reporting Native tracking stopped or Persisted 0 of 0', async (t) => {
@@ -2535,7 +2558,7 @@ test('Regression 6: cancelling start during requesting-permission waits for nati
   assert.equal(secondOk, true);
   assert.equal(engine.getSnapshot().phase, 'recording');
   assert.equal(engine.getSnapshot().activeJourneyName, 'Second Start');
-  assert.equal(plugin.stopTrackingCalls, 0);
+  assert.equal(plugin.stopCalls, 0);
 
   const saved = await engine.stopTracking();
   assert.ok(saved);

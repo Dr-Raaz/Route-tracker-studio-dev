@@ -225,6 +225,21 @@ class FakeRecoveryPlugin implements WaylineTrackingPluginInterface {
 
   async startTracking(options: WaylineStartTrackingOptions): Promise<WaylineStartTrackingResult> {
     this.startTrackingCalls.push(options);
+    if (!this.samplesBySession.has(options.sessionId)) {
+      this.samplesBySession.set(options.sessionId, []);
+    }
+    if (this.sessions.every((s) => s.sessionId !== options.sessionId)) {
+      this.sessions.push(
+        makePersistedSession(options.sessionId, {
+          name: options.sessionName ?? 'GPS Journey',
+          status: 'recording',
+          createdAt: options.createdAtMs ?? Date.now(),
+          startedAt: options.createdAtMs ?? Date.now(),
+          sampleCount: this.samplesBySession.get(options.sessionId)?.length ?? 0,
+          isActiveInService: true,
+        })
+      );
+    }
     this.state = {
       phase: 'recording',
       activeSessionId: options.sessionId,

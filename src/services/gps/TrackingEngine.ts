@@ -352,7 +352,13 @@ export class TrackingEngine {
       if (generation !== this.sessionGeneration) {
         return false;
       }
-      if (this.activeMeta || this.state.activeJourneyId || this.state.phase === 'recording' || this.state.phase === 'stopping') {
+      const postAwaitState = this.getSnapshot();
+      if (
+        this.activeMeta ||
+        postAwaitState.activeJourneyId ||
+        postAwaitState.phase === 'recording' ||
+        postAwaitState.phase === 'stopping'
+      ) {
         return false;
       }
       acquiredLease = await this.ownership.tryAcquire();

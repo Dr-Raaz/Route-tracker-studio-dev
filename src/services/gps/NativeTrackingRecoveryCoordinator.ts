@@ -55,7 +55,8 @@ export interface NativeTrackingRecoveryCoordinatorDependencies {
     | 'recoverInterruptedJourneys'
   >;
   ownership?: Pick<RecordingOwnership, 'tryAcquire'>;
-  engine?: Pick<TrackingEngine, 'getSnapshot' | 'reattachNativeRecording'>;
+  engine?: Pick<TrackingEngine, 'getSnapshot' | 'reattachNativeRecording'> &
+    Partial<Pick<TrackingEngine, 'registerSameTabRecovery' | 'whenStartAttemptSettled'>>;
   nativeProvider?: WaylineNativeGpsProvider;
   isNativeAndroid?: () => boolean;
   pageLimit?: number;
@@ -200,7 +201,7 @@ export class NativeTrackingRecoveryCoordinator {
     }
     const operation = this.executeRecovery();
     this.inFlightRecovery = operation;
-    if (typeof (this.engine as Partial<TrackingEngine>).registerSameTabRecovery === 'function') {
+    if (typeof this.engine.registerSameTabRecovery === 'function') {
       this.engine.registerSameTabRecovery(operation);
     }
     void operation
@@ -228,7 +229,7 @@ export class NativeTrackingRecoveryCoordinator {
 
     if (
       this.engine.getSnapshot().phase === 'requesting-permission' &&
-      typeof (this.engine as Partial<TrackingEngine>).whenStartAttemptSettled === 'function'
+      typeof this.engine.whenStartAttemptSettled === 'function'
     ) {
       await this.engine.whenStartAttemptSettled().catch(() => {});
     }
