@@ -2041,6 +2041,9 @@ class TrackingServiceControllerTest {
             assertEquals(TrackingSessionStatus.RECORDING, repository.getSession("jrn-stop-write-cancel")!!.status)
             assertNotNull(configStore.loadConfig("jrn-stop-write-cancel"))
             assertEquals(TrackingServicePhase.IDLE, controller.getPhase())
+            val stateAfterAbort = TrackingServiceStateRegistry.current()
+            assertEquals(TrackingServicePhase.IDLE, stateAfterAbort.phase)
+            assertTrue(stateAfterAbort.lastError is TrackingServiceError.PersistenceFailure)
         } finally {
             controllerScope.cancel()
         }

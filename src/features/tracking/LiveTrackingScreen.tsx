@@ -140,7 +140,9 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
                 className={`w-3.5 h-3.5 ${
                   isRecording
                     ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-slate-500 dark:text-slate-400'
+                    : tracking.phase === 'error'
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-slate-500 dark:text-slate-400'
                 }`}
               />
               <span className="font-medium text-slate-800 dark:text-slate-100">
@@ -148,7 +150,9 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
                   ? tracking.phase === 'stopping' ? 'Saving journey…' : 'Recording GPS measurements'
                   : isRequesting
                     ? 'Acquiring GPS fix…'
-                    : 'GPS Ready'}
+                    : tracking.phase === 'error'
+                      ? 'GPS Tracking Stopped'
+                      : 'GPS Ready'}
               </span>
             </div>
 

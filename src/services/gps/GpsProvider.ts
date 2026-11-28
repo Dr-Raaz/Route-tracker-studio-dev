@@ -417,7 +417,7 @@ export const capacitorNativeGpsProvider = new CapacitorNativeGpsProvider();
  * watcher. This avoids creating duplicate high-accuracy GPS requests when
  * both features are active at the same time.
  */
-class SharedGpsProvider implements GpsProvider {
+export class SharedGpsProvider implements GpsProvider {
   readonly kind: GpsProvider['kind'];
   readonly supportsReliableBackgroundTracking: boolean;
   private readonly listeners = new Map<number, { options: GpsWatchOptions; callbacks: GpsWatchCallbacks }>();
@@ -488,13 +488,69 @@ export interface PlatformGpsSelectionEnv {
   getPlatform?: () => string;
 }
 
-class AndroidSharedLocationProvider implements GpsProvider {
+export interface AndroidSharedLocationProviderDeps {
+  checkPermission?: () => Promise<GpsPermissionStatus>;
+  watchForegroundPosition?: (
+    options: GpsWatchOptions,
+    onSample: (sample: GpsSample) => void,
+    onError: (error: GpsError) => void
+  ) => Promise<() => Promise<void> | void>;
+}
+
+async function defaultAndroidForegroundWatch(
+  options: GpsWatchOptions,
+  onSample: (sample: GpsSample) => void,
+  onError: (error: GpsError) => void
+): Promise<() => Promise<void>> {
+  const nativeWatchId = await Geolocation.watchPosition(
+    {
+      enableHighAccuracy: options.highAccuracy,
+      timeout: Math.max(15000, options.targetIntervalMs * 3),
+      maximumAge: 0,
+      interval: Math.max(2000, options.targetIntervalMs),
+      minimumUpdateInterval: Math.max(1000, options.targetIntervalMs),
+      enableLocationFallback: true,
+    },
+    (position, error) => {
+      if (error) {
+        onError(nativeError(error));
+        return;
+      }
+      if (position) {
+        onSample(
+          mapNativePosition({
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+            accuracy: position.coords.accuracy,
+            altitude: position.coords.altitude,
+            speed: position.coords.speed,
+            heading: position.coords.heading,
+            time: position.timestamp,
+          })
+        );
+      }
+    }
+  );
+  return async () => {
+    if (nativeWatchId) {
+      await Geolocation.clearWatch({ id: nativeWatchId }).catch(() => {});
+    }
+  };
+}
+
+export class AndroidSharedLocationProvider implements GpsProvider {
   readonly kind = 'capacitor-native' as const;
   readonly supportsReliableBackgroundTracking = false;
 
-  constructor(private readonly nativeProvider: WaylineNativeGpsProvider = waylineNativeGpsProvider) {}
+  constructor(
+    private readonly nativeProvider: WaylineNativeGpsProvider = waylineNativeGpsProvider,
+    private readonly deps: AndroidSharedLocationProviderDeps = {}
+  ) {}
 
   checkPermission(): Promise<GpsPermissionStatus> {
+    if (this.deps.checkPermission) {
+      return this.deps.checkPermission();
+    }
     return this.nativeProvider.checkPermission();
   }
 
@@ -504,8 +560,98 @@ class AndroidSharedLocationProvider implements GpsProvider {
 
   startWatching(options: GpsWatchOptions, callbacks: GpsWatchCallbacks): () => void {
     let active = true;
-    let watcherId: string | null = null;
+    let watcherGeneration = 0;
+    let stopFallbackWatch: (() => Promise<void> | void) | null = null;
+    let startingFallback = false;
     const deliver = createNativeSampleDeliverer(options.targetIntervalMs, callbacks);
+
+    const clearFallbackWatcher = () => {
+      watcherGeneration += 1;
+      startingFallback = false;
+      const stopWatch = stopFallbackWatch;
+      stopFallbackWatch = null;
+      if (stopWatch) {
+        void Promise.resolve(stopWatch()).catch(() => {});
+      }
+    };
+
+    const syncFallbackWatcher = (managedSessionActive: boolean) => {
+      if (!active) return;
+      if (managedSessionActive) {
+        clearFallbackWatcher();
+        return;
+      }
+      if (stopFallbackWatch || startingFallback) {
+        return;
+      }
+
+      const myGeneration = ++watcherGeneration;
+      startingFallback = true;
+      void (async () => {
+        try {
+          const permission = await this.checkPermission();
+          if (
+            !active ||
+            myGeneration !== watcherGeneration ||
+            this.nativeProvider.hasActiveManagedSession()
+          ) {
+            return;
+          }
+          if (permission !== 'granted' && permission !== 'approximate') {
+            callbacks.onError({
+              code: 'PERMISSION_DENIED',
+              message: 'Allow location access to continue sharing your location.',
+              timestamp: Date.now(),
+            });
+            return;
+          }
+
+          const startForegroundWatch =
+            this.deps.watchForegroundPosition ?? defaultAndroidForegroundWatch;
+          const stopWatch = await startForegroundWatch(
+            options,
+            (sample) => {
+              if (
+                !active ||
+                myGeneration !== watcherGeneration ||
+                this.nativeProvider.hasActiveManagedSession()
+              ) {
+                return;
+              }
+              deliver(sample);
+            },
+            (error) => {
+              if (
+                !active ||
+                myGeneration !== watcherGeneration ||
+                this.nativeProvider.hasActiveManagedSession()
+              ) {
+                return;
+              }
+              callbacks.onError(error);
+            }
+          );
+
+          if (
+            !active ||
+            myGeneration !== watcherGeneration ||
+            this.nativeProvider.hasActiveManagedSession()
+          ) {
+            await Promise.resolve(stopWatch()).catch(() => {});
+            return;
+          }
+          stopFallbackWatch = stopWatch;
+        } catch (error) {
+          if (active && myGeneration === watcherGeneration) {
+            callbacks.onError(nativeError(error));
+          }
+        } finally {
+          if (myGeneration === watcherGeneration) {
+            startingFallback = false;
+          }
+        }
+      })();
+    };
 
     const unsubscribePassive = this.nativeProvider.subscribePassiveLocationUpdates({
       onSample: (sample) => {
@@ -518,73 +664,19 @@ class AndroidSharedLocationProvider implements GpsProvider {
       },
     });
 
-    if (!this.nativeProvider.hasActiveManagedSession()) {
-      void (async () => {
-        try {
-          const permission = await this.nativeProvider.checkPermission();
-          if (!active) return;
-          if (permission !== 'granted' && permission !== 'approximate') {
-            callbacks.onError({
-              code: 'PERMISSION_DENIED',
-              message: 'Allow location access to continue sharing your location.',
-              timestamp: Date.now(),
-            });
-            return;
-          }
+    const unsubscribeSessionState = this.nativeProvider.subscribeManagedSessionState(
+      (managedSessionActive) => {
+        syncFallbackWatcher(managedSessionActive);
+      }
+    );
 
-          if (this.nativeProvider.hasActiveManagedSession()) {
-            return;
-          }
-
-          const nativeWatchId = await Geolocation.watchPosition(
-            {
-              enableHighAccuracy: options.highAccuracy,
-              timeout: Math.max(15000, options.targetIntervalMs * 3),
-              maximumAge: 0,
-              interval: Math.max(2000, options.targetIntervalMs),
-              minimumUpdateInterval: Math.max(1000, options.targetIntervalMs),
-              enableLocationFallback: true,
-            },
-            (position, error) => {
-              if (!active || this.nativeProvider.hasActiveManagedSession()) return;
-              if (error) {
-                callbacks.onError(nativeError(error));
-                return;
-              }
-              if (position) {
-                deliver(
-                  mapNativePosition({
-                    latitude: position.coords.latitude,
-                    longitude: position.coords.longitude,
-                    accuracy: position.coords.accuracy,
-                    altitude: position.coords.altitude,
-                    speed: position.coords.speed,
-                    heading: position.coords.heading,
-                    time: position.timestamp,
-                  })
-                );
-              }
-            }
-          );
-          if (!active && nativeWatchId) {
-            await Geolocation.clearWatch({ id: nativeWatchId }).catch(() => {});
-            return;
-          }
-          watcherId = nativeWatchId;
-        } catch (error) {
-          if (active) callbacks.onError(nativeError(error));
-        }
-      })();
-    }
+    syncFallbackWatcher(this.nativeProvider.hasActiveManagedSession());
 
     return () => {
       active = false;
       unsubscribePassive();
-      const id = watcherId;
-      watcherId = null;
-      if (id) {
-        void Geolocation.clearWatch({ id }).catch(() => {});
-      }
+      unsubscribeSessionState();
+      clearFallbackWatcher();
     };
   }
 }

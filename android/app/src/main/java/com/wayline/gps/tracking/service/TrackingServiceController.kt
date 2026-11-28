@@ -686,11 +686,37 @@ class TrackingServiceController(
                 // sample writes before acquiring writeMutex to finalize the session cleanly.
                 try {
                     awaitPendingAcceptedWrites()
+                } catch (cancelled: CancellationException) {
+                    val serviceScopeShuttingDown = !serviceScope.isActive || !currentCoroutineContext().isActive
+                    val stillOwnsStopping = synchronized(stateLock) {
+                        phase == TrackingServicePhase.STOPPING && activeSessionId == resolvedId
+                    }
+                    if (stillOwnsStopping) {
+                        recordNonInterruptingError(
+                            TrackingServiceError.PersistenceFailure(
+                                message = if (serviceScopeShuttingDown) {
+                                    "Tracking service scope was cancelled before pending GPS writes finished draining while stopping session '$resolvedId'."
+                                } else {
+                                    "Aborted stop drain for session '$resolvedId' after pending GPS write was cancelled."
+                                },
+                                cause = cancelled
+                            )
+                        )
+                        resetToIdleLockedState(clearTransientError = false)
+                    }
+                    throw cancelled
                 } catch (t: Throwable) {
                     val stillOwnsStopping = synchronized(stateLock) {
                         phase == TrackingServicePhase.STOPPING && activeSessionId == resolvedId
                     }
                     if (stillOwnsStopping) {
+                        recordNonInterruptingError(
+                            TrackingServiceError.PersistenceFailure(
+                                message = t.message
+                                    ?: "Pending GPS writes failed before session '$resolvedId' could finalize.",
+                                cause = t
+                            )
+                        )
                         resetToIdleLockedState(clearTransientError = false)
                     }
                     throw t

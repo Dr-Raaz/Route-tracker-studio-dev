@@ -92,14 +92,17 @@ class WaylineLocationForegroundService : Service() {
             ACTION_STOP_TRACKING -> {
                 val stopSeq = commandCoordinator.registerStopCommand()
                 serviceScope.launch {
-                    controller.stopSession(TrackingSessionStatus.COMPLETED)
-                    runOnMainThread {
-                        if (commandCoordinator.shouldDetachAfterStop(stopSeq, isControllerActive())) {
-                            ServiceCompat.stopForeground(
-                                this@WaylineLocationForegroundService,
-                                ServiceCompat.STOP_FOREGROUND_REMOVE
-                            )
-                            stopSelfResult(startId)
+                    try {
+                        controller.stopSession(TrackingSessionStatus.COMPLETED)
+                    } finally {
+                        runOnMainThread {
+                            if (commandCoordinator.shouldDetachAfterStop(stopSeq, isControllerActive())) {
+                                ServiceCompat.stopForeground(
+                                    this@WaylineLocationForegroundService,
+                                    ServiceCompat.STOP_FOREGROUND_REMOVE
+                                )
+                                stopSelfResult(startId)
+                            }
                         }
                     }
                 }
