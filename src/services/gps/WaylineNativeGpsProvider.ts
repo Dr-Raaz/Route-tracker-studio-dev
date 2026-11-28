@@ -38,7 +38,7 @@ import {
 
 const DEFAULT_POLL_INTERVAL_MS = 2500;
 const DEFAULT_PAGE_LIMIT = 200;
-const DEFAULT_START_CONFIRM_TIMEOUT_MS = 5000;
+const DEFAULT_START_CONFIRM_TIMEOUT_MS = 10000;
 const DEFAULT_STOP_CONFIRM_TIMEOUT_MS = 5000;
 const STATE_POLL_STEP_MS = 200;
 
@@ -608,10 +608,12 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     let stopping = false;
     let externalStopping = false;
     let stopCompleted = false;
+    let startupEstablished = false;
     let liveDeliveryOpen = true;
     let afterSampleId = setup.mode === 'reattach' ? setup.initialAfterSampleId : 0;
     let lastObservedSampleCount = setup.mode === 'reattach' ? setup.lastObservedSampleCount : 0;
     let sawStartingState = false;
+    let stalePreDispatchErrorSignature: string | null = null;
     let lastKnownAvailability: boolean | undefined =
       setup.mode === 'start' ? true : undefined;
     let latestExternalError: GpsError | undefined;
@@ -703,9 +705,16 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
               error: effectiveError,
             };
           }
+          const serviceStillActive =
+            roomSession.isActiveInService ||
+            (effectiveSnapshot?.activeSessionId === sessionId &&
+              (effectiveSnapshot.phase === 'starting' ||
+                effectiveSnapshot.phase === 'recording' ||
+                effectiveSnapshot.phase === 'stopping'));
           return {
             status: 'recording',
             endedAt: null,
+            isActiveInService: serviceStillActive,
             error: effectiveError,
           };
         }
@@ -896,7 +905,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
             const polledState = await this.plugin.getTrackingState().catch(() => null);
             if (polledState && isCurrent() && !isDrainingStop()) {
               emitAvailabilityIfChanged(polledState);
-              if (!resolveStartWait && isExternalTerminationState(polledState)) {
+              if (startupEstablished && isExternalTerminationState(polledState)) {
                 void triggerExternalStop(polledState);
                 return;
               }
@@ -1078,29 +1087,42 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
       return stopPromise;
     };
 
+    const toErrorSignature = (snapshot: WaylineTrackingStateSnapshot): string =>
+      `${snapshot.phase}|${snapshot.activeSessionId ?? ''}|${snapshot.lastError?.code ?? ''}|${snapshot.lastError?.message ?? ''}`;
+
     const handleStateSnapshot = (snapshot: WaylineTrackingStateSnapshot) => {
       if (!isCurrent()) return;
 
       if (snapshot.activeSessionId === sessionId) {
         if (snapshot.phase === 'starting') {
           sawStartingState = true;
+          stalePreDispatchErrorSignature = null;
         }
         if (snapshot.phase === 'recording') {
+          stalePreDispatchErrorSignature = null;
           resolveStartWait?.(snapshot);
         }
       }
 
       if (resolveStartWait && snapshot.phase === 'error') {
-        const failure = snapshot.lastError
-          ? normalizeWaylineError(snapshot.lastError, this.now())
-          : normalizeWaylineError(
-              {
-                code: 'SERVICE_START_FAILED',
-                message: 'Native tracking service entered error phase during startup.',
-              },
-              this.now()
-            );
-        rejectStartWait?.(failure);
+        const isStalePreDispatchError =
+          setup.mode === 'start' &&
+          !sawStartingState &&
+          snapshot.activeSessionId !== sessionId &&
+          stalePreDispatchErrorSignature !== null &&
+          toErrorSignature(snapshot) === stalePreDispatchErrorSignature;
+        if (!isStalePreDispatchError) {
+          const failure = snapshot.lastError
+            ? normalizeWaylineError(snapshot.lastError, this.now())
+            : normalizeWaylineError(
+                {
+                  code: 'SERVICE_START_FAILED',
+                  message: 'Native tracking service entered error phase during startup.',
+                },
+                this.now()
+              );
+          rejectStartWait?.(failure);
+        }
       } else if (
         resolveStartWait &&
         sawStartingState &&
@@ -1127,7 +1149,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
       emitAvailabilityIfChanged(snapshot);
 
       if (
-        !resolveStartWait &&
+        startupEstablished &&
         !isDrainingStop() &&
         !stopCompleted &&
         isExternalTerminationState(snapshot)
@@ -1155,12 +1177,27 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
 
       const gpsError = normalizeWaylineError(event, this.now());
       if (rejectStartWait) {
-        rejectStartWait(gpsError);
+        const isFatalCode =
+          event.code === 'PERMISSION_MISSING' || event.code === 'FOREGROUND_START_NOT_ALLOWED';
+        const isStaleNullSessionError =
+          setup.mode === 'start' &&
+          !sawStartingState &&
+          event.activeSessionId === null &&
+          !isFatalCode;
+        const isNonFatalRecordingWarning =
+          event.phase === 'recording' && !isFatalCode;
+        if (
+          !isStaleNullSessionError &&
+          !isNonFatalRecordingWarning &&
+          event.phase !== 'idle'
+        ) {
+          rejectStartWait(gpsError);
+        }
         return;
       }
 
       if (
-        !resolveStartWait &&
+        startupEstablished &&
         (event.phase === 'error' ||
           event.phase === 'stopping' ||
           event.code === 'PERMISSION_MISSING')
@@ -1177,7 +1214,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         return;
       }
 
-      if (liveDeliveryOpen) {
+      if (liveDeliveryOpen && startupEstablished) {
         callbacks.onError(gpsError);
         this.notifyPassiveError(gpsError);
       }
@@ -1208,7 +1245,10 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
       ) {
         return Promise.resolve();
       }
-      if (initialState.phase === 'error') {
+      if (
+        initialState.phase === 'error' &&
+        (setup.mode === 'reattach' || initialState.activeSessionId === sessionId)
+      ) {
         return Promise.reject(
           normalizeWaylineError(
             initialState.lastError ?? {
@@ -1218,6 +1258,9 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
             this.now()
           )
         );
+      }
+      if (initialState.phase === 'error') {
+        stalePreDispatchErrorSignature = toErrorSignature(initialState);
       }
       if (initialState.activeSessionId === sessionId && initialState.phase === 'starting') {
         sawStartingState = true;
@@ -1243,15 +1286,58 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         rejectStartWait = (error) => finish(error);
 
         timeoutId = globalThis.setTimeout(() => {
-          finish(
-            normalizeWaylineError(
-              {
-                code: 'SERVICE_START_FAILED',
-                message: 'Timed out waiting for native foreground tracking service to start.',
-              },
-              this.now()
-            )
-          );
+          void this.plugin
+            .getTrackingState()
+            .then((latest) => {
+              if (settled) return;
+              if (
+                isCurrent() &&
+                latest.activeSessionId === sessionId &&
+                latest.phase === 'recording'
+              ) {
+                finish();
+                return;
+              }
+              if (
+                !isCurrent() &&
+                generation !== this.activeGeneration
+              ) {
+                finish(
+                  normalizeWaylineError(
+                    {
+                      code: 'SERVICE_START_FAILED',
+                      message:
+                        setup.mode === 'reattach'
+                          ? 'Tracking reattachment was superseded before confirmation.'
+                          : 'Tracking start was superseded before confirmation.',
+                    },
+                    this.now()
+                  )
+                );
+                return;
+              }
+              finish(
+                normalizeWaylineError(
+                  {
+                    code: 'SERVICE_START_FAILED',
+                    message: 'Timed out waiting for native foreground tracking service to start.',
+                  },
+                  this.now()
+                )
+              );
+            })
+            .catch(() => {
+              if (settled) return;
+              finish(
+                normalizeWaylineError(
+                  {
+                    code: 'SERVICE_START_FAILED',
+                    message: 'Timed out waiting for native foreground tracking service to start.',
+                  },
+                  this.now()
+                )
+              );
+            });
         }, this.startConfirmTimeoutMs);
 
         stateCheckTimerId = globalThis.setInterval(() => {
@@ -1260,7 +1346,12 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
               normalizeWaylineError(
                 {
                   code: 'SERVICE_START_FAILED',
-                  message: 'Tracking start was cancelled.',
+                  message:
+                    generation !== this.activeGeneration
+                      ? setup.mode === 'reattach'
+                        ? 'Tracking reattachment was superseded before confirmation.'
+                        : 'Tracking start was superseded before confirmation.'
+                      : 'Tracking start was cancelled.',
                 },
                 this.now()
               )
@@ -1359,6 +1450,22 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
       return stopPromise;
     };
 
+    const stopNativeIfStillOwnedByThisStart = async (): Promise<void> => {
+      // Never stop the native service if a newer start/reattach generation superseded us.
+      if (generation !== this.activeGeneration) {
+        return;
+      }
+      const latestState = await this.plugin.getTrackingState().catch(() => null);
+      if (
+        latestState &&
+        latestState.activeSessionId !== null &&
+        latestState.activeSessionId !== sessionId
+      ) {
+        return;
+      }
+      await this.plugin.stopTracking().catch(() => {});
+    };
+
     try {
       await listenerRegistry.register('trackingStateChanged', () =>
         this.plugin.addListener('trackingStateChanged', handleStateSnapshot)
@@ -1444,8 +1551,13 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
 
         if (!isCurrent()) {
           await cleanupResources();
-          if (startResult.outcome === 'dispatched' || startResult.outcome === 'already_active') {
-            await this.plugin.stopTracking().catch(() => {});
+          if (
+            generation === this.activeGeneration &&
+            (startResult.outcome === 'dispatched' ||
+              (startResult.outcome === 'already_active' &&
+                startResult.activeSessionId === sessionId))
+          ) {
+            await stopNativeIfStillOwnedByThisStart();
           }
           throw normalizeWaylineError(
             {
@@ -1488,7 +1600,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
               await waitForStartRecording(startResult.state);
             } catch (error) {
               await cleanupResources();
-              await this.plugin.stopTracking().catch(() => {});
+              await stopNativeIfStillOwnedByThisStart();
               throw error;
             }
           }
@@ -1502,7 +1614,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     if (!isCurrent()) {
       disposeImmediate();
       if (setup.mode === 'start') {
-        await this.plugin.stopTracking().catch(() => {});
+        await stopNativeIfStillOwnedByThisStart();
       }
       throw normalizeWaylineError(
         {
@@ -1516,6 +1628,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
       );
     }
 
+    startupEstablished = true;
     this.setActiveSession({
       generation,
       sessionId,

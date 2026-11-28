@@ -61,6 +61,7 @@ export type ExternalStopOutcomeStatus = 'completed' | 'interrupted' | 'recording
 export interface ExternalNativeStopEvent {
   status: ExternalStopOutcomeStatus;
   endedAt: number | null;
+  isActiveInService?: boolean;
   error?: GpsError;
 }
 

@@ -49,14 +49,16 @@ class TrackingNotificationManager(
     fun buildTrackingNotification(
         sessionName: String? = null,
         sampleCount: Int = 0,
-        isLocationAvailable: Boolean = true
+        isLocationAvailable: Boolean = true,
+        locationServicesDisabled: Boolean = !isLocationAvailable
     ): Notification {
         ensureChannelCreated()
 
         val title = sessionName?.trim()?.takeIf { it.isNotEmpty() }
             ?: appContext.getString(R.string.wayline_tracking_notification_title)
         val contentText = when {
-            !isLocationAvailable -> appContext.getString(R.string.wayline_tracking_notification_text_paused)
+            !isLocationAvailable && locationServicesDisabled ->
+                appContext.getString(R.string.wayline_tracking_notification_text_paused)
             sampleCount > 0 -> appContext.getString(
                 R.string.wayline_tracking_notification_text_recording,
                 sampleCount
@@ -119,7 +121,8 @@ class TrackingNotificationManager(
     fun updateNotificationIfPermitted(
         sessionName: String? = null,
         sampleCount: Int = 0,
-        isLocationAvailable: Boolean = true
+        isLocationAvailable: Boolean = true,
+        locationServicesDisabled: Boolean = !isLocationAvailable
     ): Boolean {
         if (!hasNotificationPermission()) {
             // Android allows foreground service execution even if POST_NOTIFICATIONS is denied;
@@ -130,7 +133,8 @@ class TrackingNotificationManager(
             val notification = buildTrackingNotification(
                 sessionName = sessionName,
                 sampleCount = sampleCount,
-                isLocationAvailable = isLocationAvailable
+                isLocationAvailable = isLocationAvailable,
+                locationServicesDisabled = locationServicesDisabled
             )
             NotificationManagerCompat.from(appContext).notify(NOTIFICATION_ID, notification)
             true

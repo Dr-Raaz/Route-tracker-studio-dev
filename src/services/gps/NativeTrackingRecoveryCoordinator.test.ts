@@ -225,6 +225,21 @@ class FakeRecoveryPlugin implements WaylineTrackingPluginInterface {
 
   async startTracking(options: WaylineStartTrackingOptions): Promise<WaylineStartTrackingResult> {
     this.startTrackingCalls.push(options);
+    if (!this.samplesBySession.has(options.sessionId)) {
+      this.samplesBySession.set(options.sessionId, []);
+    }
+    if (this.sessions.every((s) => s.sessionId !== options.sessionId)) {
+      this.sessions.push(
+        makePersistedSession(options.sessionId, {
+          name: options.sessionName ?? 'GPS Journey',
+          status: 'recording',
+          createdAt: options.createdAtMs ?? Date.now(),
+          startedAt: options.createdAtMs ?? Date.now(),
+          sampleCount: this.samplesBySession.get(options.sessionId)?.length ?? 0,
+          isActiveInService: true,
+        })
+      );
+    }
     this.state = {
       phase: 'recording',
       activeSessionId: options.sessionId,
@@ -1678,4 +1693,343 @@ test('Startup recovery reconciles mid-reattach Notification Stop as completed in
   assert.equal(stored.metadata.endedAt, endedAt);
   assert.equal(stored.records.length, 2);
 });
+
+test('Regression 7: StrictMode double recoverAtStartup overlapping startTracking coordinates cleanly without false Another Route Tracker tab or cancellation errors', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const ownership = new RecordingOwnership(() => locks);
+  const storage = new IndexedDbService(nextDbName(), ownership);
+  const plugin = new FakeRecoveryPlugin();
+
+  let releaseGetSessions!: () => void;
+  const getSessionsGate = new Promise<void>((resolve) => {
+    releaseGetSessions = resolve;
+  });
+  plugin.onGetSessions = async () => {
+    await getSessionsGate;
+    return {
+      count: plugin.sessions.length,
+      sessions: plugin.sessions,
+      state: { ...plugin.state },
+    };
+  };
+
+  const nativeProvider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    pollIntervalMs: 30,
+    now: () => fakeNow + 5_000,
+  });
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: nativeProvider,
+    now: () => fakeNow + 5_000,
+  });
+  const coordinator = new NativeTrackingRecoveryCoordinator({
+    plugin,
+    storage,
+    ownership,
+    engine,
+    nativeProvider,
+    isNativeAndroid: () => true,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  // StrictMode mounts trigger two back-to-back recoverAtStartup calls while user taps Start Tracking mid-recovery
+  const recoveryA = coordinator.recoverAtStartup();
+  const recoveryB = coordinator.recoverAtStartup();
+  await new Promise((r) => setTimeout(r, 10));
+
+  const startPromise = engine.startTracking({ useTestMode: false, customName: 'User Start During Recovery' });
+  releaseGetSessions();
+
+  const [outA, outB, started] = await Promise.all([recoveryA, recoveryB, startPromise]);
+  assert.equal(outA, outB);
+  assert.equal(outA.anotherContextOwnsRecording, false);
+  assert.equal(outA.errors.length, 0);
+  assert.equal(started, true);
+
+  const snap = engine.getSnapshot();
+  assert.equal(snap.phase, 'recording');
+  assert.equal(snap.error, null);
+  assert.equal(snap.persistenceError, null);
+  assert.equal(plugin.startTrackingCalls.length, 1);
+
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+});
+
+test('Regression 8: recoverAtStartup called while startTracking is in requesting-permission waits instead of reporting anotherContextOwnsRecording or superseding start', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const ownership = new RecordingOwnership(() => locks);
+  const storage = new IndexedDbService(nextDbName(), ownership);
+  const plugin = new FakeRecoveryPlugin();
+
+  const orphanId = 'jrn-old-orphan';
+  plugin.sessions = [
+    makePersistedSession(orphanId, {
+      status: 'recording',
+      createdAt: fakeNow - 60_000,
+      startedAt: fakeNow - 60_000,
+      checkpointCaptureAt: fakeNow - 30_000,
+      sampleCount: 1,
+      sampleRevision: 1,
+      isActiveInService: false,
+    }),
+  ];
+  plugin.pushSample(orphanId, makePersistedSample(1, orphanId, fakeNow - 30_000, 0));
+
+  let releaseInitialFix!: () => void;
+  const initialFixGate = new Promise<void>((resolve) => {
+    releaseInitialFix = resolve;
+  });
+
+  const nativeProvider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => {
+      await initialFixGate;
+      return makeSample(0, fakeNow);
+    },
+    pollIntervalMs: 30,
+    now: () => fakeNow + 5_000,
+  });
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: nativeProvider,
+    now: () => fakeNow + 5_000,
+  });
+  const coordinator = new NativeTrackingRecoveryCoordinator({
+    plugin,
+    storage,
+    ownership,
+    engine,
+    nativeProvider,
+    isNativeAndroid: () => true,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  const startPromise = engine.startTracking({ useTestMode: false, customName: 'Start First' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(engine.getSnapshot().phase, 'requesting-permission');
+
+  const recoveryPromise = coordinator.recoverAtStartup();
+  releaseInitialFix();
+
+  const [started, recoveryOutcome] = await Promise.all([startPromise, recoveryPromise]);
+  assert.equal(started, true);
+  assert.equal(recoveryOutcome.anotherContextOwnsRecording, false);
+  assert.equal(recoveryOutcome.reattachedSessionId, engine.getSnapshot().activeJourneyId);
+  assert.equal(recoveryOutcome.recoveredJourneys.some((j) => j.id === orphanId), true);
+  assert.equal(engine.getSnapshot().phase, 'recording');
+  assert.equal(engine.getSnapshot().error, null);
+  assert.equal(engine.getSnapshot().persistenceError, null);
+
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+});
+
+test('Regression 9: aborted fatal stop leaving Room recording and failed reattach never retain stale persistenceError or Persisted 0 of 0 state', async (t) => {
+  const baseTime = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const ownership = new RecordingOwnership(() => locks);
+  const storage = new IndexedDbService(nextDbName(), ownership);
+  const plugin = new FakeRecoveryPlugin();
+
+  const nativeProvider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, baseTime),
+    pollIntervalMs: 25,
+    now: () => baseTime + 5_000,
+  });
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: nativeProvider,
+    now: () => baseTime + 5_000,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  assert.equal(await engine.startTracking({ useTestMode: false, customName: 'Fatal Aborted Drain' }), true);
+  const sessionId = engine.getSnapshot().activeJourneyId!;
+
+  plugin.onGetSessions = async () => ({
+    count: 1,
+    sessions: [
+      makePersistedSession(sessionId, {
+        status: 'recording',
+        isActiveInService: false,
+      }),
+    ],
+    state: { ...plugin.state },
+  });
+  plugin.emitState({
+    phase: 'error',
+    activeSessionId: sessionId,
+    sampleCount: 0,
+    lastSampleTimestampMs: null,
+    isLocationAvailable: false,
+    lastError: {
+      code: 'PERSISTENCE_FAILURE',
+      message: 'Aborted interruption drain for session.',
+    },
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for aborted fatal state')), 1500);
+    const unsub = engine.subscribe((snap) => {
+      if (snap.phase === 'error' && snap.activeJourneyId === null) {
+        clearTimeout(timer);
+        unsub();
+        resolve();
+      }
+    });
+  });
+
+  // No stale persistenceError alongside error when activeJourneyId is null
+  assert.equal(engine.getSnapshot().persistenceError, null);
+  assert.equal(engine.getSnapshot().error?.nativeCode, 'PERSISTENCE_FAILURE');
+
+  // Failed reattach also leaves persistenceError null rather than mixing errors
+  const storedSnapshot = await storage.getJourneySnapshot(sessionId);
+  assert.ok(storedSnapshot);
+  plugin.state = {
+    phase: 'idle',
+    activeSessionId: null,
+    sampleCount: 0,
+    lastSampleTimestampMs: null,
+    isLocationAvailable: true,
+    lastError: null,
+  };
+  await assert.rejects(
+    engine.reattachNativeRecording({
+      snapshot: storedSnapshot,
+      nativeProvider,
+    })
+  );
+  assert.equal(engine.getSnapshot().persistenceError, null);
+  assert.ok(engine.getSnapshot().error);
+});
+
+test('Regression 10: recovery + live native tracking matches exact Room samples in IndexedDB without dev-test leakage and uses native Android defaults', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const ownership = new RecordingOwnership(() => locks);
+  const storage = new IndexedDbService(nextDbName(), ownership);
+  const plugin = new FakeRecoveryPlugin();
+
+  const nativeProvider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    pollIntervalMs: 25,
+    pageLimit: 50,
+    now: () => fakeNow,
+  });
+  assert.equal(nativeProvider.kind, 'capacitor-native');
+  assert.equal(nativeProvider.supportsReliableBackgroundTracking, true);
+
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: nativeProvider,
+    now: () => fakeNow,
+  });
+  const coordinator = new NativeTrackingRecoveryCoordinator({
+    plugin,
+    storage,
+    ownership,
+    engine,
+    nativeProvider,
+    isNativeAndroid: () => true,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  assert.equal(await engine.startTracking({ useTestMode: false, customName: 'Fidelity Route' }), true);
+  const sessionId = engine.getSnapshot().activeJourneyId!;
+  assert.equal(engine.getSnapshot().source, 'gps');
+  assert.equal(engine.getSnapshot().isTestMode, false);
+
+  for (let i = 1; i <= 16; i += 1) {
+    fakeNow += 2_000;
+    plugin.pushSample(sessionId, makePersistedSample(i, sessionId, fakeNow, i));
+  }
+
+  // Simulate transient availability dip followed by sample restoration
+  plugin.emitState({
+    phase: 'recording',
+    activeSessionId: sessionId,
+    sampleCount: 16,
+    lastSampleTimestampMs: fakeNow,
+    isLocationAvailable: false,
+    lastError: null,
+  });
+  await new Promise((r) => setTimeout(r, 60));
+
+  fakeNow += 2_000;
+  plugin.pushSample(sessionId, makePersistedSample(17, sessionId, fakeNow, 17));
+  plugin.emitState({
+    phase: 'recording',
+    activeSessionId: sessionId,
+    sampleCount: 17,
+    lastSampleTimestampMs: fakeNow,
+    isLocationAvailable: true,
+    lastError: null,
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for all 18 samples')), 2000);
+    const unsub = engine.subscribe((snap) => {
+      if (snap.rawSamples.length === 18 && snap.persistedSampleCount === 18 && !snap.isSignalLost) {
+        clearTimeout(timer);
+        unsub();
+        resolve();
+      }
+    });
+  });
+
+  // Calling recoverAtStartup mid-flight protects the active session and does not double-start
+  const midRecovery = await coordinator.recoverAtStartup();
+  assert.equal(midRecovery.reattachedSessionId, sessionId);
+  assert.equal(plugin.startTrackingCalls.length, 1);
+
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.providerKind, 'capacitor-native');
+  assert.equal(saved.source, 'gps');
+  assert.equal(saved.sampleCount, 18);
+
+  const stored = await storage.getJourneySnapshot(sessionId);
+  assert.ok(stored);
+  assert.equal(stored.records.length, 18);
+  assert.deepEqual(
+    stored.records.filter((r) => r.nativeSampleId !== undefined).map((r) => r.nativeSampleId),
+    Array.from({ length: 17 }, (_, idx) => idx + 1)
+  );
+});
+
 

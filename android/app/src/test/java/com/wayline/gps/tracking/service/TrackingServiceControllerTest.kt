@@ -2399,6 +2399,58 @@ class TrackingServiceControllerTest {
         }
     }
 
+    @Test
+    fun transientAvailabilityFalseRestoresToTrueWhenValidSamplePersistsToRoom() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val settings = FakeSettings(enabled = true)
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), settings, clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val notificationUpdates = mutableListOf<Triple<String?, Int, Boolean>>()
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            onNotificationUpdate = { sessionName, count, available ->
+                notificationUpdates.add(Triple(sessionName, count, available))
+            },
+            clockMs = { now }
+        )
+
+        try {
+            assertTrue(
+                controller.startSession(
+                    TrackingStartRequest("jrn-avail-recover", "Availability Recovery")
+                ) is SessionStartOutcome.Started
+            )
+
+            // Transient Play Services onLocationAvailability(false) while OS location stays enabled
+            gateway.emitAvailability(false)
+            assertFalse(TrackingServiceStateRegistry.current().isLocationAvailable)
+
+            // Next valid GPS fix arrives and persists -> state & notification must recover to available=true
+            now += 5_000L
+            gateway.emitSample(37.801, -122.401, now)
+            advanceUntilIdle()
+
+            val current = TrackingServiceStateRegistry.current()
+            assertTrue(current.isLocationAvailable)
+            assertEquals(1, current.sampleCount)
+            assertNull(current.lastError)
+            assertEquals(Triple("Availability Recovery", 1, true), notificationUpdates.last())
+            assertEquals(1, repository.getSamplesForSession("jrn-avail-recover").size)
+
+            assertTrue(controller.stopSession(TrackingSessionStatus.COMPLETED) is SessionStopOutcome.Stopped)
+            assertEquals(TrackingSessionStatus.COMPLETED, repository.getSession("jrn-avail-recover")!!.status)
+        } finally {
+            controllerScope.cancel()
+        }
+    }
+
     private class FakePermissions(var granted: Boolean) : LocationPermissionChecker {
         override fun hasLocationPermission(): Boolean = granted
     }

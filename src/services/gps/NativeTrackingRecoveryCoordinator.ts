@@ -55,7 +55,8 @@ export interface NativeTrackingRecoveryCoordinatorDependencies {
     | 'recoverInterruptedJourneys'
   >;
   ownership?: Pick<RecordingOwnership, 'tryAcquire'>;
-  engine?: Pick<TrackingEngine, 'getSnapshot' | 'reattachNativeRecording'>;
+  engine?: Pick<TrackingEngine, 'getSnapshot' | 'reattachNativeRecording'> &
+    Partial<Pick<TrackingEngine, 'registerSameTabRecovery' | 'whenStartAttemptSettled'>>;
   nativeProvider?: WaylineNativeGpsProvider;
   isNativeAndroid?: () => boolean;
   pageLimit?: number;
@@ -200,6 +201,9 @@ export class NativeTrackingRecoveryCoordinator {
     }
     const operation = this.executeRecovery();
     this.inFlightRecovery = operation;
+    if (typeof this.engine.registerSameTabRecovery === 'function') {
+      this.engine.registerSameTabRecovery(operation);
+    }
     void operation
       .finally(() => {
         if (this.inFlightRecovery === operation) {
@@ -223,11 +227,19 @@ export class NativeTrackingRecoveryCoordinator {
       };
     }
 
+    if (
+      this.engine.getSnapshot().phase === 'requesting-permission' &&
+      typeof this.engine.whenStartAttemptSettled === 'function'
+    ) {
+      await this.engine.whenStartAttemptSettled().catch(() => {});
+    }
+
     const currentEngineSnapshot = this.engine.getSnapshot();
     const alreadyOwnsInThisTab =
-      currentEngineSnapshot.activeJourneyId !== null &&
-      (currentEngineSnapshot.phase === 'recording' ||
-        currentEngineSnapshot.phase === 'stopping');
+      (currentEngineSnapshot.activeJourneyId !== null &&
+        (currentEngineSnapshot.phase === 'recording' ||
+          currentEngineSnapshot.phase === 'stopping')) ||
+      currentEngineSnapshot.phase === 'requesting-permission';
 
     let lease: RecordingLockLease | null = null;
     if (!alreadyOwnsInThisTab) {

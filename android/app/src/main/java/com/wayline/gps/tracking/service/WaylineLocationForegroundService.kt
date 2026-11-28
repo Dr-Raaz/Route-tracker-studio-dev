@@ -58,10 +58,14 @@ class WaylineLocationForegroundService : Service() {
             serviceScope = serviceScope,
             stateRegistry = TrackingServiceStateRegistry,
             onNotificationUpdate = { sessionName, sampleCount, isLocationAvailable ->
+                val locationServicesDisabled =
+                    !isLocationAvailable &&
+                        TrackingServiceStateRegistry.current().lastError is TrackingServiceError.LocationEngineFailure
                 notificationManager.updateNotificationIfPermitted(
                     sessionName = sessionName,
                     sampleCount = sampleCount,
-                    isLocationAvailable = isLocationAvailable
+                    isLocationAvailable = isLocationAvailable,
+                    locationServicesDisabled = locationServicesDisabled
                 )
             },
             onFatalInterruption = { error ->

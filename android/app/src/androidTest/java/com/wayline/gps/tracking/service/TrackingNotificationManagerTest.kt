@@ -36,9 +36,37 @@ class TrackingNotificationManagerTest {
             isLocationAvailable = true
         )
         assertTrue((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0)
+        assertEquals(
+            "Recording active route (4 samples)",
+            notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             assertEquals(TrackingNotificationManager.CHANNEL_ID, notification.channelId)
         }
+
+        // Transient onLocationAvailability(false) while OS location services remain enabled keeps sample count
+        val transientDipNotification = manager.buildTrackingNotification(
+            sessionName = "Coastal Trail",
+            sampleCount = 16,
+            isLocationAvailable = false,
+            locationServicesDisabled = false
+        )
+        assertEquals(
+            "Recording active route (16 samples)",
+            transientDipNotification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        )
+
+        // Genuine OS LocationServicesDisabled shows Location services unavailable
+        val disabledNotification = manager.buildTrackingNotification(
+            sessionName = "Coastal Trail",
+            sampleCount = 16,
+            isLocationAvailable = false,
+            locationServicesDisabled = true
+        )
+        assertEquals(
+            "Location services unavailable",
+            disabledNotification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        )
 
         // Secondary updates must never throw even if POST_NOTIFICATIONS is not granted
         manager.updateNotificationIfPermitted(

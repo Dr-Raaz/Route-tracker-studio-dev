@@ -11,7 +11,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { JourneyMap, type JourneyMapHandle } from '../map/JourneyMap';
-import type { TrackingStateSnapshot } from '../../services/gps/TrackingEngine';
+import { getPersistenceAlertState, type TrackingStateSnapshot } from '../../services/gps/TrackingEngine';
 import type { Journey } from '../../types/journey';
 import type { DistanceUnit, ThemeMode } from '../../types/settings';
 import {
@@ -257,15 +257,25 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
             </div>
           )}
 
-          {tracking.persistenceError && (
-            <div role="alert" className="px-3 py-2 rounded-2xl bg-rose-50/75 dark:bg-rose-950/65 backdrop-blur-xl border border-rose-200/70 dark:border-rose-700/40 text-rose-900 dark:text-rose-100 shadow-md text-xs space-y-1.5">
-              <p>{tracking.persistenceError}</p>
-              <p>Persisted {tracking.persistedSampleCount} of {tracking.rawSamples.length} received measurements.</p>
-              <button type="button" onClick={() => void handleRetryPersistence()} className="font-semibold underline hover:no-underline">
-                {tracking.finalizationPending ? 'Retry final save' : 'Retry saving measurements'}
-              </button>
-            </div>
-          )}
+          {(() => {
+            const persistenceAlert = getPersistenceAlertState(tracking);
+            if (!persistenceAlert.visible) return null;
+            return (
+              <div role="alert" className="px-3 py-2 rounded-2xl bg-rose-50/75 dark:bg-rose-950/65 backdrop-blur-xl border border-rose-200/70 dark:border-rose-700/40 text-rose-900 dark:text-rose-100 shadow-md text-xs space-y-1.5">
+                <p>{persistenceAlert.message}</p>
+                {persistenceAlert.showCounts && (
+                  <p>
+                    Persisted {persistenceAlert.persistedCount} of {persistenceAlert.receivedCount} received measurements.
+                  </p>
+                )}
+                {persistenceAlert.showRetryButton && (
+                  <button type="button" onClick={() => void handleRetryPersistence()} className="font-semibold underline hover:no-underline">
+                    {persistenceAlert.retryLabel}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Saved Confirmation Toast */}
           {justSavedJourney && !isRecording && (

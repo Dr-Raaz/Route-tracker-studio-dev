@@ -232,6 +232,8 @@ class TrackingServiceController(
                         phase = TrackingServicePhase.STARTING,
                         activeSessionId = validRequest.sessionId,
                         sampleCount = 0,
+                        lastSampleTimestampMs = null,
+                        isLocationAvailable = true,
                         lastError = null
                     )
                 }
@@ -927,18 +929,23 @@ class TrackingServiceController(
                     }
                     if (shouldNotify) {
                         stateRegistry.update { state ->
-                            availableNow = state.isLocationAvailable
                             if (state.activeSessionId == targetSessionId) {
+                                availableNow = true
                                 state.copy(
                                     sampleCount = updatedCount,
                                     lastSampleTimestampMs = measurement.timestampMs,
-                                    lastError = if (state.lastError is TrackingServiceError.PersistenceFailure) {
+                                    isLocationAvailable = true,
+                                    lastError = if (
+                                        state.lastError is TrackingServiceError.PersistenceFailure ||
+                                        state.lastError is TrackingServiceError.LocationEngineFailure
+                                    ) {
                                         null
                                     } else {
                                         state.lastError
                                     }
                                 )
                             } else {
+                                availableNow = state.isLocationAvailable
                                 state
                             }
                         }
