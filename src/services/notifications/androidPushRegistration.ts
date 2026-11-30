@@ -12,21 +12,30 @@ const WaylinePush = registerPlugin<WaylinePushPlugin>('WaylinePush');
 
 export async function registerAndroidPushDevice(
   client: SupabaseClient<Database>,
-  userId: string
+  userId: string,
+  isCurrentSession: () => boolean = () => true
 ): Promise<void> {
+  if (!isCurrentSession()) return;
+
   const permission = await WaylinePush.requestPermission();
-  if (!permission.granted) return;
+  if (!permission.granted || !isCurrentSession()) return;
 
   const { token } = await WaylinePush.getToken();
-  if (!token?.trim()) throw new Error('Firebase returned an empty push token.');
+  if (!token?.trim() || !isCurrentSession()) return;
 
+  // Do not associate a token with a stale user if the account changed mid-registration.
+  const { data, error: sessionError } = await client.auth.getUser();
+  if (sessionError) throw sessionError;
+  if (!isCurrentSession() || data.user?.id !== userId) return;
+
+  const now = new Date().toISOString();
   const { error } = await client.from('push_devices').upsert(
     {
       user_id: userId,
       token,
       platform: 'android',
-      last_seen_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      last_seen_at: now,
+      updated_at: now,
     },
     { onConflict: 'user_id,token' }
   );
