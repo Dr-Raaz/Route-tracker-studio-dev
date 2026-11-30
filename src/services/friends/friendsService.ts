@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthState } from '../auth/authState';
 import type { Database } from '../supabase/database.types';
 import { validateUsername } from '../../utils/username';
+import { requestPushNotification } from '../notifications/pushNotificationService';
 
 export type FriendRelationshipStatus =
   | 'self'
@@ -213,6 +214,10 @@ export async function sendFriendRequest(
   const row = Array.isArray(data) ? data[0] : null;
   if (!row) {
     throw new UserFacingFriendsError('The friend request response was incomplete. Refresh and try again.');
+  }
+
+  if (row.outcome === 'created' && row.status === 'pending') {
+    await requestPushNotification(client, { kind: 'friend_request', request_id: row.request_id });
   }
 
   return {

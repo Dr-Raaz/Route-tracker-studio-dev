@@ -1,0 +1,94 @@
+package com.wayline.gps.notifications
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import com.getcapacitor.JSObject
+import com.getcapacitor.annotation.PermissionCallback
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+import com.getcapacitor.annotation.Permission
+import com.google.firebase.messaging.FirebaseMessaging
+
+@CapacitorPlugin(
+    name = "WaylinePush",
+    permissions = [
+        Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = "notifications")
+    ]
+)
+class WaylinePushPlugin : Plugin() {
+    override fun load() {
+        super.load()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (manager.getNotificationChannel("wayline_messages") == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        "wayline_messages",
+                        "Messages and requests",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Chat messages, friend requests, and location requests"
+                    }
+                )
+            }
+        }
+    }
+
+    @PluginMethod
+    fun requestPermission(call: PluginCall) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            call.resolve(JSObject().put("granted", true))
+            return
+        }
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            call.resolve(JSObject().put("granted", true))
+            return
+        }
+        requestPermissionForAlias("notifications", call, "permissionCallback")
+    }
+
+    @PermissionCallback
+    private fun permissionCallback(call: PluginCall) {
+        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            getPermissionState("notifications") == com.getcapacitor.PermissionState.GRANTED
+        call.resolve(JSObject().put("granted", granted))
+    }
+
+    @PluginMethod
+    fun getLaunchNotification(call: PluginCall) {
+        val intent = activity.intent
+        val extras = intent?.extras
+        val result = JSObject()
+        if (extras != null) {
+            extras.getString("wayline_notification_type")?.let { result.put("type", it) }
+            extras.getString("wayline_conversation_id")?.let { result.put("conversationId", it) }
+            extras.getString("wayline_location_session_id")?.let { result.put("sessionId", it) }
+            intent.removeExtra("wayline_notification_type")
+            intent.removeExtra("wayline_conversation_id")
+            intent.removeExtra("wayline_location_session_id")
+        }
+        call.resolve(result)
+    }
+
+    @PluginMethod
+    fun getToken(call: PluginCall) {
+        FirebaseMessaging.getInstance().token
+            .addOnSuccessListener { token ->
+                call.resolve(JSObject().put("token", token))
+            }
+            .addOnFailureListener { error ->
+                call.reject("Unable to retrieve Firebase messaging token", error)
+            }
+    }
+}

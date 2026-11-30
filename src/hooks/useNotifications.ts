@@ -23,6 +23,11 @@ import {
   type LocationShareInvalidationEvent,
 } from '../services/realtime/userRealtimeChannel';
 import { supabaseClient } from '../services/supabase/client';
+import { Capacitor } from '@capacitor/core';
+import {
+  registerAndroidPushDevice,
+  unregisterAndroidPushDevice,
+} from '../services/notifications/androidPushRegistration';
 import type { AppSettings } from '../types/settings';
 import { isLocationShareSessionActive } from '../features/chat/chatViewModel';
 
@@ -94,6 +99,29 @@ export function useNotifications({
     trackedUserIdRef.current = activeUserId;
     trackerRef.current = createNotificationTrackerState();
   }
+
+  // Register this Android installation with the authenticated Supabase account.
+  // The token is refreshed from Firebase on each authenticated app session.
+  useEffect(() => {
+    const client = supabaseClient;
+    if (!activeUserId || !client || !Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') {
+      return;
+    }
+
+    let disposed = false;
+    void registerAndroidPushDevice(client, activeUserId)
+      .then(() => {
+        if (disposed) void unregisterAndroidPushDevice(client, activeUserId);
+      })
+      .catch((error) => {
+        console.warn('[push] Android device registration failed.', error);
+      });
+
+    return () => {
+      disposed = true;
+      void unregisterAndroidPushDevice(client, activeUserId);
+    };
+  }, [activeUserId]);
 
   // Unlock Web Audio on the user's first gesture so browser autoplay policies allow alerts.
   useEffect(() => {

@@ -22,6 +22,7 @@ import { useTracking } from './hooks/useTracking';
 import { useSharedLocation } from './hooks/useSharedLocation';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
+import { consumeAndroidPushLaunchNotification } from './services/notifications/androidPushRegistration';
 
 export default function App() {
   const auth = useAuth();
@@ -122,6 +123,38 @@ export default function App() {
     }
     setActiveRoute('conversation');
   }, []);
+
+  useEffect(() => {
+    if (
+      auth.state.phase !== 'authenticated' ||
+      !Capacitor.isNativePlatform() ||
+      Capacitor.getPlatform() !== 'android'
+    ) return;
+
+    let cancelled = false;
+    void consumeAndroidPushLaunchNotification().then((payload) => {
+      if (cancelled || !payload?.type) return;
+
+      if (payload.type === 'friend_request') {
+        setActiveRoute('friends');
+        return;
+      }
+
+      if (payload.type === 'chat_message' && payload.conversationId) {
+        void chat.selectConversation(payload.conversationId).then(() => {
+          if (!cancelled) handleOpenConversationRoute();
+        });
+        return;
+      }
+
+      // Location requests open Chat, where the pending request can be accepted or declined.
+      setActiveRoute('chat');
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [auth.state.phase, chat.selectConversation, handleOpenConversationRoute]);
 
   const handleBackFromConversation = useCallback(() => {
     if (conversationHistoryEntryRef.current) {

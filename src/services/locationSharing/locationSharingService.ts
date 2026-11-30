@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../supabase/database.types';
+import { requestPushNotification } from '../notifications/pushNotificationService';
 
 export type LocationShareStatus =
   | 'pending'
@@ -403,6 +404,10 @@ export async function requestLocationShare(
       'The location-sharing request confirmation was incomplete. Refresh and try again.',
       'request_location_share'
     );
+  }
+
+  if (row.outcome === 'created' && row.status === 'pending') {
+    await requestPushNotification(client, { kind: 'location_request', session_id: row.session_id });
   }
 
   return {
