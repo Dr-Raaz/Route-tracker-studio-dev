@@ -54,6 +54,8 @@ Deno.serve(async (req) => {
   });
 
   let recipientId: string | null = null;
+  let eventId: string | null = null;
+  let eventType: string | null = null;
   let title = "Wayline GPS";
   let body = "You have a new notification.";
   let data: Record<string, string> = { type: payload?.kind ?? "unknown" };
@@ -67,6 +69,8 @@ Deno.serve(async (req) => {
       .select("user_low, user_high").eq("id", message.conversation_id).maybeSingle();
     if (!conversation || ![conversation.user_low, conversation.user_high].includes(user.id)) return json({ error: "Conversation access denied" }, 403);
     recipientId = conversation.user_low === user.id ? conversation.user_high : conversation.user_low;
+    eventId = message.id;
+    eventType = "chat_message";
     title = "New message";
     body = "You received a new message.";
     data = { type: "chat_message", conversationId: message.conversation_id };
@@ -76,6 +80,8 @@ Deno.serve(async (req) => {
       .eq("id", payload.request_id).maybeSingle();
     if (!request || request.sender_id !== user.id || request.status !== "pending") return json({ error: "Friend request not found or not owned by caller" }, 403);
     recipientId = request.recipient_id;
+    eventId = request.id;
+    eventType = "friend_request";
     title = "Friend request";
     body = "Someone sent you a friend request.";
     data = { type: "friend_request" };
@@ -85,6 +91,8 @@ Deno.serve(async (req) => {
       .eq("id", payload.session_id).maybeSingle();
     if (!session || session.requester_id !== user.id || session.status !== "pending" || new Date(session.expires_at).getTime() <= Date.now()) return json({ error: "Location request not found or not owned by caller" }, 403);
     recipientId = session.recipient_id;
+    eventId = session.id;
+    eventType = "location_request";
     title = "Location sharing request";
     body = "A friend wants to share live locations with you.";
     data = { type: "location_request", sessionId: session.id };
@@ -92,10 +100,42 @@ Deno.serve(async (req) => {
     return json({ error: "Unsupported notification event" }, 400);
   }
 
+  if (!recipientId || !eventId || !eventType) return json({ error: "Notification recipient could not be resolved" }, 400);
+
+  const eventKey = `${eventType}:${eventId}:${recipientId}`;
+  const { error: claimError } = await admin.from("push_notification_deliveries").insert({
+    event_key: eventKey,
+    event_type: eventType,
+    event_id: eventId,
+    sender_id: user.id,
+    recipient_id: recipientId,
+    status: "pending",
+  });
+  if (claimError) {
+    const { data: existing } = await admin.from("push_notification_deliveries")
+      .select("status").eq("event_key", eventKey).maybeSingle();
+    if (existing?.status === "sent" || existing?.status === "pending") {
+      return json({ sent: 0, reason: "already_processed" });
+    }
+    if (!existing || existing.status !== "failed") {
+      return json({ error: "Could not claim notification delivery" }, 500);
+    }
+    const { error: retryError } = await admin.from("push_notification_deliveries")
+      .update({ status: "pending", updated_at: new Date().toISOString() })
+      .eq("event_key", eventKey).eq("status", "failed");
+    if (retryError) return json({ error: "Could not retry notification delivery" }, 500);
+  }
+
   const { data: devices, error: devicesError } = await admin.from("push_devices")
     .select("id, token").eq("user_id", recipientId);
-  if (devicesError) return json({ error: "Could not load recipient devices" }, 500);
-  if (!devices?.length) return json({ sent: 0, reason: "no_registered_devices" });
+  if (devicesError) {
+    await admin.from("push_notification_deliveries").update({ status: "failed", updated_at: new Date().toISOString() }).eq("event_key", eventKey);
+    return json({ error: "Could not load recipient devices" }, 500);
+  }
+  if (!devices?.length) {
+    await admin.from("push_notification_deliveries").update({ status: "failed", updated_at: new Date().toISOString() }).eq("event_key", eventKey);
+    return json({ sent: 0, reason: "no_registered_devices" });
+  }
 
   let serviceAccount: { client_email: string; private_key: string; project_id?: string };
   try {
@@ -136,5 +176,10 @@ Deno.serve(async (req) => {
     return response.ok;
   }));
 
-  return json({ sent: results.filter(Boolean).length, failed: results.filter((ok) => !ok).length });
+  const sent = results.filter(Boolean).length;
+  const failed = results.length - sent;
+  await admin.from("push_notification_deliveries")
+    .update({ status: sent > 0 ? "sent" : "failed", updated_at: new Date().toISOString() })
+    .eq("event_key", eventKey);
+  return json({ sent, failed });
 });
