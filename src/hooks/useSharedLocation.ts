@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LocationShareSession, LiveLocation } from '../services/locationSharing/locationSharingService';
 import {
   getLiveLocations,
+  getLocationSharingErrorDiagnostics,
   getLocationSharePauseStates,
+  LocationSharingRpcError,
   setLocationSharePaused,
   publishLiveLocation,
-  toUserFacingLocationSharingError,
 } from '../services/locationSharing/locationSharingService';
 import { supabaseClient } from '../services/supabase/client';
 import { platformSharedLocationProvider } from '../services/gps/GpsProvider';
-import type { GpsPermissionStatus } from '../types/gps';
+import type { GpsError, GpsPermissionStatus } from '../types/gps';
 import {
+  composeSharedLocationErrorMessages,
+  computeMaxAcceptedAtMs,
   createPublishSampleTrackerState,
   evaluatePublishSample,
   LIVE_LOCATION_VIEWER_POLL_INTERVAL_MS,
@@ -18,6 +21,11 @@ import {
   shouldPollPauseStates,
   shouldPollSharedLocationViewer,
   shouldPublishSharedLocation,
+  type SharedLocationDiagnostics,
+  type SharedLocationGpsStage,
+  type SharedLocationPublishStage,
+  type SharedLocationRetrievalStage,
+  type SharedLocationStageError,
 } from './sharedLocationLogic';
 
 export interface SharedLocationState {
@@ -25,10 +33,35 @@ export interface SharedLocationState {
   isPublishing: boolean;
   isLoading: boolean;
   error: string | null;
+  diagnostics: SharedLocationDiagnostics;
   pauseStates: Record<string, boolean>;
   isOwnLocationPaused: boolean;
   permissionStatus: GpsPermissionStatus;
   setLocationPaused: (paused: boolean) => Promise<boolean>;
+}
+
+function toGpsStageError(gpsError: GpsError): SharedLocationStageError {
+  const message =
+    gpsError.code === 'PERMISSION_DENIED'
+      ? 'Location permission is blocked. Allow precise location access in Android settings to share your position.'
+      : gpsError.message || 'Could not get your location. Check GPS signal and try again.';
+  return {
+    message,
+    diagnosticTag: `gps · ${gpsError.code}`,
+  };
+}
+
+function logLiveLocationDiagnostic(
+  stage: 'publish' | 'retrieve' | 'pause',
+  diag: ReturnType<typeof getLocationSharingErrorDiagnostics>
+): void {
+  console.warn('[LiveLocation]', {
+    stage,
+    operation: diag.operation ?? 'unknown',
+    code: diag.code ?? null,
+    status: diag.status ?? null,
+    category: diag.category,
+  });
 }
 
 export function useSharedLocation(
@@ -41,8 +74,14 @@ export function useSharedLocation(
   const [locations, setLocations] = useState<LiveLocation[]>([]);
   const [isPublishing, setIsPublishing] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [publishError, setPublishError] = useState<string | null>(null);
-  const [readError, setReadError] = useState<string | null>(null);
+  const [gpsStage, setGpsStage] = useState<SharedLocationGpsStage>('idle');
+  const [gpsError, setGpsError] = useState<SharedLocationStageError | null>(null);
+  const [publishStage, setPublishStage] = useState<SharedLocationPublishStage>('idle');
+  const [publishError, setPublishError] = useState<SharedLocationStageError | null>(null);
+  const [retrievalStage, setRetrievalStage] = useState<SharedLocationRetrievalStage>('idle');
+  const [retrievalError, setRetrievalError] = useState<SharedLocationStageError | null>(null);
+  const [pauseError, setPauseError] = useState<SharedLocationStageError | null>(null);
+  const [hasCompletedInitialRead, setHasCompletedInitialRead] = useState(false);
   const [pauseStates, setPauseStates] = useState<Record<string, boolean>>({});
   const [pauseRevision, setPauseRevision] = useState(0);
   const [permissionStatus, setPermissionStatus] = useState<GpsPermissionStatus>('unknown');
@@ -52,6 +91,9 @@ export function useSharedLocation(
   const publishTrackerRef = useRef(createPublishSampleTrackerState());
   const publishInFlightRef = useRef(false);
   const hasLoadedLocationsRef = useRef(false);
+  const viewerRefreshRef = useRef<(() => void) | null>(null);
+  const permissionStatusRef = useRef<GpsPermissionStatus>('unknown');
+  permissionStatusRef.current = permissionStatus;
 
   const publishableSessions = activeSessions.filter((item) => item.isActive && item.status === 'active');
   const publishableSessionIds = publishableSessions.map((item) => item.sessionId).sort().join('|');
@@ -76,11 +118,17 @@ export function useSharedLocation(
     if (!session?.sessionId || !supabaseClient) return false;
     try {
       await setLocationSharePaused(supabaseClient, session.sessionId, paused);
+      setPauseError(null);
       setPauseStates((current) => ({ ...current, [`${session.sessionId}:${currentUserId}`]: paused }));
       setPauseRevision((value) => value + 1);
       return true;
     } catch (err) {
-      setPublishError(toUserFacingLocationSharingError(err));
+      const diag = getLocationSharingErrorDiagnostics(err, 'set_location_share_paused');
+      logLiveLocationDiagnostic('pause', diag);
+      setPauseError({
+        message: diag.userMessage,
+        diagnosticTag: diag.diagnosticTag,
+      });
       return false;
     }
   }, [session?.sessionId, currentUserId]);
@@ -97,12 +145,13 @@ export function useSharedLocation(
       setPermissionStatus('unknown');
     }
     return () => { active = false; };
-  }, [currentUserId, publishableSessionIds]);
+  }, [currentUserId, publishableSessionIds, isPageVisible]);
 
   // Continuous background/foreground publishing for all unpaused active sessions,
   // independent of whether the viewer map is currently open or page visibility changed.
   useEffect(() => {
     setIsPublishing(false);
+    setGpsError(null);
     setPublishError(null);
     publishTrackerRef.current = createPublishSampleTrackerState();
     publishInFlightRef.current = false;
@@ -110,6 +159,7 @@ export function useSharedLocation(
     const sessionsToPublish = publishableSessions.filter(
       (item) => !pauseStates[`${item.sessionId}:${currentUserId}`]
     );
+    const hasAnyActiveSession = Boolean(currentUserId) && publishableSessions.length > 0;
     if (
       !supabaseClient ||
       !shouldPublishSharedLocation({
@@ -117,25 +167,52 @@ export function useSharedLocation(
         unpausedSessionCount: sessionsToPublish.length,
       })
     ) {
+      setGpsStage('idle');
+      setPublishStage(hasAnyActiveSession ? 'paused' : 'idle');
       return;
     }
 
     let active = true;
+    let hasReceivedSample = false;
+    let latestSample: import('../types/gps').GpsSample | null = null;
+    const watchActivatedAtMs = Date.now();
+    const minAcceptedAtMs = computeMaxAcceptedAtMs(sessionsToPublish);
     setIsPublishing(true);
+    setGpsStage('acquiring');
+    setPublishStage('waiting_for_gps');
+
+    const syncPermissionIfStale = () => {
+      if (permissionStatusRef.current === 'granted') return;
+      void platformSharedLocationProvider.checkPermission().then((status) => {
+        if (active) setPermissionStatus(status);
+      }).catch(() => {});
+    };
 
     const publish = async (sample: import('../types/gps').GpsSample) => {
-      if (!active || publishInFlightRef.current) return;
+      if (!active) return;
+      latestSample = sample;
+      if (publishInFlightRef.current) return;
       const now = Date.now();
-      const decision = evaluatePublishSample(publishTrackerRef.current, sample, now);
+      const decision = evaluatePublishSample(publishTrackerRef.current, sample, now, {
+        minAcceptedAtMs,
+        watchActivatedAtMs,
+      });
       if (decision.kind === 'invalid') {
-        setPublishError(decision.error);
+        setGpsStage('signal_unavailable');
+        setGpsError({
+          message: decision.error,
+          diagnosticTag: 'gps · validation',
+        });
         return;
       }
+      setGpsStage('active');
+      setGpsError(null);
       if (decision.kind === 'drop') {
         return;
       }
 
       publishInFlightRef.current = true;
+      setPublishStage((current) => (current === 'succeeded' ? 'succeeded' : 'publishing'));
       try {
         await Promise.all(
           sessionsToPublish.map((activeSession) =>
@@ -153,42 +230,99 @@ export function useSharedLocation(
         );
         if (active) {
           recordPublishedSample(publishTrackerRef.current, sample, decision.normalizedSample, now);
+          setPublishStage('succeeded');
           setPublishError(null);
+          syncPermissionIfStale();
+          viewerRefreshRef.current?.();
         }
       } catch (err) {
-        if (active) setPublishError(toUserFacingLocationSharingError(err));
+        if (active) {
+          const diag = getLocationSharingErrorDiagnostics(err, 'publish_live_location');
+          logLiveLocationDiagnostic('publish', diag);
+          setPublishStage('failed');
+          setPublishError({
+            message: diag.userMessage,
+            diagnosticTag: diag.diagnosticTag,
+          });
+        }
       } finally {
         publishInFlightRef.current = false;
       }
     };
 
     const stopWatching = platformSharedLocationProvider.startWatching({
-      targetIntervalMs: 5000,
+      targetIntervalMs: 4000,
       highAccuracy: true,
       background: platformSharedLocationProvider.supportsReliableBackgroundTracking,
       backgroundTitle: 'Wayline GPS is sharing your location',
       backgroundMessage: 'Your live location is being shared with your selected friend. Open Wayline GPS to stop sharing.',
-      distanceFilterMeters: 3,
+      distanceFilterMeters: 0,
     }, {
-      onSample: (sample) => void publish(sample),
-      onError: (gpsError) => {
+      onSample: (sample) => {
+        hasReceivedSample = true;
+        syncPermissionIfStale();
+        void publish(sample);
+      },
+      onError: (err) => {
         if (!active) return;
-        setPublishError(gpsError.code === 'PERMISSION_DENIED'
-          ? 'Location permission is blocked. Allow precise location access in Android settings to share your position.'
-          : gpsError.message || 'Could not get your location. Check GPS signal and try again.');
+        syncPermissionIfStale();
+        setGpsStage(err.code === 'PERMISSION_DENIED' ? 'permission_denied' : 'signal_unavailable');
+        setGpsError(toGpsStageError(err));
       },
     });
 
+    // Fetch an initial single fix right away if the watch hasn't delivered yet
+    // so the user's pin appears promptly on open instead of waiting for the first watch interval.
+    const initialFixTimer = window.setTimeout(() => {
+      if (!active || hasReceivedSample) return;
+      void platformSharedLocationProvider.requestInitialPosition().then((sample) => {
+        if (!active || hasReceivedSample) return;
+        hasReceivedSample = true;
+        syncPermissionIfStale();
+        void publish(sample);
+      }).catch((err: unknown) => {
+        if (!active || hasReceivedSample) return;
+        if (err && typeof err === 'object' && 'code' in err) {
+          const typedErr = err as GpsError;
+          setGpsStage((current) =>
+            current === 'active'
+              ? current
+              : typedErr.code === 'PERMISSION_DENIED'
+                ? 'permission_denied'
+                : 'signal_unavailable'
+          );
+          setGpsError((current) => current ?? toGpsStageError(typedErr));
+        }
+      });
+    }, 250);
+
+    const handleOnline = () => {
+      if (!active) return;
+      if (latestSample) {
+        void publish(latestSample);
+      } else {
+        void platformSharedLocationProvider.requestInitialPosition().then((sample) => {
+          if (active) void publish(sample);
+        }).catch(() => {});
+      }
+    };
+    window.addEventListener('online', handleOnline);
+
     return () => {
       active = false;
+      window.clearTimeout(initialFixTimer);
+      window.removeEventListener('online', handleOnline);
       stopWatching();
     };
   }, [currentUserId, publishableSessionIds, ownPausedSessionIds, pauseRevision]);
 
   // Keep pause states fresh via targeted sync on session/realtime pause invalidations,
-  // and poll every 4s only while the viewer map is actually open and visible.
+  // and poll every 3s only while the viewer map is actually open and visible.
   useEffect(() => {
-    if (publishableSessions.length === 0 || !supabaseClient) return;
+    if (publishableSessions.length === 0 || !supabaseClient) {
+      setPauseError(null);
+      return;
+    }
 
     let active = true;
     let inFlight = false;
@@ -212,9 +346,17 @@ export function useSharedLocation(
             }
             return next;
           });
+          setPauseError(null);
         }
       } catch (err) {
-        if (active) setReadError(toUserFacingLocationSharingError(err));
+        if (active) {
+          const diag = getLocationSharingErrorDiagnostics(err, 'get_location_share_pause_states');
+          logLiveLocationDiagnostic('pause', diag);
+          setPauseError({
+            message: diag.userMessage,
+            diagnosticTag: diag.diagnosticTag,
+          });
+        }
       } finally {
         inFlight = false;
       }
@@ -252,7 +394,9 @@ export function useSharedLocation(
   const activeSessionId = session?.isActive && session.status === 'active' ? session.sessionId : null;
   useEffect(() => {
     setLocations([]);
-    setReadError(null);
+    setRetrievalError(null);
+    setRetrievalStage(activeSessionId ? 'loading' : 'idle');
+    setHasCompletedInitialRead(false);
     hasLoadedLocationsRef.current = false;
     if (!activeSessionId) {
       setIsLoading(false);
@@ -267,6 +411,7 @@ export function useSharedLocation(
       hasActiveSession: Boolean(activeSessionId),
     });
     if (!canPoll || !activeSessionId || !supabaseClient) {
+      viewerRefreshRef.current = null;
       setIsLoading(false);
       return;
     }
@@ -275,16 +420,25 @@ export function useSharedLocation(
     let inFlight = false;
     if (!hasLoadedLocationsRef.current) {
       setIsLoading(true);
+      setRetrievalStage('loading');
     }
 
     const refresh = async () => {
       if (inFlight) return;
       inFlight = true;
-      if (!hasLoadedLocationsRef.current) setIsLoading(true);
+      if (!hasLoadedLocationsRef.current) {
+        setIsLoading(true);
+        setRetrievalStage('loading');
+      }
       try {
         const rows = await new Promise<LiveLocation[]>((resolve, reject) => {
           const timeoutId = window.setTimeout(
-            () => reject(new Error('Location service timed out. Check your connection and confirm the live-location database migration is applied.')),
+            () =>
+              reject(
+                new LocationSharingRpcError('get_live_locations', {
+                  isTimeout: true,
+                })
+              ),
             12000
           );
           getLiveLocations(supabaseClient!, activeSessionId).then(
@@ -293,6 +447,7 @@ export function useSharedLocation(
           );
         });
         if (active) {
+          let mergedCount = 0;
           setLocations((current) => {
             const newestByUser = new Map(current.map((item) => [item.userId, item]));
             for (const incoming of rows) {
@@ -303,22 +458,33 @@ export function useSharedLocation(
                 newestByUser.set(incoming.userId, incoming);
               }
             }
-            return [...newestByUser.values()];
+            const merged = [...newestByUser.values()];
+            mergedCount = merged.length;
+            return merged;
           });
           hasLoadedLocationsRef.current = true;
-          setReadError(null);
+          setHasCompletedInitialRead(true);
+          setRetrievalStage(rows.length > 0 || mergedCount > 0 ? 'succeeded' : 'empty');
+          setRetrievalError(null);
         }
       } catch (err) {
         if (active) {
-          const message = err instanceof Error && err.message.startsWith('Location service timed out.')
-            ? err.message
-            : toUserFacingLocationSharingError(err);
-          setReadError(message);
+          const diag = getLocationSharingErrorDiagnostics(err, 'get_live_locations');
+          logLiveLocationDiagnostic('retrieve', diag);
+          setRetrievalStage('failed');
+          setRetrievalError({
+            message: diag.userMessage,
+            diagnosticTag: diag.diagnosticTag,
+          });
         }
       } finally {
         inFlight = false;
         if (active) setIsLoading(false);
       }
+    };
+
+    viewerRefreshRef.current = () => {
+      void refresh();
     };
 
     const handleOnline = () => {
@@ -332,16 +498,52 @@ export function useSharedLocation(
     );
     return () => {
       active = false;
+      viewerRefreshRef.current = null;
       window.removeEventListener('online', handleOnline);
       window.clearInterval(intervalId);
     };
   }, [refreshEnabled, isPageVisible, activeSessionId]);
 
+  const diagnostics = useMemo<SharedLocationDiagnostics>(
+    () => ({
+      gpsStage,
+      gpsError,
+      publishStage,
+      publishError,
+      retrievalStage,
+      retrievalError,
+      pauseError,
+      hasCompletedInitialRead,
+    }),
+    [
+      gpsStage,
+      gpsError,
+      publishStage,
+      publishError,
+      retrievalStage,
+      retrievalError,
+      pauseError,
+      hasCompletedInitialRead,
+    ]
+  );
+
+  const error = useMemo(
+    () =>
+      composeSharedLocationErrorMessages({
+        gpsError,
+        publishError,
+        retrievalError,
+        pauseError,
+      }),
+    [gpsError, publishError, retrievalError, pauseError]
+  );
+
   return {
     locations,
     isPublishing,
     isLoading,
-    error: publishError ?? readError,
+    error,
+    diagnostics,
     pauseStates,
     isOwnLocationPaused: Boolean(session && currentUserId && pauseStates[`${session.sessionId}:${currentUserId}`]),
     permissionStatus,

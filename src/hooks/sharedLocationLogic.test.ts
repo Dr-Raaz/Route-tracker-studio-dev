@@ -2,8 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { GpsSample } from '../types/gps';
 import {
+  composeSharedLocationErrorMessages,
+  computeMaxAcceptedAtMs,
   createPublishSampleTrackerState,
+  deriveSharedLocationOverlayNotice,
   evaluatePublishSample,
+  INITIAL_SHARED_LOCATION_DIAGNOSTICS,
   recordPublishedSample,
   shouldPollPauseStates,
   shouldPollSharedLocationViewer,
@@ -85,6 +89,54 @@ test('preserves +30s future and -120s stale validation thresholds, throttling, a
   assert.equal(d2.kind, 'publish');
 });
 
+test('aligns live post-activation fixes under client-behind-server clock skew to acceptedAt while dropping stale pre-acceptance cached fixes', () => {
+  const tracker = createPublishSampleTrackerState();
+  // Server acceptedAt is 20 seconds ahead of device clock
+  const serverAcceptedAtMs = BASE_NOW + 20_000;
+  const watchActivatedAtMs = BASE_NOW;
+
+  // Stale cached fix captured 30s before watch started is rejected cleanly
+  const staleCached = makeSample(BASE_NOW - 30_000);
+  assert.deepEqual(
+    evaluatePublishSample(tracker, staleCached, BASE_NOW + 500, {
+      minAcceptedAtMs: serverAcceptedAtMs,
+      watchActivatedAtMs,
+    }),
+    { kind: 'drop', reason: 'pre_acceptance_cached' }
+  );
+
+  // Fresh live fix produced right as watch started (local clock behind server clock) is aligned to server acceptedAt
+  const liveSkewed1 = makeSample(BASE_NOW + 1_000);
+  const d1 = evaluatePublishSample(tracker, liveSkewed1, BASE_NOW + 1_000, {
+    minAcceptedAtMs: serverAcceptedAtMs,
+    watchActivatedAtMs,
+  });
+  assert.equal(d1.kind, 'publish');
+  assert.equal(d1.normalizedSample.timestamp, serverAcceptedAtMs);
+  recordPublishedSample(tracker, liveSkewed1, d1.normalizedSample, BASE_NOW + 1_000);
+
+  // Subsequent stationary heartbeat 5s later (still < serverAcceptedAtMs locally) advances monotonically
+  const liveSkewed2 = makeSample(BASE_NOW + 6_000);
+  const d2 = evaluatePublishSample(tracker, liveSkewed2, BASE_NOW + 6_000, {
+    minAcceptedAtMs: serverAcceptedAtMs,
+    watchActivatedAtMs,
+  });
+  assert.equal(d2.kind, 'publish');
+  assert.equal(d2.normalizedSample.timestamp, serverAcceptedAtMs + 5_000);
+});
+
+test('computeMaxAcceptedAtMs picks latest valid session acceptance timestamp', () => {
+  assert.equal(computeMaxAcceptedAtMs([{ acceptedAt: null }]), undefined);
+  assert.equal(
+    computeMaxAcceptedAtMs([
+      { acceptedAt: '2026-11-30T10:00:00.000Z' },
+      { acceptedAt: '2026-11-30T10:05:30.000Z' },
+      { acceptedAt: null },
+    ]),
+    Date.parse('2026-11-30T10:05:30.000Z')
+  );
+});
+
 test('viewer polling is gated to open visible map while publishing remains active independently', () => {
   // User switched tab away from chat/map (refreshEnabled: false), active unpaused session exists
   assert.equal(
@@ -125,4 +177,96 @@ test('viewer polling is gated to open visible map while publishing remains activ
     shouldPublishSharedLocation({ hasCurrentUser: true, unpausedSessionCount: 0 }),
     false
   );
+});
+
+test('composeSharedLocationErrorMessages surfaces distinct GPS, publish, retrieval, and pause failures without masking', () => {
+  const combined = composeSharedLocationErrorMessages({
+    gpsError: null,
+    publishError: {
+      message: 'Location sharing hit a server database function error.',
+      diagnosticTag: 'publish_live_location · 42702',
+    },
+    retrievalError: {
+      message: 'Location sharing setup is incomplete on the server.',
+      diagnosticTag: 'get_live_locations · PGRST202',
+    },
+    pauseError: {
+      message: 'Location sharing setup is incomplete on the server.',
+      diagnosticTag: 'get_location_share_pause_states · PGRST202',
+    },
+  });
+
+  assert.ok(combined);
+  assert.match(combined, /publish_live_location · 42702/);
+  assert.match(combined, /get_live_locations · PGRST202/);
+  assert.match(combined, /get_location_share_pause_states · PGRST202/);
+
+  assert.equal(
+    composeSharedLocationErrorMessages({
+      gpsError: null,
+      publishError: null,
+      retrievalError: null,
+      pauseError: null,
+    }),
+    null
+  );
+});
+
+test('deriveSharedLocationOverlayNotice distinguishes upload error, retrieval error, and clean empty rows', () => {
+  const uploadFailed = deriveSharedLocationOverlayNotice({
+    isLoading: false,
+    isOwnLocationPaused: false,
+    permissionStatus: 'granted',
+    diagnostics: {
+      ...INITIAL_SHARED_LOCATION_DIAGNOSTICS,
+      gpsStage: 'active',
+      publishStage: 'failed',
+      publishError: {
+        message: 'Location sharing hit a server database function error.',
+        diagnosticTag: 'publish_live_location · 42702',
+      },
+      retrievalStage: 'empty',
+      hasCompletedInitialRead: true,
+    },
+  });
+  assert.equal(uploadFailed.tone, 'error');
+  assert.equal(uploadFailed.title, 'Could not upload your location');
+  assert.match(uploadFailed.description, /publish_live_location · 42702/);
+
+  const readFailed = deriveSharedLocationOverlayNotice({
+    isLoading: false,
+    isOwnLocationPaused: false,
+    permissionStatus: 'granted',
+    diagnostics: {
+      ...INITIAL_SHARED_LOCATION_DIAGNOSTICS,
+      gpsStage: 'active',
+      publishStage: 'succeeded',
+      retrievalStage: 'failed',
+      retrievalError: {
+        message: 'The location-sharing server returned an internal error.',
+        diagnosticTag: 'get_live_locations · HTTP 500',
+      },
+      hasCompletedInitialRead: false,
+    },
+  });
+  assert.equal(readFailed.tone, 'error');
+  assert.equal(readFailed.title, 'Could not load shared locations');
+  assert.match(readFailed.description, /get_live_locations · HTTP 500/);
+
+  const cleanEmpty = deriveSharedLocationOverlayNotice({
+    isLoading: false,
+    isOwnLocationPaused: false,
+    permissionStatus: 'granted',
+    diagnostics: {
+      ...INITIAL_SHARED_LOCATION_DIAGNOSTICS,
+      gpsStage: 'active',
+      publishStage: 'succeeded',
+      retrievalStage: 'empty',
+      hasCompletedInitialRead: true,
+    },
+  });
+  assert.equal(cleanEmpty.tone, 'waiting');
+  assert.equal(cleanEmpty.title, 'Waiting for locations');
+  assert.match(cleanEmpty.description, /Your location uploaded; waiting for your friend/i);
+  assert.match(cleanEmpty.description, /Server returned no published coordinates/i);
 });

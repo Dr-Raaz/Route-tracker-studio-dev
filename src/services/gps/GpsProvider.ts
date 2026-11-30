@@ -210,7 +210,7 @@ export const browserGeolocationProvider = new BrowserGeolocationProvider();
 function mapNativePosition(position: {
   latitude: number;
   longitude: number;
-  accuracy: number;
+  accuracy: number | null | undefined;
   altitude: number | null;
   speed: number | null;
   bearing?: number | null;
@@ -221,7 +221,10 @@ function mapNativePosition(position: {
     latitude: position.latitude,
     longitude: position.longitude,
     timestamp: Number.isFinite(position.time) && position.time! > 0 ? position.time! : Date.now(),
-    accuracy: Number.isFinite(position.accuracy) && position.accuracy >= 0 ? position.accuracy : 9999,
+    accuracy:
+      typeof position.accuracy === 'number' && Number.isFinite(position.accuracy) && position.accuracy >= 0
+        ? position.accuracy
+        : 25,
     altitude: Number.isFinite(position.altitude) ? position.altitude : null,
     speed: Number.isFinite(position.speed) && position.speed! >= 0 ? position.speed : null,
     heading: Number.isFinite(position.bearing) && position.bearing! >= 0
@@ -490,11 +493,51 @@ export interface PlatformGpsSelectionEnv {
 
 export interface AndroidSharedLocationProviderDeps {
   checkPermission?: () => Promise<GpsPermissionStatus>;
+  requestPermission?: (includeNotifications: boolean) => Promise<GpsPermissionStatus>;
+  requestInitialPosition?: () => Promise<GpsSample>;
+  supportsReliableBackgroundTracking?: boolean;
+  watchBackgroundPosition?: (
+    options: GpsWatchOptions,
+    onSample: (sample: GpsSample) => void,
+    onError: (error: GpsError) => void
+  ) => Promise<() => Promise<void> | void>;
   watchForegroundPosition?: (
     options: GpsWatchOptions,
     onSample: (sample: GpsSample) => void,
     onError: (error: GpsError) => void
   ) => Promise<() => Promise<void> | void>;
+}
+
+async function defaultAndroidBackgroundWatch(
+  options: GpsWatchOptions,
+  onSample: (sample: GpsSample) => void,
+  onError: (error: GpsError) => void
+): Promise<() => Promise<void>> {
+  const watcherId = await BackgroundGeolocation.addWatcher(
+    {
+      requestPermissions: false,
+      stale: false,
+      distanceFilter: options.distanceFilterMeters ?? 0,
+      backgroundTitle: options.backgroundTitle ?? 'Wayline GPS is sharing your location',
+      backgroundMessage:
+        options.backgroundMessage ??
+        'Your live location is being shared with your selected friend. Open Wayline GPS to stop sharing.',
+    },
+    (position, error) => {
+      if (error) {
+        onError(nativeError(error));
+        return;
+      }
+      if (position) {
+        onSample(mapNativePosition(position));
+      }
+    }
+  );
+  return async () => {
+    if (watcherId) {
+      await BackgroundGeolocation.removeWatcher({ id: watcherId }).catch(() => {});
+    }
+  };
 }
 
 async function defaultAndroidForegroundWatch(
@@ -538,14 +581,27 @@ async function defaultAndroidForegroundWatch(
   };
 }
 
+function isBackgroundServiceStartupError(error: GpsError): boolean {
+  return (
+    error.code === 'PERMISSION_DENIED' ||
+    /service not running|not_authorized|not authorized|foreground/i.test(error.message)
+  );
+}
+
 export class AndroidSharedLocationProvider implements GpsProvider {
   readonly kind = 'capacitor-native' as const;
-  readonly supportsReliableBackgroundTracking = false;
 
   constructor(
     private readonly nativeProvider: WaylineNativeGpsProvider = waylineNativeGpsProvider,
     private readonly deps: AndroidSharedLocationProviderDeps = {}
   ) {}
+
+  get supportsReliableBackgroundTracking(): boolean {
+    if (this.deps.supportsReliableBackgroundTracking !== undefined) {
+      return this.deps.supportsReliableBackgroundTracking;
+    }
+    return this.nativeProvider.supportsReliableBackgroundTracking;
+  }
 
   checkPermission(): Promise<GpsPermissionStatus> {
     if (this.deps.checkPermission) {
@@ -554,7 +610,20 @@ export class AndroidSharedLocationProvider implements GpsProvider {
     return this.nativeProvider.checkPermission();
   }
 
+  private async ensurePermission(includeNotifications: boolean): Promise<GpsPermissionStatus> {
+    if (this.deps.requestPermission) {
+      return this.deps.requestPermission(includeNotifications);
+    }
+    if (this.deps.checkPermission) {
+      return this.deps.checkPermission();
+    }
+    return this.nativeProvider.ensureLocationPermissions(includeNotifications);
+  }
+
   requestInitialPosition(): Promise<GpsSample> {
+    if (this.deps.requestInitialPosition) {
+      return this.deps.requestInitialPosition();
+    }
     return this.nativeProvider.requestInitialPosition();
   }
 
@@ -563,7 +632,7 @@ export class AndroidSharedLocationProvider implements GpsProvider {
     let watcherGeneration = 0;
     let stopFallbackWatch: (() => Promise<void> | void) | null = null;
     let startingFallback = false;
-    const deliver = createNativeSampleDeliverer(options.targetIntervalMs, callbacks);
+    const deliver = createNativeSampleDeliverer(Math.min(options.targetIntervalMs, 3500), callbacks);
 
     const clearFallbackWatcher = () => {
       watcherGeneration += 1;
@@ -573,6 +642,44 @@ export class AndroidSharedLocationProvider implements GpsProvider {
       if (stopWatch) {
         void Promise.resolve(stopWatch()).catch(() => {});
       }
+    };
+
+    const startForegroundFallback = async (myGeneration: number) => {
+      const startForegroundWatch =
+        this.deps.watchForegroundPosition ?? defaultAndroidForegroundWatch;
+      const stopWatch = await startForegroundWatch(
+        options,
+        (sample) => {
+          if (
+            !active ||
+            myGeneration !== watcherGeneration ||
+            this.nativeProvider.hasActiveManagedSession()
+          ) {
+            return;
+          }
+          deliver(sample);
+        },
+        (error) => {
+          if (
+            !active ||
+            myGeneration !== watcherGeneration ||
+            this.nativeProvider.hasActiveManagedSession()
+          ) {
+            return;
+          }
+          callbacks.onError(error);
+        }
+      );
+
+      if (
+        !active ||
+        myGeneration !== watcherGeneration ||
+        this.nativeProvider.hasActiveManagedSession()
+      ) {
+        await Promise.resolve(stopWatch()).catch(() => {});
+        return;
+      }
+      stopFallbackWatch = stopWatch;
     };
 
     const syncFallbackWatcher = (managedSessionActive: boolean) => {
@@ -589,7 +696,9 @@ export class AndroidSharedLocationProvider implements GpsProvider {
       startingFallback = true;
       void (async () => {
         try {
-          const permission = await this.checkPermission();
+          const wantsBackground =
+            Boolean(options.background) && this.supportsReliableBackgroundTracking;
+          const permission = await this.ensurePermission(wantsBackground);
           if (
             !active ||
             myGeneration !== watcherGeneration ||
@@ -606,41 +715,95 @@ export class AndroidSharedLocationProvider implements GpsProvider {
             return;
           }
 
-          const startForegroundWatch =
-            this.deps.watchForegroundPosition ?? defaultAndroidForegroundWatch;
-          const stopWatch = await startForegroundWatch(
-            options,
-            (sample) => {
-              if (
-                !active ||
-                myGeneration !== watcherGeneration ||
-                this.nativeProvider.hasActiveManagedSession()
-              ) {
-                return;
-              }
-              deliver(sample);
-            },
-            (error) => {
-              if (
-                !active ||
-                myGeneration !== watcherGeneration ||
-                this.nativeProvider.hasActiveManagedSession()
-              ) {
-                return;
-              }
-              callbacks.onError(error);
-            }
-          );
+          if (wantsBackground && permission === 'granted') {
+            const startBackgroundWatch =
+              this.deps.watchBackgroundPosition ?? defaultAndroidBackgroundWatch;
+            let deliveredFromBackground = false;
+            let fellBackToForeground = false;
 
-          if (
-            !active ||
-            myGeneration !== watcherGeneration ||
-            this.nativeProvider.hasActiveManagedSession()
-          ) {
-            await Promise.resolve(stopWatch()).catch(() => {});
-            return;
+            const triggerForegroundFallback = () => {
+              if (
+                fellBackToForeground ||
+                !active ||
+                myGeneration !== watcherGeneration ||
+                this.nativeProvider.hasActiveManagedSession()
+              ) {
+                return;
+              }
+              fellBackToForeground = true;
+              const currentStop = stopFallbackWatch;
+              stopFallbackWatch = null;
+              if (currentStop) {
+                void Promise.resolve(currentStop()).catch(() => {});
+              }
+              void startForegroundFallback(myGeneration).catch((err) => {
+                if (
+                  active &&
+                  myGeneration === watcherGeneration &&
+                  !this.nativeProvider.hasActiveManagedSession()
+                ) {
+                  callbacks.onError(nativeError(err));
+                }
+              });
+            };
+
+            try {
+              const stopBgWatch = await startBackgroundWatch(
+                options,
+                (sample) => {
+                  if (
+                    !active ||
+                    myGeneration !== watcherGeneration ||
+                    this.nativeProvider.hasActiveManagedSession() ||
+                    fellBackToForeground
+                  ) {
+                    return;
+                  }
+                  deliveredFromBackground = true;
+                  deliver(sample);
+                },
+                (error) => {
+                  if (
+                    !active ||
+                    myGeneration !== watcherGeneration ||
+                    this.nativeProvider.hasActiveManagedSession() ||
+                    fellBackToForeground
+                  ) {
+                    return;
+                  }
+                  if (!deliveredFromBackground && isBackgroundServiceStartupError(error)) {
+                    triggerForegroundFallback();
+                    return;
+                  }
+                  callbacks.onError(error);
+                }
+              );
+
+              if (
+                !active ||
+                myGeneration !== watcherGeneration ||
+                this.nativeProvider.hasActiveManagedSession() ||
+                fellBackToForeground
+              ) {
+                await Promise.resolve(stopBgWatch()).catch(() => {});
+                return;
+              }
+              stopFallbackWatch = stopBgWatch;
+              return;
+            } catch {
+              if (
+                !active ||
+                myGeneration !== watcherGeneration ||
+                this.nativeProvider.hasActiveManagedSession()
+              ) {
+                return;
+              }
+              // Fall back cleanly to Capacitor Geolocation foreground watcher if
+              // BackgroundGeolocation cannot start (e.g. cold service bind or OS FGS policy).
+            }
           }
-          stopFallbackWatch = stopWatch;
+
+          await startForegroundFallback(myGeneration);
         } catch (error) {
           if (active && myGeneration === watcherGeneration) {
             callbacks.onError(nativeError(error));
@@ -723,7 +886,14 @@ export function createPlatformSharedLocationProvider(
 ): GpsProvider {
   const provider = selectPlatformGpsProvider(mode, env);
   if (provider === waylineNativeGpsProvider) {
-    return new SharedGpsProvider(new AndroidSharedLocationProvider(waylineNativeGpsProvider));
+    const isAndroidNative = env
+      ? Boolean(env.isNativePlatform?.() && env.getPlatform?.() === 'android')
+      : undefined;
+    return new SharedGpsProvider(
+      new AndroidSharedLocationProvider(waylineNativeGpsProvider, {
+        supportsReliableBackgroundTracking: isAndroidNative,
+      })
+    );
   }
   return new SharedGpsProvider(provider);
 }
