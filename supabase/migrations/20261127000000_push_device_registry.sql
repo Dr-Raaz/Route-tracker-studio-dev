@@ -36,3 +36,20 @@ create policy push_devices_delete_own on public.push_devices
 
 revoke all on table public.push_devices from public, anon;
 grant select, insert, update, delete on table public.push_devices to authenticated;
+
+-- Server-only idempotency ledger: one push per originating event and recipient.
+create table if not exists public.push_notification_deliveries (
+  event_key text primary key,
+  event_type text not null,
+  event_id uuid not null,
+  sender_id uuid not null references auth.users(id) on delete cascade,
+  recipient_id uuid not null references auth.users(id) on delete cascade,
+  status text not null default 'pending',
+  created_at timestamptz not null default pg_catalog.now(),
+  updated_at timestamptz not null default pg_catalog.now(),
+  constraint push_notification_deliveries_status_valid
+    check (status in ('pending', 'sent', 'failed'))
+);
+
+alter table public.push_notification_deliveries enable row level security;
+revoke all on table public.push_notification_deliveries from public, anon, authenticated;
