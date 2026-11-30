@@ -13,6 +13,7 @@ import {
 import { JourneyMap, type JourneyMapHandle } from '../map/JourneyMap';
 import { getPersistenceAlertState, type TrackingStateSnapshot } from '../../services/gps/TrackingEngine';
 import type { Journey } from '../../types/journey';
+import type { GpsSample } from '../../types/gps';
 import type { DistanceUnit, ThemeMode } from '../../types/settings';
 import {
   formatDistance,
@@ -32,7 +33,7 @@ interface LiveTrackingScreenProps {
   onStartTracking: (customName?: string) => Promise<boolean>;
   onStopTracking: (customName?: string) => Promise<Journey | null>;
   onRetryPersistence: () => Promise<Journey | null>;
-  onLocateOnce: () => Promise<unknown>;
+  onLocateOnce: () => Promise<GpsSample | null>;
   onOpenJourney: (journeyId: string) => void;
 }
 
@@ -84,6 +85,16 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
     ? getAccuracyQuality(tracking.latestSample.accuracy)
     : null;
 
+  const handleLocateCurrentPosition = async () => {
+    const sample = await onLocateOnce();
+    if (!sample) return;
+    setFollowPosition(true);
+    mapRef.current?.recenterOnPosition({
+      latitude: sample.latitude,
+      longitude: sample.longitude,
+    });
+  };
+
   const handleStart = async () => {
     setJustSavedJourney(null);
     setFollowPosition(true);
@@ -130,6 +141,7 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
         currentCoordinate={currentCoord}
         currentAccuracyMeters={tracking.latestSample?.accuracy ?? null}
         followCurrentPosition={followPosition}
+        onLocateCurrentPosition={() => void handleLocateCurrentPosition()}
       />
 
       {/* Top Status Strip (unboxed, clean, low visual weight) */}
@@ -182,7 +194,7 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
               !devTestMode && (
               <button
                 type="button"
-                onClick={() => void onLocateOnce()}
+                onClick={() => void handleLocateCurrentPosition()}
                 className="ml-1 text-blue-600 dark:text-blue-400 font-medium hover:underline whitespace-nowrap"
               >
                 Locate me
