@@ -16,6 +16,7 @@ import {
   type UsernameLookupResult,
 } from '../services/friends/friendsService';
 import { supabaseClient } from '../services/supabase/client';
+import { requestPushNotification } from '../services/notifications/pushNotificationService';
 import { normalizeUsername } from '../utils/username';
 
 export interface FriendsFeedback {
@@ -146,6 +147,9 @@ export function useFriends(auth: AuthState) {
       try {
         const outcome = await sendFriendRequest(client, targetUserId);
         if (generation !== generationRef.current) return false;
+        if (outcome.outcome === 'created') {
+          void requestPushNotification(client, { kind: 'friend_request', request_id: outcome.requestId });
+        }
 
         await refreshLists();
         if (generation !== generationRef.current) return false;
