@@ -53,7 +53,8 @@ export interface NativeTrackingRecoveryCoordinatorDependencies {
     | 'getJourneySnapshot'
     | 'syncNativeSessionBatch'
     | 'recoverInterruptedJourneys'
-  >;
+  > &
+    Partial<Pick<IndexedDbService, 'getDismissedNativeSessionIds'>>;
   ownership?: Pick<RecordingOwnership, 'tryAcquire'>;
   engine?: Pick<TrackingEngine, 'getSnapshot' | 'reattachNativeRecording'> &
     Partial<Pick<TrackingEngine, 'registerSameTabRecovery' | 'whenStartAttemptSettled'>>;
@@ -432,9 +433,16 @@ export class NativeTrackingRecoveryCoordinator {
         }
       }
 
+      const dismissedNativeIds = new Set(
+        (await this.storage.getDismissedNativeSessionIds?.().catch(() => [])) ?? []
+      );
+
       for (const orphan of orphanedSessions) {
         protectedIds.add(orphan.sessionId);
         if (alreadyOwnsInThisTab && currentEngineSnapshot.activeJourneyId === orphan.sessionId) {
+          continue;
+        }
+        if (dismissedNativeIds.has(orphan.sessionId)) {
           continue;
         }
 

@@ -3,6 +3,7 @@ import {
   trackingEngine,
   type TrackingStateSnapshot,
 } from '../services/gps/TrackingEngine';
+import { subscribeAppForegroundResume } from '../utils/platform';
 
 export function useTracking(devTestMode: boolean) {
   const [state, setState] = useState<TrackingStateSnapshot>(() =>
@@ -16,6 +17,9 @@ export function useTracking(devTestMode: boolean) {
 
   useEffect(() => {
     void trackingEngine.refreshPermission(devTestMode);
+    return subscribeAppForegroundResume(() => {
+      void trackingEngine.refreshPermission(devTestMode);
+    });
   }, [devTestMode]);
 
   const startTracking = useCallback(

@@ -2032,4 +2032,97 @@ test('Regression 10: recovery + live native tracking matches exact Room samples 
   );
 });
 
+test('Regression 11: deleting a recovered native session prevents orphan resurrection on subsequent recovery while active sessions still reattach', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const ownership = new RecordingOwnership(() => locks);
+  const storage = new IndexedDbService(nextDbName(), ownership);
+  const plugin = new FakeRecoveryPlugin();
+
+  const nativeProvider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    pollIntervalMs: 25,
+    pageLimit: 50,
+    now: () => fakeNow,
+  });
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: nativeProvider,
+    now: () => fakeNow,
+  });
+  const coordinator = new NativeTrackingRecoveryCoordinator({
+    plugin,
+    storage,
+    ownership,
+    engine,
+    nativeProvider,
+    isNativeAndroid: () => true,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  const orphanSessionId = 'jrn-deleted-orphan';
+  plugin.sessions.push(
+    makePersistedSession(orphanSessionId, {
+      name: 'Deleted Crash Run',
+      status: 'interrupted',
+      createdAt: fakeNow,
+      startedAt: fakeNow,
+      endedAt: fakeNow + 5_000,
+      sampleCount: 1,
+      sampleRevision: 1,
+      isActiveInService: false,
+    })
+  );
+  plugin.pushSample(orphanSessionId, makePersistedSample(1, orphanSessionId, fakeNow, 0));
+
+  const firstRecovery = await coordinator.recoverAtStartup();
+  assert.equal(firstRecovery.recoveredJourneys.length, 1);
+  assert.equal(firstRecovery.recoveredJourneys[0].id, orphanSessionId);
+  assert.equal((await storage.listJourneys()).length, 1);
+
+  // User deletes the recovered journey from IndexedDB History
+  await storage.deleteJourney(orphanSessionId);
+  assert.equal((await storage.listJourneys()).length, 0);
+
+  // Subsequent recovery (even while Room still retains the interrupted row) does NOT resurrect it
+  const secondRecovery = await coordinator.recoverAtStartup();
+  assert.equal(secondRecovery.recoveredJourneys.length, 0);
+  assert.equal((await storage.listJourneys()).length, 0);
+
+  // Meanwhile, a live active session in the service still reattaches cleanly
+  const activeSessionId = 'jrn-live-active';
+  plugin.sessions.push(
+    makePersistedSession(activeSessionId, {
+      name: 'Active Reattach',
+      status: 'recording',
+      createdAt: fakeNow + 10_000,
+      startedAt: fakeNow + 10_000,
+      sampleCount: 1,
+      sampleRevision: 1,
+      isActiveInService: true,
+    })
+  );
+  plugin.pushSample(activeSessionId, makePersistedSample(2, activeSessionId, fakeNow + 10_000, 0));
+  plugin.state = {
+    phase: 'recording',
+    activeSessionId,
+    sampleCount: 1,
+    lastSampleTimestampMs: fakeNow + 10_000,
+    isLocationAvailable: true,
+    lastError: null,
+  };
+
+  const thirdRecovery = await coordinator.recoverAtStartup();
+  assert.equal(thirdRecovery.reattachedSessionId, activeSessionId);
+  assert.equal(engine.getSnapshot().activeJourneyId, activeSessionId);
+});
+
+
 
