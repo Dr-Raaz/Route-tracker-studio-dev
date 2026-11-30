@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import type { AppSettings, DistanceUnit, ThemeMode } from '../../types/settings';
+import { isNativeAndroidApp } from '../../utils/platform';
 
 interface SettingsScreenProps {
   settings: AppSettings;
@@ -37,6 +38,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const isNativeAndroid = isNativeAndroidApp();
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -272,12 +274,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </div>
         </section>
 
-        {/* Privacy & Native Android Readiness */}
+        {/* Privacy & Platform Capabilities */}
         <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 space-y-4">
           <div className="flex items-center gap-2">
             <Smartphone className="w-4 h-4 text-slate-700 dark:text-slate-300" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Web Capabilities &amp; Android Capacitor Readiness
+              {isNativeAndroid
+                ? 'Active Native Android & Local Capabilities'
+                : 'Web Capabilities & Android Capacitor Readiness'}
             </h2>
           </div>
 
@@ -285,11 +289,19 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <div className="space-y-1">
               <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>Implemented in Web App</span>
+                <span>{isNativeAndroid ? 'Active on This Android Device' : 'Implemented in Web App'}</span>
               </div>
               <ul className="space-y-1 text-slate-600 dark:text-slate-400 list-disc pl-4">
-                <li>Browser Geolocation API with ~5s target sample interval</li>
-                <li>Persistent IndexedDB storage &amp; crash recovery</li>
+                <li>
+                  {isNativeAndroid
+                    ? 'Native Fused Location foreground service with locked-screen background tracking'
+                    : 'Browser Geolocation API with ~5s target sample interval'}
+                </li>
+                <li>
+                  {isNativeAndroid
+                    ? 'Persistent Room + IndexedDB local storage & crash recovery'
+                    : 'Persistent IndexedDB storage & crash recovery'}
+                </li>
                 <li>Offline GPS recording &amp; geospatial calculations</li>
                 <li>GPX 1.1 export and import with timestamps</li>
                 <li>Timestamp-driven playback &amp; multi-visit inspection</li>
@@ -298,14 +310,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
             <div className="space-y-1">
               <div className="font-semibold text-slate-900 dark:text-slate-100">
-                Requires Native Android (Capacitor)
+                {isNativeAndroid ? 'Native Android Service Safeguards' : 'Available in Native Android (Capacitor)'}
               </div>
               <ul className="space-y-1 text-slate-600 dark:text-slate-400 list-disc pl-4">
-                <li>Guaranteed locked-screen background GPS tracking</li>
-                <li>Persistent Android foreground service notification</li>
-                <li>Native Android background location permission prompts</li>
-                <li>Battery optimization exemption requests</li>
-                <li>Offline raster tile pack caching on device storage</li>
+                <li>Persistent Android foreground service notification during active routes</li>
+                <li>Automatic session reattachment after backgrounding or reload</li>
+                <li>Runtime Fine, Coarse &amp; Notification permission handling</li>
+                <li>Orphaned session reconciliation back into Journey History</li>
+                <li>Offline route inspection without network dependency</li>
               </ul>
             </div>
           </div>

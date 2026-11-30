@@ -17,6 +17,7 @@ import {
   formatDurationMs,
   formatTimeWithSeconds,
 } from '../../utils/format';
+import { isNativeAndroidApp } from '../../utils/platform';
 
 interface HistoryScreenProps {
   journeys: JourneyMetadata[];
@@ -31,6 +32,7 @@ interface HistoryScreenProps {
   onImportGpxFile: (xmlText: string, fileName: string) => Promise<void>;
   onStartNewTracking: () => void;
   onDismissRecovery: () => void;
+  onRetryRecovery?: () => Promise<void> | void;
 }
 
 export const HistoryScreen: React.FC<HistoryScreenProps> = ({
@@ -46,12 +48,14 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   onImportGpxFile,
   onStartNewTracking,
   onDismissRecovery,
+  onRetryRecovery,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [pendingDelete, setPendingDelete] = useState<JourneyMetadata | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [importSuccess, setImportSuccess] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const isNativeAndroid = isNativeAndroidApp();
 
   const handleDelete = async (id: string) => {
     setActionError(null);
@@ -107,7 +111,9 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
               Journey History
             </h1>
             <p className="mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-              All journeys are stored privately in your browser’s IndexedDB. Nothing is uploaded to external servers.
+              {isNativeAndroid
+                ? 'All journeys are stored privately on this device in native Room and local IndexedDB storage. Nothing is uploaded to external servers.'
+                : 'All journeys are stored privately in your browser’s IndexedDB. Nothing is uploaded to external servers.'}
             </p>
           </div>
 
@@ -146,7 +152,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           >
             <p>
               Recovered {recoveredJourneys.length} interrupted{' '}
-              {recoveredJourneys.length === 1 ? 'journey' : 'journeys'} saved prior to page closure.
+              {recoveredJourneys.length === 1 ? 'journey' : 'journeys'} saved prior to app or page closure.
             </p>
             <button
               type="button"
@@ -179,9 +185,18 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
         {error && (
           <div
             role="alert"
-            className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-sm text-rose-900 dark:text-rose-100"
+            className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-sm text-rose-900 dark:text-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
           >
-            {error}
+            <span>{error}</span>
+            {onRetryRecovery && (
+              <button
+                type="button"
+                onClick={() => void onRetryRecovery()}
+                className="text-xs font-semibold underline hover:no-underline self-start sm:self-center whitespace-nowrap"
+              >
+                Retry recovery
+              </button>
+            )}
           </div>
         )}
 

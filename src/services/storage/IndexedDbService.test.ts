@@ -702,4 +702,36 @@ test('IndexedDbService retains and orders same-timestamp native records determin
   service.close();
 });
 
+test('deleteJourney and clearAllJourneys record dismissed native-backed session IDs without dismissing browser journeys', async () => {
+  const service = testService();
+  const nativeInterrupted: JourneyMetadata = {
+    ...makeMetadata('native-int-1', 'interrupted'),
+    providerKind: 'android-fused-service',
+  };
+  const nativeCompleted: JourneyMetadata = {
+    ...makeMetadata('native-comp-2', 'completed'),
+    providerKind: 'capacitor-native',
+  };
+  const browserCompleted = makeMetadata('browser-comp-3', 'completed');
+
+  await service.saveCompleteJourney({ ...nativeInterrupted, rawSamples: [makeSample(0)] });
+  await service.saveCompleteJourney({ ...nativeCompleted, rawSamples: [makeSample(1000)] });
+  await service.saveCompleteJourney({ ...browserCompleted, rawSamples: [makeSample(2000)] });
+
+  await service.deleteJourney(browserCompleted.id);
+  assert.deepEqual(await service.getDismissedNativeSessionIds(), []);
+
+  await service.deleteJourney(nativeInterrupted.id);
+  assert.deepEqual(await service.getDismissedNativeSessionIds(), [nativeInterrupted.id]);
+
+  await service.clearAllJourneys();
+  assert.deepEqual(
+    (await service.getDismissedNativeSessionIds()).sort(),
+    [nativeCompleted.id, nativeInterrupted.id].sort()
+  );
+  assert.equal((await service.listJourneys()).length, 0);
+  service.close();
+});
+
+
 

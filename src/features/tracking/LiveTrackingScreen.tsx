@@ -20,6 +20,7 @@ import {
   formatSpeed,
   getAccuracyQuality,
 } from '../../utils/format';
+import { isNativeAndroidApp } from '../../utils/platform';
 
 interface LiveTrackingScreenProps {
   tracking: TrackingStateSnapshot;
@@ -56,6 +57,7 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
   const isRecording = tracking.activeJourneyId !== null;
   const isRequesting = tracking.phase === 'requesting-permission';
   const isSaving = tracking.phase === 'stopping';
+  const isNativeAndroid = isNativeAndroidApp();
 
   const routeCoordinates = useMemo<[number, number][]>(
     () =>
@@ -175,7 +177,9 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
               </>
             )}
 
-            {tracking.permissionStatus === 'prompt' && !isRecording && !devTestMode && (
+            {(tracking.permissionStatus === 'prompt' || tracking.permissionStatus === 'unknown') &&
+              !isRecording &&
+              !devTestMode && (
               <button
                 type="button"
                 onClick={() => void onLocateOnce()}
@@ -244,7 +248,7 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
                 <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
                 <p className="leading-relaxed">{tracking.error.message}</p>
               </div>
-              {!devTestMode && (
+              {!devTestMode && !isRecording && (
                 <button
                   type="button"
                   onClick={onEnableDevTestMode}
@@ -420,10 +424,12 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
             )}
           </div>
 
-          {/* Honest Browser Background Tracking Notice */}
+          {/* Platform-accurate background tracking notice */}
           {isRecording && (
             <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-              Web tracking continues across screens while this browser tab stays active. Reliable background GPS with the screen locked requires the native Android Capacitor app.
+              {isNativeAndroid && !devTestMode
+                ? 'Native Android GPS service is active and continues recording in the background while its persistent notification is shown.'
+                : 'Web tracking continues across screens while this browser tab stays active. Reliable background GPS with the screen locked requires the native Android Capacitor app.'}
             </p>
           )}
         </div>

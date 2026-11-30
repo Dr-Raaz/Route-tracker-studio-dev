@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   nativeTrackingRecoveryCoordinator,
   type NativeTrackingRecoveryCoordinator,
@@ -7,10 +7,16 @@ import { trackingEngine, type TrackingEngine } from '../services/gps/TrackingEng
 import { indexedDbService, type IndexedDbService } from '../services/storage/IndexedDbService';
 import type { Journey, JourneyMetadata } from '../types/journey';
 import { exportJourneyToGpx, parseGpxToJourney } from '../utils/gpx';
+import { isNativeAndroidApp, subscribeAppForegroundResume } from '../utils/platform';
+import {
+  formatRecoveryError,
+  mergeRecoveredJourneys,
+  shouldReconcileOnResume,
+} from './journeyRecoverySync';
 
 export interface UseJourneysDependencies {
   coordinator?: Pick<NativeTrackingRecoveryCoordinator, 'recoverAtStartup'>;
-  engine?: Pick<TrackingEngine, 'subscribeJourneyFinalized'>;
+  engine?: Pick<TrackingEngine, 'subscribeJourneyFinalized' | 'getSnapshot'>;
   storage?: Pick<
     IndexedDbService,
     | 'listJourneys'
@@ -20,22 +26,6 @@ export interface UseJourneysDependencies {
     | 'clearAllJourneys'
     | 'saveCompleteJourney'
   >;
-}
-
-function formatRecoveryError(
-  failedCount: number,
-  errors: string[]
-): string | null {
-  if (errors.length > 0) {
-    return errors[0];
-  }
-  if (failedCount === 1) {
-    return '1 interrupted journey could not be recovered automatically and was preserved untouched.';
-  }
-  if (failedCount > 1) {
-    return `${failedCount} interrupted journeys could not be recovered automatically and were preserved untouched.`;
-  }
-  return null;
 }
 
 export function useJourneys(deps: UseJourneysDependencies = {}) {
@@ -48,6 +38,10 @@ export function useJourneys(deps: UseJourneysDependencies = {}) {
   const [anotherContextOwnsRecording, setAnotherContextOwnsRecording] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<string | null>(null);
+  errorRef.current = error;
+  const loadingRef = useRef<boolean>(true);
+  loadingRef.current = loading;
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -130,9 +124,52 @@ export function useJourneys(deps: UseJourneysDependencies = {}) {
         .catch(() => {});
     });
 
+    const unsubscribeResume = subscribeAppForegroundResume(() => {
+      if (!active || loadingRef.current) return;
+      const hadError = errorRef.current !== null;
+      const currentPhase = engine.getSnapshot().phase;
+      if (
+        !shouldReconcileOnResume({
+          isNativeAndroid: isNativeAndroidApp(),
+          currentPhase,
+          hasRecoveryError: hadError,
+        })
+      ) {
+        return;
+      }
+
+      void coordinator
+        .recoverAtStartup()
+        .then(async (recovery) => {
+          if (!active) return;
+          setAnotherContextOwnsRecording(recovery.anotherContextOwnsRecording);
+          if (recovery.recoveredJourneys.length > 0) {
+            setRecoveredJourneys((prev) =>
+              mergeRecoveredJourneys(prev, recovery.recoveredJourneys)
+            );
+          }
+          const recoveryError = formatRecoveryError(
+            recovery.failedRecoveries.length,
+            recovery.errors
+          );
+          setError(recoveryError);
+
+          if (
+            recovery.recoveredJourneys.length > 0 ||
+            recovery.reattachedSessionId !== null ||
+            hadError
+          ) {
+            const list = await storage.listJourneys();
+            if (active) setJourneys(list);
+          }
+        })
+        .catch(() => {});
+    });
+
     return () => {
       active = false;
       unsubscribeFinalized();
+      unsubscribeResume();
     };
   }, [coordinator, engine, storage]);
 

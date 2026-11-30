@@ -24,6 +24,28 @@ const STORE_JOURNEYS = 'journeys';
 const STORE_SAMPLES = 'samples';
 const STORE_SETTINGS = 'settings';
 const SETTINGS_KEY = 'app-settings';
+const DISMISSED_NATIVE_SESSIONS_KEY = 'dismissed-native-session-ids';
+
+export function isNativeBackedJourneyMeta(
+  meta: Pick<JourneyMetadata, 'source' | 'providerKind'> | undefined
+): boolean {
+  return (
+    Boolean(meta) &&
+    meta?.source === 'gps' &&
+    (meta.providerKind === 'android-fused-service' || meta.providerKind === 'capacitor-native')
+  );
+}
+
+function normalizeDismissedIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const unique = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry === 'string' && entry.trim().length > 0) {
+      unique.add(entry.trim());
+    }
+  }
+  return Array.from(unique);
+}
 
 export interface StoredSampleRecord {
   id?: number;
@@ -825,19 +847,44 @@ export class IndexedDbService {
     throw new Error('Unable to allocate a unique journey ID.');
   }
 
+  async getDismissedNativeSessionIds(): Promise<string[]> {
+    try {
+      const db = await this.openDb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(STORE_SETTINGS, 'readonly');
+        const req = tx.objectStore(STORE_SETTINGS).get(DISMISSED_NATIVE_SESSIONS_KEY);
+        req.onsuccess = () => resolve(normalizeDismissedIds(req.result));
+        req.onerror = () => resolve([]);
+      });
+    } catch {
+      return [];
+    }
+  }
+
   async deleteJourney(id: string): Promise<void> {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction([STORE_JOURNEYS, STORE_SAMPLES], 'readwrite');
+      const tx = db.transaction([STORE_JOURNEYS, STORE_SAMPLES, STORE_SETTINGS], 'readwrite');
       const journeyStore = tx.objectStore(STORE_JOURNEYS);
+      const settingsStore = tx.objectStore(STORE_SETTINGS);
       const req = journeyStore.get(id);
+      const dismissedReq = settingsStore.get(DISMISSED_NATIVE_SESSIONS_KEY);
+      let metaResult: JourneyMetadata | undefined;
+      let existingDismissed: string[] = [];
+      let ready = 0;
       let failure: Error | null = null;
-      req.onsuccess = () => {
-        const meta = req.result as JourneyMetadata | undefined;
-        if (meta?.status === 'recording' || meta?.status === 'finalizing') {
+
+      const proceed = () => {
+        if (++ready !== 2) return;
+        if (metaResult?.status === 'recording' || metaResult?.status === 'finalizing') {
           failure = new StorageConflictError('An active recording cannot be deleted.');
           tx.abort();
           return;
+        }
+        if (isNativeBackedJourneyMeta(metaResult)) {
+          const merged = new Set(existingDismissed);
+          merged.add(id);
+          settingsStore.put(Array.from(merged), DISMISSED_NATIVE_SESSIONS_KEY);
         }
         journeyStore.delete(id);
         const cursorReq = tx.objectStore(STORE_SAMPLES).index('by_journey').openKeyCursor(IDBKeyRange.only(id));
@@ -849,6 +896,15 @@ export class IndexedDbService {
           }
         };
       };
+
+      req.onsuccess = () => {
+        metaResult = req.result as JourneyMetadata | undefined;
+        proceed();
+      };
+      dismissedReq.onsuccess = () => {
+        existingDismissed = normalizeDismissedIds(dismissedReq.result);
+        proceed();
+      };
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(failure ?? tx.error ?? new Error('Failed to delete journey.'));
     });
@@ -857,12 +913,19 @@ export class IndexedDbService {
   async clearAllJourneys(): Promise<void> {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction([STORE_JOURNEYS, STORE_SAMPLES], 'readwrite');
+      const tx = db.transaction([STORE_JOURNEYS, STORE_SAMPLES, STORE_SETTINGS], 'readwrite');
       const journeys = tx.objectStore(STORE_JOURNEYS);
+      const settingsStore = tx.objectStore(STORE_SETTINGS);
       const req = journeys.getAll();
+      const dismissedReq = settingsStore.get(DISMISSED_NATIVE_SESSIONS_KEY);
+      let allJourneys: JourneyMetadata[] = [];
+      let existingDismissed: string[] = [];
+      let ready = 0;
       let failure: Error | null = null;
-      req.onsuccess = () => {
-        const active = (req.result as JourneyMetadata[]).some(
+
+      const proceed = () => {
+        if (++ready !== 2) return;
+        const active = allJourneys.some(
           (journey) => journey.status === 'recording' || journey.status === 'finalizing'
         );
         if (active) {
@@ -870,8 +933,28 @@ export class IndexedDbService {
           tx.abort();
           return;
         }
+        const merged = new Set(existingDismissed);
+        let addedNative = false;
+        for (const journey of allJourneys) {
+          if (isNativeBackedJourneyMeta(journey)) {
+            merged.add(journey.id);
+            addedNative = true;
+          }
+        }
+        if (addedNative) {
+          settingsStore.put(Array.from(merged), DISMISSED_NATIVE_SESSIONS_KEY);
+        }
         journeys.clear();
         tx.objectStore(STORE_SAMPLES).clear();
+      };
+
+      req.onsuccess = () => {
+        allJourneys = (req.result as JourneyMetadata[]) ?? [];
+        proceed();
+      };
+      dismissedReq.onsuccess = () => {
+        existingDismissed = normalizeDismissedIds(dismissedReq.result);
+        proceed();
       };
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(failure ?? tx.error ?? new Error('Failed to clear local data.'));

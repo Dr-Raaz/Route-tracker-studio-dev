@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -137,7 +138,7 @@ function createAccuracyPolygon(
 
 const DEFAULT_CENTER: [number, number] = [-122.444, 37.805];
 
-export const JourneyMap = forwardRef<JourneyMapHandle, JourneyMapProps>(
+export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
   function JourneyMap(
     {
       theme,
@@ -728,4 +729,4 @@ export const JourneyMap = forwardRef<JourneyMapHandle, JourneyMapProps>(
       </div>
     );
   }
-);
+));

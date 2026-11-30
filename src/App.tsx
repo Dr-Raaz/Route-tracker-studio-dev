@@ -34,6 +34,7 @@ export default function App() {
     loading: journeysLoading,
     error: journeysError,
     refresh: refreshJourneys,
+    retryStartupRecovery,
     getJourneyDetails,
     deleteJourney,
     clearAll,
@@ -249,6 +250,7 @@ export default function App() {
           onImportGpxFile={handleImportGpxFile}
           onStartNewTracking={() => setActiveRoute('live')}
           onDismissRecovery={dismissRecoveryBanner}
+          onRetryRecovery={retryStartupRecovery}
         />
       )}
 

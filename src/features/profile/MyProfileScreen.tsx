@@ -19,6 +19,7 @@ import type { TrackingStateSnapshot } from '../../services/gps/TrackingEngine';
 import type { GpsPermissionStatus } from '../../types/gps';
 import type { AppSettings } from '../../types/settings';
 import { formatDateShort } from '../../utils/format';
+import { isNativeAndroidApp } from '../../utils/platform';
 
 type ProfileSection = 'overview' | 'settings' | 'privacy' | 'sharing' | 'notifications';
 
@@ -118,7 +119,9 @@ function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpda
                 Opt-in live location sharing with connected friends is available inside any friend&apos;s Chat conversation. No friend can see your position unless you send or accept a sharing request, and you can pause or end an active session at any time.
               </p>
               <p className="text-slate-500 dark:text-slate-400">
-                Live coordinates are cleared automatically when a session ends or expires. Recorded journeys remain stored locally on this device (cloud route sync and a dedicated native Android background tracking service are not enabled in this version).
+                {isNativeAndroidApp()
+                  ? 'Live coordinates are cleared automatically when a session ends or expires. Recorded journeys remain stored locally on this device via the native Android tracking service and local storage (cloud route sync is not enabled in this version).'
+                  : 'Live coordinates are cleared automatically when a session ends or expires. Recorded journeys remain stored locally on this device (cloud route sync is not enabled in this version; background GPS service runs on the native Android app).'}
               </p>
             </div>
           )}
