@@ -617,6 +617,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     let lastKnownAvailability: boolean | undefined =
       setup.mode === 'start' ? true : undefined;
     let latestExternalError: GpsError | undefined;
+    let pendingStartupRecordingError: GpsError | null = null;
     let lastStopOutcome: ExternalNativeStopEvent | null = null;
     const seenSampleIds = new Set<number>(
       setup.mode === 'reattach' ? setup.seenNativeSampleIds : undefined
@@ -1100,6 +1101,14 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
         }
         if (snapshot.phase === 'recording') {
           stalePreDispatchErrorSignature = null;
+          if (!snapshot.lastError) {
+            pendingStartupRecordingError = null;
+          } else if (!startupEstablished) {
+            pendingStartupRecordingError = normalizeWaylineError(
+              snapshot.lastError,
+              this.now()
+            );
+          }
           resolveStartWait?.(snapshot);
         }
       }
@@ -1186,6 +1195,9 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
           !isFatalCode;
         const isNonFatalRecordingWarning =
           event.phase === 'recording' && !isFatalCode;
+        if (isNonFatalRecordingWarning && event.activeSessionId === sessionId) {
+          pendingStartupRecordingError = gpsError;
+        }
         if (
           !isStaleNullSessionError &&
           !isNonFatalRecordingWarning &&
@@ -1590,12 +1602,18 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
           );
         } else if (startResult.outcome === 'dispatched') {
           if (
-            !(
-              startResult.started &&
-              startResult.state.activeSessionId === sessionId &&
-              startResult.state.phase === 'recording'
-            )
+            startResult.started &&
+            startResult.state.activeSessionId === sessionId &&
+            startResult.state.phase === 'recording'
           ) {
+            emitAvailabilityIfChanged(startResult.state);
+            if (startResult.state.lastError) {
+              pendingStartupRecordingError = normalizeWaylineError(
+                startResult.state.lastError,
+                this.now()
+              );
+            }
+          } else {
             try {
               await waitForStartRecording(startResult.state);
             } catch (error) {
@@ -1635,6 +1653,12 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
       stop: performStopAndDrain,
       dispose: disposeImmediate,
     });
+    if (pendingStartupRecordingError) {
+      const startupWarning = pendingStartupRecordingError;
+      pendingStartupRecordingError = null;
+      callbacks.onError(startupWarning);
+      this.notifyPassiveError(startupWarning);
+    }
 
     unsubscribeVisibility = this.subscribeVisibility(() => {
       if (isCurrent() && !isDrainingStop() && liveDeliveryOpen) {

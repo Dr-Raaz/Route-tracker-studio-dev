@@ -35,6 +35,7 @@ import { waylineNativeGpsProvider, WaylineNativeGpsProvider } from './WaylineNat
 import {
   clampFutureToleranceSample,
   LIVE_GPS_FUTURE_TOLERANCE_MS,
+  LIVE_GPS_MAX_ACCURACY_METERS,
   LIVE_GPS_MAX_AGE_MS,
 } from '../../utils/liveGpsValidation';
 import {
@@ -163,6 +164,7 @@ export interface TrackingEngineDependencies {
   liveProvider?: GpsProvider;
   testProvider?: GpsProvider;
   now?: () => number;
+  signalWatchdogIntervalMs?: number;
 }
 
 export interface ReattachNativeRecordingOptions {
@@ -176,6 +178,9 @@ export interface ReattachNativeRecordingOptions {
 type Subscriber = (state: TrackingStateSnapshot) => void;
 type JourneyFinalizedSubscriber = (journey: Journey) => void;
 const TARGET_RECORDING_INTERVAL_MS = 5000;
+const AVAILABILITY_LOSS_GRACE_MS = 12_000;
+const SIGNAL_LOST_WATCHDOG_MS = 18_000;
+const DEFAULT_SIGNAL_WATCHDOG_INTERVAL_MS = 1_000;
 
 function createDefaultName(timestamp: number, isTestMode: boolean): string {
   const datePart = formatDateShort(timestamp);
@@ -199,6 +204,7 @@ export class TrackingEngine {
   private readonly liveProvider: GpsProvider;
   private readonly testProvider: GpsProvider;
   private readonly now: () => number;
+  private readonly signalWatchdogIntervalMs: number;
 
   constructor(deps: TrackingEngineDependencies = {}) {
     this.storage = deps.storage ?? indexedDbService;
@@ -206,6 +212,7 @@ export class TrackingEngine {
     this.liveProvider = deps.liveProvider ?? platformGpsProvider;
     this.testProvider = deps.testProvider ?? devTestGpsProvider;
     this.now = deps.now ?? (() => Date.now());
+    this.signalWatchdogIntervalMs = deps.signalWatchdogIntervalMs ?? DEFAULT_SIGNAL_WATCHDOG_INTERVAL_MS;
   }
 
   private state: TrackingStateSnapshot = {
@@ -223,6 +230,7 @@ export class TrackingEngine {
   private durationTimerId: ReturnType<typeof setInterval> | null = null;
   private signalWatchdogId: ReturnType<typeof setInterval> | null = null;
   private lastSampleWallTime = 0;
+  private providerReportedUnavailable = false;
   private activeMeta: JourneyMetadata | null = null;
   private statsAccumulator: IncrementalJourneyStats | null = null;
   private capturedSamples: CapturedSample[] = [];
@@ -511,6 +519,7 @@ export class TrackingEngine {
       this.callbackGateOpen = true;
       this.activeWatchGeneration = generation;
       this.stopInitiated = false;
+      this.providerReportedUnavailable = false;
       this.lastSampleWallTime = capturedAt;
       this.emit({
         phase: 'recording', permissionStatus, activeJourneyId: journeyId,
@@ -544,6 +553,7 @@ export class TrackingEngine {
         this.stopWatchFn = provider.startWatching(watchOptions, {
           onSample: (sample) => this.handleIncomingSample(sample, generation),
           onError: (error) => this.handleWatchError(error, generation),
+          onAvailabilityChanged: (available) => this.handleAvailabilityChanged(available, generation),
         });
       }
       await this.drainWrites();
@@ -788,7 +798,19 @@ export class TrackingEngine {
       this.callbackGateOpen = true;
       this.activeWatchGeneration = generation;
       this.stopInitiated = false;
-      this.lastSampleWallTime = now;
+      this.providerReportedUnavailable = options.isLocationAvailable === false;
+      const latestUsableForGrace =
+        latestSample !== null &&
+        validateGpsSample(latestSample) === null &&
+        latestSample.accuracy <= LIVE_GPS_MAX_ACCURACY_METERS &&
+        latestSample.timestamp <= now + LIVE_GPS_FUTURE_TOLERANCE_MS;
+      const anchorTime = latestUsableForGrace
+        ? Math.min(now, Math.max(metadata.startedAt, latestSample.timestamp))
+        : Math.min(now, metadata.startedAt);
+      this.lastSampleWallTime = this.providerReportedUnavailable ? anchorTime : now;
+      const initialSignalLost =
+        this.providerReportedUnavailable &&
+        now - this.lastSampleWallTime > AVAILABILITY_LOSS_GRACE_MS;
       this.managedWatchHandle = handle;
       this.stopWatchFn = () => handle?.dispose();
 
@@ -810,7 +832,7 @@ export class TrackingEngine {
         persistenceError: null,
         finalizationPending: false,
         error: null,
-        isSignalLost: options.isLocationAvailable === false,
+        isSignalLost: initialSignalLost,
         isTestMode: false,
       });
 
@@ -864,8 +886,15 @@ export class TrackingEngine {
       this.emit({ elapsedMs: durationMs, averageSpeedMps: durationMs > 0 ? this.state.distanceMeters / (durationMs / 1000) : null });
     }, 1000);
     this.signalWatchdogId = globalThis.setInterval(() => {
-      if (this.state.phase === 'recording' && this.now() - this.lastSampleWallTime > 18000 && !this.state.isSignalLost) this.emit({ isSignalLost: true });
-    }, 3000);
+      if (this.state.phase !== 'recording') return;
+      const silenceMs = this.now() - this.lastSampleWallTime;
+      const thresholdMs = this.providerReportedUnavailable
+        ? AVAILABILITY_LOSS_GRACE_MS
+        : SIGNAL_LOST_WATCHDOG_MS;
+      if (silenceMs > thresholdMs && !this.state.isSignalLost) {
+        this.emit({ isSignalLost: true });
+      }
+    }, this.signalWatchdogIntervalMs);
   }
   private clearTimers(): void {
     if (this.durationTimerId !== null) globalThis.clearInterval(this.durationTimerId);
@@ -885,6 +914,16 @@ export class TrackingEngine {
     const invalid = validateGpsSample(sample);
     if (invalid) {
       this.emit({ error: { code: 'INVALID_SAMPLE', message: invalid, timestamp: now } });
+      return;
+    }
+    if (sample.accuracy > LIVE_GPS_MAX_ACCURACY_METERS) {
+      this.emit({
+        error: {
+          code: 'INVALID_SAMPLE',
+          message: 'GPS measurement accuracy is too weak. Waiting for a usable position.',
+          timestamp: now,
+        },
+      });
       return;
     }
     const isInSessionManagedCatchUp =
@@ -1086,12 +1125,33 @@ export class TrackingEngine {
 
   private handleAvailabilityChanged(available: boolean, generation: number): void {
     if (!this.callbackGateOpen || generation !== this.activeWatchGeneration) return;
-    const clearTransientSignalError =
-      available && this.state.error?.code === 'POSITION_UNAVAILABLE';
-    this.emit({
-      isSignalLost: !available,
-      ...(clearTransientSignalError ? { error: null } : {}),
-    });
+    this.providerReportedUnavailable = !available;
+    const now = this.now();
+    if (available) {
+      const hasPermissionError =
+        this.state.permissionStatus === 'denied' ||
+        this.state.error?.code === 'PERMISSION_DENIED';
+      const hasProlongedSilence =
+        this.state.isSignalLost &&
+        now - this.lastSampleWallTime > SIGNAL_LOST_WATCHDOG_MS;
+      if (hasPermissionError || hasProlongedSilence) {
+        return;
+      }
+      const clearTransientSignalError =
+        this.state.error?.code === 'POSITION_UNAVAILABLE';
+      this.emit({
+        isSignalLost: false,
+        ...(clearTransientSignalError ? { error: null } : {}),
+      });
+      return;
+    }
+
+    const withinRecentValidFixGrace =
+      this.lastSampleWallTime > 0 &&
+      now - this.lastSampleWallTime <= AVAILABILITY_LOSS_GRACE_MS;
+    if (!withinRecentValidFixGrace && !this.state.isSignalLost) {
+      this.emit({ isSignalLost: true });
+    }
   }
 
   private handleWatchError(gpsError: GpsError, generation: number): void {
@@ -1422,6 +1482,7 @@ export class TrackingEngine {
     this.callbackGateOpen = false;
     this.activeWatchGeneration = null;
     this.stopInitiated = false;
+    this.providerReportedUnavailable = false;
     this.managedWatchHandle = null;
     this.seenAheadTimestamps.clear();
     this.seenNativeSampleIds.clear();
@@ -1478,6 +1539,7 @@ export class TrackingEngine {
     this.callbackGateOpen = false;
     this.activeWatchGeneration = null;
     this.stopInitiated = false;
+    this.providerReportedUnavailable = false;
     this.sessionGeneration++;
     this.managedWatchHandle = null;
     this.stopWatchFn?.();

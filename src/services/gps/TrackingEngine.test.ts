@@ -63,6 +63,10 @@ class ControllableGpsProvider implements GpsProvider {
     this.callbacks?.onSample(sample);
   }
 
+  emitAvailability(available: boolean): void {
+    this.callbacks?.onAvailabilityChanged?.(available);
+  }
+
   emitError(error: GpsError): void {
     this.callbacks?.onError(error);
   }
@@ -493,3 +497,71 @@ test('TrackingEngine continues recording normal real-time samples after receivin
     [1_800_000_000_000, 1_800_000_005_000, 1_800_000_010_000, 1_800_000_015_000]
   );
 });
+
+test('TrackingEngine ignores poor-accuracy/invalid measurements during unavailability, expires availability grace without fixes, and flags genuine prolonged silence', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const storage = new IndexedDbService(nextDbName(), new RecordingOwnership(() => locks));
+  const ownership = new RecordingOwnership(() => locks);
+  const s0 = makeSample(0, fakeNow);
+  const provider = new ControllableGpsProvider(s0);
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow,
+    signalWatchdogIntervalMs: 20,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  assert.equal(await engine.startTracking({ useTestMode: false }), true);
+  assert.equal(engine.getSnapshot().isSignalLost, false);
+
+  // 1. Transient availability(false) right after valid fix stays suppressed during 12s grace window
+  provider.emitAvailability(false);
+  assert.equal(engine.getSnapshot().isSignalLost, false);
+
+  // 2. If no valid fixes arrive before 12s grace expires (still < 18s watchdog), watchdog activates warning and keeps it active
+  fakeNow += 13_000;
+  await waitForState(engine, (snap) => snap.isSignalLost === true, 1000);
+  assert.equal(engine.getSnapshot().isSignalLost, true);
+
+  // 3. Poor accuracy (> 5000m), NaN coordinates, stale, and out-of-window future samples must NOT clear unavailable state
+  provider.emitSample({ ...makeSample(1, fakeNow - 5_000), accuracy: 9_999 });
+  assert.equal(engine.getSnapshot().error?.code, 'INVALID_SAMPLE');
+  assert.equal(engine.getSnapshot().isSignalLost, true);
+  assert.equal(engine.getSnapshot().rawSamples.length, 1);
+
+  provider.emitSample({ ...makeSample(1, fakeNow - 5_000), latitude: Number.NaN });
+  assert.equal(engine.getSnapshot().isSignalLost, true);
+  assert.equal(engine.getSnapshot().rawSamples.length, 1);
+
+  provider.emitSample(makeSample(1, fakeNow - 200_000));
+  assert.equal(engine.getSnapshot().isSignalLost, true);
+  assert.equal(engine.getSnapshot().rawSamples.length, 1);
+
+  provider.emitSample(makeSample(1, fakeNow + 60_000));
+  assert.equal(engine.getSnapshot().isSignalLost, true);
+  assert.equal(engine.getSnapshot().rawSamples.length, 1);
+
+  // 4. Valid fresh accurate measurement recovers availability and clears error
+  const s1 = makeSample(1, fakeNow - 5_000); // timestamp === fakeNow
+  provider.emitSample(s1);
+  assert.equal(engine.getSnapshot().isSignalLost, false);
+  assert.equal(engine.getSnapshot().error, null);
+  assert.equal(engine.getSnapshot().rawSamples.length, 2);
+
+  // 5. Genuine prolonged location interruption (> 18s silence without any availability=false event) still triggers warning
+  provider.emitAvailability(true);
+  fakeNow += 19_000;
+  await waitForState(engine, (snap) => snap.isSignalLost === true, 1000);
+  assert.equal(engine.getSnapshot().isSignalLost, true);
+
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.sampleCount, 2);
+});
+

@@ -170,6 +170,40 @@ object LocationSampleMapper {
         )
     }
 
+    fun hasValidCoordinates(measurement: NativeLocationMeasurement): Boolean {
+        return measurement.latitude.isFinite() &&
+            measurement.latitude in -90.0..90.0 &&
+            measurement.longitude.isFinite() &&
+            measurement.longitude in -180.0..180.0
+    }
+
+    fun isUsableForAvailability(
+        measurement: NativeLocationMeasurement,
+        nowMs: Long
+    ): Boolean {
+        if (!hasValidCoordinates(measurement)) {
+            return false
+        }
+        if (
+            !measurement.accuracyMeters.isFinite() ||
+            measurement.accuracyMeters < 0.0 ||
+            measurement.accuracyMeters > MAX_USABLE_AVAILABILITY_ACCURACY_METERS
+        ) {
+            return false
+        }
+        if (measurement.timestampMs <= 0L) {
+            return false
+        }
+        val ageMs = nowMs - measurement.timestampMs
+        if (ageMs > MAX_USABLE_AVAILABILITY_AGE_MS) {
+            return false
+        }
+        if (ageMs < -MAX_USABLE_AVAILABILITY_FUTURE_TOLERANCE_MS) {
+            return false
+        }
+        return true
+    }
+
     private fun normalizeBearing(rawBearing: Double): Double {
         val mod = rawBearing % 360.0
         return if (mod < 0.0) mod + 360.0 else mod
@@ -177,4 +211,7 @@ object LocationSampleMapper {
 
     const val DEFAULT_SAMPLE_SOURCE = "gps"
     const val UNKNOWN_ACCURACY_METERS = 9_999.0
+    const val MAX_USABLE_AVAILABILITY_ACCURACY_METERS = 5_000.0
+    const val MAX_USABLE_AVAILABILITY_AGE_MS = 120_000L
+    const val MAX_USABLE_AVAILABILITY_FUTURE_TOLERANCE_MS = 30_000L
 }

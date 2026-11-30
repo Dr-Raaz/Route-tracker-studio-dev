@@ -184,4 +184,34 @@ class LocationSampleMapperTest {
         )
         assertEquals(LocationSampleMapper.UNKNOWN_ACCURACY_METERS, nanSample.accuracyMeters, 0.0)
     }
+
+    @Test
+    fun isUsableForAvailabilityRejectsInvalidStaleFutureAndPoorAccuracyFixes() {
+        val nowMs = 1_760_000_000_000L
+        val valid = NativeLocationMeasurement(
+            latitude = 37.8049,
+            longitude = -122.4440,
+            timestampMs = nowMs - 2_000L,
+            capturedAtMs = nowMs,
+            elapsedRealtimeNanos = 50_000L,
+            accuracyMeters = 12.0,
+            altitudeMeters = null,
+            verticalAccuracyMeters = null,
+            speedMps = 1.0,
+            speedAccuracyMps = null,
+            bearingDegrees = 90.0,
+            bearingAccuracyDegrees = null,
+            provider = "fused",
+            isMock = false
+        )
+        assertTrue(LocationSampleMapper.isUsableForAvailability(valid, nowMs))
+        assertFalse(LocationSampleMapper.isUsableForAvailability(valid.copy(accuracyMeters = LocationSampleMapper.UNKNOWN_ACCURACY_METERS), nowMs))
+        assertFalse(LocationSampleMapper.isUsableForAvailability(valid.copy(accuracyMeters = 5_001.0), nowMs))
+        assertFalse(LocationSampleMapper.isUsableForAvailability(valid.copy(accuracyMeters = Double.NaN), nowMs))
+        assertFalse(LocationSampleMapper.isUsableForAvailability(valid.copy(accuracyMeters = -1.0), nowMs))
+        assertFalse(LocationSampleMapper.isUsableForAvailability(valid.copy(timestampMs = nowMs - 120_001L), nowMs))
+        assertFalse(LocationSampleMapper.isUsableForAvailability(valid.copy(timestampMs = nowMs + 30_001L), nowMs))
+        assertFalse(LocationSampleMapper.isUsableForAvailability(valid.copy(latitude = 91.0), nowMs))
+        assertFalse(LocationSampleMapper.isUsableForAvailability(valid.copy(longitude = Double.NaN), nowMs))
+    }
 }
