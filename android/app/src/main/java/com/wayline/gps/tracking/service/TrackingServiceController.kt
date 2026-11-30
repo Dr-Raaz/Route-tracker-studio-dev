@@ -918,6 +918,8 @@ class TrackingServiceController(
                         result.totalSessionSampleCount
                     } ?: return@launch
 
+                    val measurementUsableForAvailability =
+                        LocationSampleMapper.isUsableForAvailability(measurement, clockMs())
                     var shouldNotify = false
                     var availableNow = true
                     synchronized(stateLock) {
@@ -930,19 +932,22 @@ class TrackingServiceController(
                     if (shouldNotify) {
                         stateRegistry.update { state ->
                             if (state.activeSessionId == targetSessionId) {
-                                availableNow = true
+                                availableNow = if (measurementUsableForAvailability) {
+                                    true
+                                } else {
+                                    state.isLocationAvailable
+                                }
+                                val updatedError = when (state.lastError) {
+                                    is TrackingServiceError.PersistenceFailure -> null
+                                    is TrackingServiceError.LocationEngineFailure ->
+                                        if (measurementUsableForAvailability) null else state.lastError
+                                    else -> state.lastError
+                                }
                                 state.copy(
                                     sampleCount = updatedCount,
                                     lastSampleTimestampMs = measurement.timestampMs,
-                                    isLocationAvailable = true,
-                                    lastError = if (
-                                        state.lastError is TrackingServiceError.PersistenceFailure ||
-                                        state.lastError is TrackingServiceError.LocationEngineFailure
-                                    ) {
-                                        null
-                                    } else {
-                                        state.lastError
-                                    }
+                                    isLocationAvailable = availableNow,
+                                    lastError = updatedError
                                 )
                             } else {
                                 availableNow = state.isLocationAvailable

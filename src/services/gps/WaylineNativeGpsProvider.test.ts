@@ -1680,7 +1680,36 @@ test('WaylineNativeGpsProvider forwards location availability changes and finali
   assert.equal(await engine.startTracking({ useTestMode: false, customName: 'Revoked Permission Run' }), true);
   const sessionId = engine.getSnapshot().activeJourneyId!;
 
-  // GPS signal becomes temporarily unavailable then recovers
+  // Immediate transient availability(false) right after valid initial fix must not falsely flag signal loss
+  plugin.emitState({
+    phase: 'recording',
+    activeSessionId: sessionId,
+    sampleCount: 0,
+    lastSampleTimestampMs: null,
+    isLocationAvailable: false,
+    lastError: null,
+  });
+  assert.equal(engine.getSnapshot().isSignalLost, false);
+
+  // If no valid measurement arrives past the grace window while unavailable, signal loss activates and recovers on availability=true
+  fakeNow += 13_000;
+  plugin.emitState({
+    phase: 'recording',
+    activeSessionId: sessionId,
+    sampleCount: 0,
+    lastSampleTimestampMs: null,
+    isLocationAvailable: false,
+    lastError: null,
+  });
+  // Re-emit availability transition once past grace window to verify immediate signal-loss activation
+  plugin.emitState({
+    phase: 'recording',
+    activeSessionId: sessionId,
+    sampleCount: 0,
+    lastSampleTimestampMs: null,
+    isLocationAvailable: true,
+    lastError: null,
+  });
   plugin.emitState({
     phase: 'recording',
     activeSessionId: sessionId,
@@ -2588,6 +2617,224 @@ test('Regression 6: cancelling start during requesting-permission waits for nati
   assert.equal(activeJourneyAlert.persistedCount, 0);
   assert.equal(activeJourneyAlert.receivedCount, 1);
   assert.equal(activeJourneyAlert.showRetryButton, true);
+});
+
+test('Regression 7: Play Services LocationAvailability(false) at startup and between valid native fixes never flashes false signal loss or duplicates samples', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const ownership = new RecordingOwnership(() => locks);
+  const storage = new IndexedDbService(nextDbName(), ownership);
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  const observedSignalLost: boolean[] = [];
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    pollIntervalMs: 25,
+    pageLimit: 50,
+    now: () => fakeNow,
+  });
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow,
+    signalWatchdogIntervalMs: 25,
+  });
+  const unsub = engine.subscribe((snap) => {
+    if (snap.phase === 'recording') {
+      observedSignalLost.push(snap.isSignalLost);
+    }
+  });
+  t.after(() => {
+    unsub();
+    engine.cleanup();
+    storage.close();
+  });
+
+  // Simulate Play Services immediately emitting onLocationAvailability(false) during startup while OS location stays enabled
+  plugin.onStartTracking = (options) => {
+    plugin.samplesBySession.set(options.sessionId, []);
+    plugin.state = {
+      phase: 'recording',
+      activeSessionId: options.sessionId,
+      sampleCount: 0,
+      lastSampleTimestampMs: null,
+      isLocationAvailable: false,
+      lastError: null,
+    };
+    plugin.emitState(plugin.state);
+    return {
+      dispatched: true,
+      started: true,
+      alreadyActive: false,
+      outcome: 'dispatched',
+      sessionId: options.sessionId,
+      sessionName: options.sessionName ?? 'GPS Journey',
+      state: { ...plugin.state },
+    };
+  };
+
+  assert.equal(await engine.startTracking({ useTestMode: false, customName: 'No False Warning' }), true);
+  const sessionId = engine.getSnapshot().activeJourneyId!;
+  assert.equal(engine.getSnapshot().isSignalLost, false);
+
+  // Valid measurements continue arriving every 5s even while availability keeps flipping/staying false
+  for (let i = 1; i <= 4; i += 1) {
+    fakeNow += 5_000;
+    plugin.pushSample(sessionId, makePersistedSample(i, sessionId, fakeNow, i));
+    plugin.emitState({
+      phase: 'recording',
+      activeSessionId: sessionId,
+      sampleCount: i,
+      lastSampleTimestampMs: fakeNow,
+      isLocationAvailable: false,
+      lastError: null,
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    plugin.emitState({
+      phase: 'recording',
+      activeSessionId: sessionId,
+      sampleCount: i,
+      lastSampleTimestampMs: fakeNow,
+      isLocationAvailable: true,
+      lastError: null,
+    });
+    plugin.emitState({
+      phase: 'recording',
+      activeSessionId: sessionId,
+      sampleCount: i,
+      lastSampleTimestampMs: fakeNow,
+      isLocationAvailable: false,
+      lastError: null,
+    });
+    await new Promise((r) => setTimeout(r, 40));
+  }
+
+  assert.equal(engine.getSnapshot().rawSamples.length, 5);
+  assert.equal(engine.getSnapshot().persistedSampleCount, 5);
+  assert.equal(engine.getSnapshot().isSignalLost, false);
+  assert.equal(observedSignalLost.every((flag) => flag === false), true);
+
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.sampleCount, 5);
+});
+
+test('Regression 8: genuine LocationServicesDisabled at startup surfaces immediately and invalid native samples do not clear unavailable warning until a valid fix arrives', async (t) => {
+  let fakeNow = 1_800_000_000_000;
+  const locks = new TestLockManager();
+  const ownership = new RecordingOwnership(() => locks);
+  const storage = new IndexedDbService(nextDbName(), ownership);
+  const plugin = new FakeWaylineTrackingPlugin();
+
+  const provider = new WaylineNativeGpsProvider({
+    plugin,
+    isNativePlatform: () => true,
+    isAndroidPlatform: () => true,
+    initialPositionFetcher: async () => makeSample(0, fakeNow),
+    pollIntervalMs: 25,
+    pageLimit: 50,
+    now: () => fakeNow,
+  });
+  const engine = new TrackingEngine({
+    storage,
+    ownership,
+    liveProvider: provider,
+    now: () => fakeNow,
+    signalWatchdogIntervalMs: 20,
+  });
+  t.after(() => {
+    engine.cleanup();
+    storage.close();
+  });
+
+  // Native service reports LocationServicesDisabled (LOCATION_ENGINE_FAILURE) right at start
+  plugin.onStartTracking = (options) => {
+    plugin.samplesBySession.set(options.sessionId, []);
+    plugin.state = {
+      phase: 'recording',
+      activeSessionId: options.sessionId,
+      sampleCount: 0,
+      lastSampleTimestampMs: null,
+      isLocationAvailable: false,
+      lastError: {
+        code: 'LOCATION_ENGINE_FAILURE',
+        message: 'Device location services are currently disabled.',
+      },
+    };
+    return {
+      dispatched: true,
+      started: true,
+      alreadyActive: false,
+      outcome: 'dispatched',
+      sessionId: options.sessionId,
+      sessionName: options.sessionName ?? 'GPS Journey',
+      state: { ...plugin.state },
+    };
+  };
+
+  assert.equal(await engine.startTracking({ useTestMode: false, customName: 'Disabled Location Run' }), true);
+  const sessionId = engine.getSnapshot().activeJourneyId!;
+
+  // UI warning + error align immediately with native notification Location services unavailable
+  assert.equal(engine.getSnapshot().isSignalLost, true);
+  assert.equal(engine.getSnapshot().error?.code, 'POSITION_UNAVAILABLE');
+  assert.equal(engine.getSnapshot().error?.nativeCode, 'LOCATION_ENGINE_FAILURE');
+
+  // Poor accuracy (9999m unknown sentinel) and stale sample from Room do NOT clear unavailable state
+  fakeNow += 5_000;
+  plugin.pushSample(sessionId, {
+    ...makePersistedSample(1, sessionId, fakeNow, 0),
+    accuracy: 9_999,
+  });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(engine.getSnapshot().isSignalLost, true);
+  assert.equal(engine.getSnapshot().rawSamples.length, 1);
+
+  plugin.pushSample(sessionId, makePersistedSample(2, sessionId, fakeNow - 200_000, 1));
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(engine.getSnapshot().isSignalLost, true);
+  assert.equal(engine.getSnapshot().rawSamples.length, 1);
+
+  // Valid fresh accurate measurement restores availability cleanly
+  fakeNow += 5_000;
+  plugin.pushSample(sessionId, makePersistedSample(3, sessionId, fakeNow, 2));
+  plugin.emitState({
+    phase: 'recording',
+    activeSessionId: sessionId,
+    sampleCount: 3,
+    lastSampleTimestampMs: fakeNow,
+    isLocationAvailable: true,
+    lastError: null,
+  });
+  await new Promise((r) => setTimeout(r, 60));
+
+  assert.equal(engine.getSnapshot().isSignalLost, false);
+  assert.equal(engine.getSnapshot().error, null);
+  assert.equal(engine.getSnapshot().rawSamples.length, 2);
+
+  // Subsequent unavailability without new fixes expires grace window automatically via watchdog and stays active
+  plugin.emitState({
+    phase: 'recording',
+    activeSessionId: sessionId,
+    sampleCount: 3,
+    lastSampleTimestampMs: fakeNow,
+    isLocationAvailable: false,
+    lastError: null,
+  });
+  assert.equal(engine.getSnapshot().isSignalLost, false);
+  fakeNow += 13_000;
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(engine.getSnapshot().isSignalLost, true);
+
+  const saved = await engine.stopTracking();
+  assert.ok(saved);
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.sampleCount, 2);
 });
 
 

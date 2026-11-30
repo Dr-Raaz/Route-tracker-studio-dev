@@ -2451,6 +2451,76 @@ class TrackingServiceControllerTest {
         }
     }
 
+    @Test
+    fun invalidStaleAndPoorAccuracyFixesDoNotClearUnavailableStateAndAvailabilityFlipsDoNotDuplicateSamples() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val settings = FakeSettings(enabled = false)
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), settings, clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val notificationUpdates = mutableListOf<Triple<String?, Int, Boolean>>()
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            onNotificationUpdate = { sessionName, count, available ->
+                notificationUpdates.add(Triple(sessionName, count, available))
+            },
+            clockMs = { now }
+        )
+
+        try {
+            assertTrue(
+                controller.startSession(
+                    TrackingStartRequest("jrn-invalid-unavail", "Invalid Availability Guard")
+                ) is SessionStartOutcome.Started
+            )
+            assertFalse(TrackingServiceStateRegistry.current().isLocationAvailable)
+            assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.LocationEngineFailure)
+
+            // Poor/unknown accuracy (9999m) and stale (>120s) fixes must NOT restore availability or clear LocationEngineFailure
+            now += 5_000L
+            gateway.emitSample(37.801, -122.401, now, accuracyMeters = LocationSampleMapper.UNKNOWN_ACCURACY_METERS)
+            advanceUntilIdle()
+            assertFalse(TrackingServiceStateRegistry.current().isLocationAvailable)
+            assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.LocationEngineFailure)
+            assertFalse(notificationUpdates.last().third)
+
+            gateway.emitSample(37.802, -122.402, now - 200_000L, accuracyMeters = 5.0)
+            advanceUntilIdle()
+            assertFalse(TrackingServiceStateRegistry.current().isLocationAvailable)
+            assertTrue(TrackingServiceStateRegistry.current().lastError is TrackingServiceError.LocationEngineFailure)
+            assertFalse(notificationUpdates.last().third)
+
+            // Valid fresh accurate fix recovers availability & clears LocationEngineFailure
+            settings.enabled = true
+            now += 5_000L
+            gateway.emitSample(37.803, -122.403, now, accuracyMeters = 6.0)
+            advanceUntilIdle()
+            assertTrue(TrackingServiceStateRegistry.current().isLocationAvailable)
+            assertNull(TrackingServiceStateRegistry.current().lastError)
+            assertTrue(notificationUpdates.last().third)
+
+            // Availability flaps do not create duplicate persisted samples
+            gateway.emitAvailability(false)
+            gateway.emitAvailability(true)
+            gateway.emitAvailability(false)
+            now += 5_000L
+            gateway.emitSample(37.804, -122.404, now, accuracyMeters = 6.0)
+            advanceUntilIdle()
+
+            assertEquals(4, repository.getSamplesForSession("jrn-invalid-unavail").size)
+            assertTrue(TrackingServiceStateRegistry.current().isLocationAvailable)
+            assertTrue(controller.stopSession(TrackingSessionStatus.COMPLETED) is SessionStopOutcome.Stopped)
+        } finally {
+            controllerScope.cancel()
+        }
+    }
+
     private class FakePermissions(var granted: Boolean) : LocationPermissionChecker {
         override fun hasLocationPermission(): Boolean = granted
     }
@@ -2494,7 +2564,12 @@ class TrackingServiceControllerTest {
             )
         }
 
-        fun emitSample(lat: Double, lng: Double, timestampMs: Long) {
+        fun emitSample(
+            lat: Double,
+            lng: Double,
+            timestampMs: Long,
+            accuracyMeters: Double = 5.0
+        ) {
             onLocationsCb?.invoke(
                 listOf(
                     NativeLocationMeasurement(
@@ -2503,7 +2578,7 @@ class TrackingServiceControllerTest {
                         timestampMs = timestampMs,
                         capturedAtMs = timestampMs,
                         elapsedRealtimeNanos = 50_000L,
-                        accuracyMeters = 5.0,
+                        accuracyMeters = accuracyMeters,
                         altitudeMeters = 12.0,
                         verticalAccuracyMeters = 2.0,
                         speedMps = 2.5,
