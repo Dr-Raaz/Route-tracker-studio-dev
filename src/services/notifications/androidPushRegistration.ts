@@ -5,6 +5,7 @@ import type { Database } from '../supabase/database.types';
 interface WaylinePushPlugin {
   requestPermission(): Promise<{ granted: boolean }>;
   getToken(): Promise<{ token: string }>;
+  getLaunchNotification(): Promise<{ type?: string; conversationId?: string; sessionId?: string }>;
 }
 
 const WaylinePush = registerPlugin<WaylinePushPlugin>('WaylinePush');
@@ -42,5 +43,17 @@ export async function unregisterAndroidPushDevice(
     await client.from('push_devices').delete().eq('user_id', userId).eq('token', token);
   } catch {
     // Sign-out must not fail because push-token cleanup is temporarily unavailable.
+  }
+}
+
+export async function consumeAndroidPushLaunchNotification(): Promise<{
+  type?: string;
+  conversationId?: string;
+  sessionId?: string;
+} | null> {
+  try {
+    return await WaylinePush.getLaunchNotification();
+  } catch {
+    return null;
   }
 }
