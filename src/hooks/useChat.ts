@@ -35,6 +35,7 @@ import type {
   LocationShareInvalidationEvent,
 } from '../services/realtime/userRealtimeChannel';
 import { supabaseClient } from '../services/supabase/client';
+import { requestPushNotification } from '../services/notifications/pushNotificationService';
 import {
   applyLatestMessagesPage,
   applyOlderMessagesPage,
@@ -492,6 +493,7 @@ export function useChat(
       try {
         const sent = await sendChatMessage(client, conversationId, rawBody, replyToMessageId);
         if (generation !== generationRef.current) return false;
+        void requestPushNotification(client, { kind: 'chat_message', message_id: sent.id });
 
         setThreadsById((prev) => {
           const thread = prev[conversationId];
@@ -617,6 +619,9 @@ export function useChat(
     try {
       const result = await requestLocationShareRpc(client, currentConversation.peerUserId);
       if (generation !== generationRef.current) return null;
+      if (result.outcome === 'created') {
+        void requestPushNotification(client, { kind: 'location_request', session_id: result.sessionId });
+      }
 
       await Promise.all([
         refreshLocationShareSessions(),
