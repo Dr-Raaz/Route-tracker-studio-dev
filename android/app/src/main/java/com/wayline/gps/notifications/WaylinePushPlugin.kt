@@ -66,6 +66,22 @@ class WaylinePushPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun getLaunchNotification(call: PluginCall) {
+        val intent = activity.intent
+        val extras = intent?.extras
+        val result = JSObject()
+        if (extras != null) {
+            extras.getString("wayline_notification_type")?.let { result.put("type", it) }
+            extras.getString("wayline_conversation_id")?.let { result.put("conversationId", it) }
+            extras.getString("wayline_location_session_id")?.let { result.put("sessionId", it) }
+            intent.removeExtra("wayline_notification_type")
+            intent.removeExtra("wayline_conversation_id")
+            intent.removeExtra("wayline_location_session_id")
+        }
+        call.resolve(result)
+    }
+
+    @PluginMethod
     fun getToken(call: PluginCall) {
         FirebaseMessaging.getInstance().token
             .addOnSuccessListener { token ->
