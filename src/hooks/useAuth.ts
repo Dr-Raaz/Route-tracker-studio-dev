@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import type { ProfileRow } from '../services/supabase/database.types';
 import { supabaseClient, supabaseConfigurationError } from '../services/supabase/client';
 import {
@@ -13,6 +14,7 @@ import {
 } from '../services/auth/authService';
 import { createAuthSessionController, type AuthSessionController } from '../services/auth/authSession';
 import { authReducer, createInitialAuthState } from '../services/auth/authState';
+import { registerAndroidPushDevice } from '../services/notifications/androidPushRegistration';
 
 export function useAuth() {
   const [state, dispatch] = useReducer(
@@ -54,6 +56,30 @@ export function useAuth() {
       authListener.subscription.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (
+      state.phase !== 'authenticated' ||
+      !state.userId ||
+      !Capacitor.isNativePlatform() ||
+      Capacitor.getPlatform() !== 'android' ||
+      !supabaseClient
+    ) {
+      return;
+    }
+
+    let active = true;
+    void registerAndroidPushDevice(supabaseClient, state.userId, () => active).catch((error) => {
+      // Push registration is best-effort and must never block or invalidate sign-in.
+      if (active) {
+        console.warn('[push] Android device registration failed.', error);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [state.phase, state.userId]);
 
   const runAction = useCallback(async (operation: (client: NonNullable<typeof supabaseClient>) => Promise<void>) => {
     if (!supabaseClient || actionInFlight.current) return false;
