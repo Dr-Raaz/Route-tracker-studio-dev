@@ -104,7 +104,7 @@ jobs:
 
       - name: Verify release APK signing certificate
         env:
-          EXPECTED_CERT_SHA256: 61E44C03530B58D4D9396D18BE3B39070E78C1ABEDE3872C85BB6F52C999B4
+          EXPECTED_CERT_SHA256: 61E44C03530B58D4D9396D9618BE3B39070E78C1ABEDE3872C85BB6F52C999B4
         run: |
           APK="android/app/build/outputs/apk/release/app-release.apk"
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
