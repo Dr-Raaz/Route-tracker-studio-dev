@@ -26,6 +26,7 @@ import com.wayline.gps.tracking.location.LocationClientSubscription
 import com.wayline.gps.tracking.location.LocationEngineConfig
 import com.wayline.gps.tracking.location.LocationPermissionChecker
 import com.wayline.gps.tracking.location.LocationSettingsInspector
+import com.wayline.gps.tracking.location.LocationSampleMapper
 import com.wayline.gps.tracking.location.NativeLocationMeasurement
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
