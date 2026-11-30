@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - android-apk-test-v2
-      - feature/fcm-push-notifications
   workflow_dispatch:
 
 permissions:
