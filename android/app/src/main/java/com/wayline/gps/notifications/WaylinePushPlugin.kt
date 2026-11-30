@@ -1,6 +1,9 @@
 package com.wayline.gps.notifications
 
 import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -20,6 +23,24 @@ import com.google.firebase.messaging.FirebaseMessaging
     ]
 )
 class WaylinePushPlugin : Plugin() {
+    override fun load() {
+        super.load()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (manager.getNotificationChannel("wayline_messages") == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        "wayline_messages",
+                        "Messages and requests",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Chat messages, friend requests, and location requests"
+                    }
+                )
+            }
+        }
+    }
+
     @PluginMethod
     fun requestPermission(call: PluginCall) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
