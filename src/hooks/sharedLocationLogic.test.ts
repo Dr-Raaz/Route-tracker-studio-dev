@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { GpsSample } from '../types/gps';
 import {
+  composeSharedLocationErrorMessages,
   computeMaxAcceptedAtMs,
   createPublishSampleTrackerState,
+  deriveSharedLocationOverlayNotice,
   evaluatePublishSample,
+  INITIAL_SHARED_LOCATION_DIAGNOSTICS,
   recordPublishedSample,
   shouldPollPauseStates,
   shouldPollSharedLocationViewer,
@@ -174,4 +177,96 @@ test('viewer polling is gated to open visible map while publishing remains activ
     shouldPublishSharedLocation({ hasCurrentUser: true, unpausedSessionCount: 0 }),
     false
   );
+});
+
+test('composeSharedLocationErrorMessages surfaces distinct GPS, publish, retrieval, and pause failures without masking', () => {
+  const combined = composeSharedLocationErrorMessages({
+    gpsError: null,
+    publishError: {
+      message: 'Location sharing hit a server database function error.',
+      diagnosticTag: 'publish_live_location · 42702',
+    },
+    retrievalError: {
+      message: 'Location sharing setup is incomplete on the server.',
+      diagnosticTag: 'get_live_locations · PGRST202',
+    },
+    pauseError: {
+      message: 'Location sharing setup is incomplete on the server.',
+      diagnosticTag: 'get_location_share_pause_states · PGRST202',
+    },
+  });
+
+  assert.ok(combined);
+  assert.match(combined, /publish_live_location · 42702/);
+  assert.match(combined, /get_live_locations · PGRST202/);
+  assert.match(combined, /get_location_share_pause_states · PGRST202/);
+
+  assert.equal(
+    composeSharedLocationErrorMessages({
+      gpsError: null,
+      publishError: null,
+      retrievalError: null,
+      pauseError: null,
+    }),
+    null
+  );
+});
+
+test('deriveSharedLocationOverlayNotice distinguishes upload error, retrieval error, and clean empty rows', () => {
+  const uploadFailed = deriveSharedLocationOverlayNotice({
+    isLoading: false,
+    isOwnLocationPaused: false,
+    permissionStatus: 'granted',
+    diagnostics: {
+      ...INITIAL_SHARED_LOCATION_DIAGNOSTICS,
+      gpsStage: 'active',
+      publishStage: 'failed',
+      publishError: {
+        message: 'Location sharing hit a server database function error.',
+        diagnosticTag: 'publish_live_location · 42702',
+      },
+      retrievalStage: 'empty',
+      hasCompletedInitialRead: true,
+    },
+  });
+  assert.equal(uploadFailed.tone, 'error');
+  assert.equal(uploadFailed.title, 'Could not upload your location');
+  assert.match(uploadFailed.description, /publish_live_location · 42702/);
+
+  const readFailed = deriveSharedLocationOverlayNotice({
+    isLoading: false,
+    isOwnLocationPaused: false,
+    permissionStatus: 'granted',
+    diagnostics: {
+      ...INITIAL_SHARED_LOCATION_DIAGNOSTICS,
+      gpsStage: 'active',
+      publishStage: 'succeeded',
+      retrievalStage: 'failed',
+      retrievalError: {
+        message: 'The location-sharing server returned an internal error.',
+        diagnosticTag: 'get_live_locations · HTTP 500',
+      },
+      hasCompletedInitialRead: false,
+    },
+  });
+  assert.equal(readFailed.tone, 'error');
+  assert.equal(readFailed.title, 'Could not load shared locations');
+  assert.match(readFailed.description, /get_live_locations · HTTP 500/);
+
+  const cleanEmpty = deriveSharedLocationOverlayNotice({
+    isLoading: false,
+    isOwnLocationPaused: false,
+    permissionStatus: 'granted',
+    diagnostics: {
+      ...INITIAL_SHARED_LOCATION_DIAGNOSTICS,
+      gpsStage: 'active',
+      publishStage: 'succeeded',
+      retrievalStage: 'empty',
+      hasCompletedInitialRead: true,
+    },
+  });
+  assert.equal(cleanEmpty.tone, 'waiting');
+  assert.equal(cleanEmpty.title, 'Waiting for locations');
+  assert.match(cleanEmpty.description, /Your location uploaded; waiting for your friend/i);
+  assert.match(cleanEmpty.description, /Server returned no published coordinates/i);
 });

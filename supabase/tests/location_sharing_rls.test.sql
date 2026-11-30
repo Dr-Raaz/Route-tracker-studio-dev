@@ -4,7 +4,7 @@ set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(88);
+select plan(93);
 
 -- Seed verified users with profiles, one verified user without a profile, and one unverified user.
 insert into auth.users (
@@ -660,8 +660,46 @@ select ok(
   and pg_catalog.pg_get_functiondef('public.end_location_share(uuid)'::regprocedure) like '%pg_advisory_xact_lock%'
   and pg_catalog.pg_get_functiondef('public.extend_location_share(uuid)'::regprocedure) like '%pg_advisory_xact_lock%'
   and pg_catalog.pg_get_functiondef('public.publish_live_location(uuid, double precision, double precision, double precision, double precision, double precision, timestamptz)'::regprocedure) like '%pg_advisory_xact_lock%'
+  and pg_catalog.pg_get_functiondef('public.set_location_share_paused(uuid, boolean)'::regprocedure) like '%pg_advisory_xact_lock%'
   and pg_catalog.pg_get_functiondef('public.remove_friend(uuid)'::regprocedure) like '%pg_advisory_xact_lock%',
   '88: realtime invalidation payloads exclude coordinates and all mutating RPCs share canonical pair advisory locks'
+);
+
+-- 89-93: Pause-state RPC ambiguity/trigger regression tests
+set local role authenticated;
+set local request.jwt.claim.sub = '40000000-0000-4000-8000-000000000001';
+
+select is(
+  public.set_location_share_paused((select ac_session_id from loc_test_ids), true),
+  true,
+  '89: Alice pauses active Alice-Charlie session without ON CONFLICT session_id ambiguity'
+);
+
+select is(
+  (
+    select is_paused
+    from public.get_location_share_pause_states((select ac_session_id from loc_test_ids))
+    where user_id = '40000000-0000-4000-8000-000000000001'
+  ),
+  true,
+  '90: get_location_share_pause_states reflects Alice paused=true'
+);
+
+select throws_ok(
+  $$select public.publish_live_location((select ac_session_id from loc_test_ids), 37.835, -122.435, 5.0, null, null, pg_catalog.clock_timestamp())$$,
+  '55000', null,
+  '91: publishing while paused is rejected with SQLSTATE 55000'
+);
+
+select is(
+  public.set_location_share_paused((select ac_session_id from loc_test_ids), false),
+  true,
+  '92: Alice resumes active Alice-Charlie session via repeated upsert without ON CONFLICT ambiguity'
+);
+
+select ok(
+  public.publish_live_location((select ac_session_id from loc_test_ids), 37.836, -122.436, 5.0, null, null, pg_catalog.clock_timestamp()) is not null,
+  '93: Alice publishes live location after resuming without ON CONFLICT ambiguity'
 );
 
 select * from finish();

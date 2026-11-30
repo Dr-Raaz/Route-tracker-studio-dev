@@ -11,6 +11,11 @@ import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import type { ThemeMode } from '../../types/settings';
 import type { GpsPermissionStatus } from '../../types/gps';
 import type { LiveLocation, LocationShareSession } from '../../services/locationSharing/locationSharingService';
+import {
+  deriveSharedLocationOverlayNotice,
+  INITIAL_SHARED_LOCATION_DIAGNOSTICS,
+  type SharedLocationDiagnostics,
+} from '../../hooks/sharedLocationLogic';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import {
   formatLocationFreshnessLabel,
@@ -26,7 +31,7 @@ import {
 
 setWorkerUrl(maplibreWorkerUrl);
 
-interface SharedLocationMapProps {
+export interface SharedLocationMapProps {
   theme: ThemeMode;
   currentUserId: string;
   session: LocationShareSession;
@@ -35,6 +40,7 @@ interface SharedLocationMapProps {
   isPublishing: boolean;
   permissionStatus?: GpsPermissionStatus;
   error: string | null;
+  diagnostics?: SharedLocationDiagnostics;
   isEnding?: boolean;
   onEndLocationShare?: (sessionId: string) => Promise<unknown>;
   pauseStates?: Record<string, boolean>;
@@ -128,6 +134,7 @@ export function SharedLocationMap({
   isPublishing,
   permissionStatus = 'unknown',
   error,
+  diagnostics = INITIAL_SHARED_LOCATION_DIAGNOSTICS,
   isEnding = false,
   onEndLocationShare,
   pauseStates = {},
@@ -552,13 +559,41 @@ export function SharedLocationMap({
         <button type="button" onClick={fitAll} className="absolute right-3 top-3 z-10 w-11 h-11 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-md flex items-center justify-center" aria-label="Fit all shared locations">
           <Crosshair className="w-5 h-5 text-blue-600 dark:text-blue-400" />
         </button>
-        {locations.length === 0 && (
-          <div className="absolute inset-x-5 top-1/2 -translate-y-1/2 z-10 mx-auto max-w-xs p-4 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-white/10 shadow-xl text-center">
-            {isLoading ? <Loader2 className="w-6 h-6 animate-spin mx-auto text-blue-600" /> : <MapPin className="w-6 h-6 mx-auto text-slate-400" />}
-            <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">{isLoading ? 'Finding shared locations…' : 'Waiting for locations'}</p>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Both people need to allow location access while this sharing session is active.</p>
-          </div>
-        )}
+        {locations.length === 0 && (() => {
+          const overlay = deriveSharedLocationOverlayNotice({
+            isLoading,
+            isOwnLocationPaused,
+            permissionStatus,
+            diagnostics,
+          });
+          return (
+            <div
+              className="absolute inset-x-5 top-1/2 -translate-y-1/2 z-10 mx-auto max-w-xs p-4 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-white/10 shadow-xl text-center"
+              data-testid="shared-map-empty-overlay"
+            >
+              {overlay.tone === 'loading' ? (
+                <Loader2 className="w-6 h-6 animate-spin mx-auto text-blue-600" />
+              ) : (
+                <MapPin
+                  className={`w-6 h-6 mx-auto ${
+                    overlay.tone === 'error' ? 'text-rose-500' : 'text-slate-400'
+                  }`}
+                />
+              )}
+              <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">{overlay.title}</p>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{overlay.description}</p>
+              {overlay.details.length > 1 && (
+                <div className="mt-1.5 space-y-1">
+                  {overlay.details.slice(1).map((detail) => (
+                    <p key={detail} className="text-[11px] text-rose-600 dark:text-rose-300">
+                      {detail}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       <footer className="shrink-0 p-3 pb-[max(12px,env(safe-area-inset-bottom))] bg-white/90 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200 dark:border-white/10 space-y-2">
@@ -577,11 +612,17 @@ export function SharedLocationMap({
               capturedAt={ownLocation?.capturedAt}
               pausedText={isOwnLocationPaused ? 'Paused · last position' : undefined}
               fallbackText={
-                permissionStatus === 'denied'
+                permissionStatus === 'denied' || diagnostics.gpsStage === 'permission_denied'
                   ? 'Location permission needed'
-                  : isPublishing
-                    ? 'Waiting for GPS…'
-                    : 'No location yet'
+                  : diagnostics.gpsError
+                    ? diagnostics.gpsError.message
+                    : diagnostics.publishError
+                      ? `Upload failed (${diagnostics.publishError.diagnosticTag ?? 'error'})`
+                      : diagnostics.gpsStage === 'active' && isPublishing
+                        ? 'Uploading GPS fix…'
+                        : isPublishing
+                          ? 'Acquiring GPS…'
+                          : 'No location yet'
               }
               className="text-[10px] text-blue-700/80 dark:text-blue-300/80 truncate"
             />
@@ -590,12 +631,47 @@ export function SharedLocationMap({
             <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 truncate">{peerName}</p>
             <LocationFreshnessText
               capturedAt={peerLocation?.capturedAt}
-              fallbackText="Waiting for their GPS…"
+              fallbackText={
+                diagnostics.retrievalError
+                  ? `Fetch failed (${diagnostics.retrievalError.diagnosticTag ?? 'error'})`
+                  : diagnostics.retrievalStage === 'empty'
+                    ? 'No peer coordinates yet'
+                    : 'Waiting for their GPS…'
+              }
               className="text-[10px] text-emerald-700/80 dark:text-emerald-300/80 truncate"
             />
           </div>
         </div>
-        {error && <p role="status" className="text-[11px] text-rose-600 dark:text-rose-300">{error}</p>}
+        {(diagnostics.gpsError || diagnostics.publishError || diagnostics.retrievalError || diagnostics.pauseError) ? (
+          <div role="status" className="space-y-1" data-testid="shared-map-stage-errors">
+            {diagnostics.gpsError && (
+              <p className="text-[11px] text-rose-600 dark:text-rose-300">
+                GPS: {diagnostics.gpsError.message}
+                {diagnostics.gpsError.diagnosticTag ? ` (${diagnostics.gpsError.diagnosticTag})` : ''}
+              </p>
+            )}
+            {diagnostics.publishError && (
+              <p className="text-[11px] text-rose-600 dark:text-rose-300">
+                Upload: {diagnostics.publishError.message}
+                {diagnostics.publishError.diagnosticTag ? ` (${diagnostics.publishError.diagnosticTag})` : ''}
+              </p>
+            )}
+            {diagnostics.retrievalError && (
+              <p className="text-[11px] text-rose-600 dark:text-rose-300">
+                Fetch: {diagnostics.retrievalError.message}
+                {diagnostics.retrievalError.diagnosticTag ? ` (${diagnostics.retrievalError.diagnosticTag})` : ''}
+              </p>
+            )}
+            {diagnostics.pauseError && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                Pause sync: {diagnostics.pauseError.message}
+                {diagnostics.pauseError.diagnosticTag ? ` (${diagnostics.pauseError.diagnosticTag})` : ''}
+              </p>
+            )}
+          </div>
+        ) : (
+          error && <p role="status" className="text-[11px] text-rose-600 dark:text-rose-300">{error}</p>
+        )}
       </footer>
       <div aria-hidden={!chatOpen} className={`fixed inset-0 z-[140] bg-slate-950/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-2 transition-opacity duration-300 ease-out ${chatOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`} onMouseDown={(event) => { if (event.target === event.currentTarget) setChatOpen(false); }}>
         <section className={`w-full max-w-lg max-h-[78dvh] rounded-3xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 shadow-2xl flex flex-col origin-bottom sm:origin-center transition-[opacity,transform] duration-300 ease-out ${chatOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-5 scale-[0.97]'}`}>

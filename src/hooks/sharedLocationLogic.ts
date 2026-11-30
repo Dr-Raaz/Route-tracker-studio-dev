@@ -165,3 +165,176 @@ export function shouldPublishSharedLocation(params: {
 }): boolean {
   return params.hasCurrentUser && params.unpausedSessionCount > 0;
 }
+
+export type SharedLocationGpsStage =
+  | 'idle'
+  | 'acquiring'
+  | 'active'
+  | 'permission_denied'
+  | 'signal_unavailable';
+
+export type SharedLocationPublishStage =
+  | 'idle'
+  | 'paused'
+  | 'waiting_for_gps'
+  | 'publishing'
+  | 'succeeded'
+  | 'failed';
+
+export type SharedLocationRetrievalStage =
+  | 'idle'
+  | 'loading'
+  | 'empty'
+  | 'succeeded'
+  | 'failed';
+
+export interface SharedLocationStageError {
+  message: string;
+  diagnosticTag: string | null;
+}
+
+export interface SharedLocationDiagnostics {
+  gpsStage: SharedLocationGpsStage;
+  gpsError: SharedLocationStageError | null;
+  publishStage: SharedLocationPublishStage;
+  publishError: SharedLocationStageError | null;
+  retrievalStage: SharedLocationRetrievalStage;
+  retrievalError: SharedLocationStageError | null;
+  pauseError: SharedLocationStageError | null;
+  hasCompletedInitialRead: boolean;
+}
+
+export const INITIAL_SHARED_LOCATION_DIAGNOSTICS: SharedLocationDiagnostics = {
+  gpsStage: 'idle',
+  gpsError: null,
+  publishStage: 'idle',
+  publishError: null,
+  retrievalStage: 'idle',
+  retrievalError: null,
+  pauseError: null,
+  hasCompletedInitialRead: false,
+};
+
+/**
+ * Formats distinct stage failures into a single backward-compatible error summary
+ * without letting a publishing/GPS error silently hide a coordinate retrieval or
+ * pause-sync failure.
+ */
+export function composeSharedLocationErrorMessages(params: {
+  gpsError: SharedLocationStageError | null;
+  publishError: SharedLocationStageError | null;
+  retrievalError: SharedLocationStageError | null;
+  pauseError: SharedLocationStageError | null;
+}): string | null {
+  const ordered = [
+    params.publishError,
+    params.retrievalError,
+    params.gpsError,
+    params.pauseError,
+  ];
+  const seen = new Set<string>();
+  const parts: string[] = [];
+
+  for (const item of ordered) {
+    if (!item?.message) continue;
+    const formatted = item.diagnosticTag
+      ? `${item.message} (${item.diagnosticTag})`
+      : item.message;
+    if (seen.has(formatted)) continue;
+    seen.add(formatted);
+    parts.push(formatted);
+  }
+
+  return parts.length > 0 ? parts.join(' ') : null;
+}
+
+export interface SharedLocationOverlayNotice {
+  title: string;
+  description: string;
+  tone: 'loading' | 'waiting' | 'error';
+  details: string[];
+}
+
+export function deriveSharedLocationOverlayNotice(params: {
+  isLoading: boolean;
+  isOwnLocationPaused: boolean;
+  permissionStatus: string;
+  diagnostics: SharedLocationDiagnostics;
+}): SharedLocationOverlayNotice {
+  const { isLoading, isOwnLocationPaused, permissionStatus, diagnostics } = params;
+  const details: string[] = [];
+
+  if (diagnostics.gpsError) {
+    details.push(
+      diagnostics.gpsError.diagnosticTag
+        ? `Your GPS: ${diagnostics.gpsError.message} (${diagnostics.gpsError.diagnosticTag})`
+        : `Your GPS: ${diagnostics.gpsError.message}`
+    );
+  }
+  if (diagnostics.publishError) {
+    details.push(
+      diagnostics.publishError.diagnosticTag
+        ? `Location upload: ${diagnostics.publishError.message} (${diagnostics.publishError.diagnosticTag})`
+        : `Location upload: ${diagnostics.publishError.message}`
+    );
+  }
+  if (diagnostics.retrievalError) {
+    details.push(
+      diagnostics.retrievalError.diagnosticTag
+        ? `Location fetch: ${diagnostics.retrievalError.message} (${diagnostics.retrievalError.diagnosticTag})`
+        : `Location fetch: ${diagnostics.retrievalError.message}`
+    );
+  }
+
+  if (details.length > 0) {
+    const primaryTitle = diagnostics.retrievalError
+      ? 'Could not load shared locations'
+      : diagnostics.publishError
+        ? 'Could not upload your location'
+        : 'GPS location unavailable';
+    return {
+      title: primaryTitle,
+      description: details[0],
+      tone: 'error',
+      details,
+    };
+  }
+
+  if (isLoading && !diagnostics.hasCompletedInitialRead) {
+    return {
+      title: 'Finding shared locations…',
+      description: 'Acquiring GPS and checking active session coordinates.',
+      tone: 'loading',
+      details: [],
+    };
+  }
+
+  if (permissionStatus === 'denied' || diagnostics.gpsStage === 'permission_denied') {
+    return {
+      title: 'Location permission needed',
+      description: 'Allow location access in device or browser settings to share your position.',
+      tone: 'error',
+      details: [],
+    };
+  }
+
+  const ownStatusCopy = isOwnLocationPaused
+    ? 'Your live updates are paused.'
+    : diagnostics.publishStage === 'succeeded'
+      ? 'Your location uploaded; waiting for your friend.'
+      : diagnostics.gpsStage === 'active'
+        ? 'GPS fix acquired; uploading your position…'
+        : 'Acquiring your GPS fix…';
+
+  const peerStatusCopy =
+    diagnostics.retrievalStage === 'empty'
+      ? 'Server returned no published coordinates for this session yet.'
+      : 'Waiting for shared coordinates.';
+
+  return {
+    title: 'Waiting for locations',
+    description: `${ownStatusCopy} ${peerStatusCopy}`,
+    tone: 'waiting',
+    details: [],
+  };
+}

@@ -25,6 +25,7 @@ import {
 import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
 import type { ThemeMode } from '../../types/settings';
 import type { SharedLocationState } from '../../hooks/useSharedLocation';
+import { INITIAL_SHARED_LOCATION_DIAGNOSTICS } from '../../hooks/sharedLocationLogic';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { formatDateShort } from '../../utils/format';
 import { getConversationLocationShareViewState } from './chatViewModel';
@@ -283,7 +284,17 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     };
   }, [isViewerMapActuallyOpen, onSharedMapOpenChange]);
 
-  const sharedLocation = sharedLocationState ?? { locations: [], isPublishing: false, isLoading: false, error: null, pauseStates: {}, isOwnLocationPaused: false, permissionStatus: 'unknown' as const, setLocationPaused: async () => false };
+  const sharedLocation = sharedLocationState ?? {
+    locations: [],
+    isPublishing: false,
+    isLoading: false,
+    error: null,
+    diagnostics: INITIAL_SHARED_LOCATION_DIAGNOSTICS,
+    pauseStates: {},
+    isOwnLocationPaused: false,
+    permissionStatus: 'unknown' as const,
+    setLocationPaused: async () => false,
+  };
   const shareView = getConversationLocationShareViewState(
     locationShareSession,
     currentUserId,
@@ -942,6 +953,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         isPublishing={sharedLocation.isPublishing}
         permissionStatus={sharedLocation.permissionStatus}
         error={locationShareError ?? sharedLocation.error}
+        diagnostics={sharedLocation.diagnostics}
         isEnding={isSubmittingLocationShare}
         onEndLocationShare={onEndLocationShare}
         pauseStates={sharedLocation.pauseStates}

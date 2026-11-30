@@ -354,3 +354,75 @@ test('MyProfileScreen reflects opt-in friend location sharing truthfully instead
   assert.ok(!profileMarkup.includes('Sharing controls will be available'));
   assert.ok(!profileMarkup.includes('not connected in this version'));
 });
+
+test('SharedLocationMap renders independent upload and retrieval stage diagnostics without collapsing', async () => {
+  if (typeof (globalThis as unknown as { self?: unknown }).self === 'undefined') {
+    (globalThis as unknown as { self: unknown }).self = globalThis;
+  }
+  const { SharedLocationMap } = await import('./SharedLocationMap');
+
+  const uploadFailedMarkup = renderToStaticMarkup(
+    React.createElement(SharedLocationMap, {
+      theme: 'light',
+      currentUserId: 'user-alice',
+      session: makeSession({ status: 'active', isActive: true }),
+      locations: [],
+      isLoading: false,
+      isPublishing: true,
+      permissionStatus: 'granted',
+      error: 'Location sharing hit a server database function error. (publish_live_location · 42702)',
+      diagnostics: {
+        gpsStage: 'active',
+        gpsError: null,
+        publishStage: 'failed',
+        publishError: {
+          message: 'Location sharing hit a server database function error.',
+          diagnosticTag: 'publish_live_location · 42702',
+        },
+        retrievalStage: 'empty',
+        retrievalError: null,
+        pauseError: null,
+        hasCompletedInitialRead: true,
+      },
+      currentConversationId: 'conv-1',
+      onBack: () => undefined,
+    })
+  );
+
+  assert.ok(uploadFailedMarkup.includes('Could not upload your location'));
+  assert.ok(uploadFailedMarkup.includes('publish_live_location · 42702'));
+  assert.ok(uploadFailedMarkup.includes('Upload failed (publish_live_location · 42702)'));
+  assert.ok(!uploadFailedMarkup.includes('Waiting for their GPS…'));
+
+  const readFailedMarkup = renderToStaticMarkup(
+    React.createElement(SharedLocationMap, {
+      theme: 'light',
+      currentUserId: 'user-alice',
+      session: makeSession({ status: 'active', isActive: true }),
+      locations: [],
+      isLoading: false,
+      isPublishing: true,
+      permissionStatus: 'granted',
+      error: 'Location fetch failed. (get_live_locations · PGRST202)',
+      diagnostics: {
+        gpsStage: 'active',
+        gpsError: null,
+        publishStage: 'succeeded',
+        publishError: null,
+        retrievalStage: 'failed',
+        retrievalError: {
+          message: 'Location sharing setup is incomplete on the server.',
+          diagnosticTag: 'get_live_locations · PGRST202',
+        },
+        pauseError: null,
+        hasCompletedInitialRead: true,
+      },
+      currentConversationId: 'conv-1',
+      onBack: () => undefined,
+    })
+  );
+
+  assert.ok(readFailedMarkup.includes('Could not load shared locations'));
+  assert.ok(readFailedMarkup.includes('get_live_locations · PGRST202'));
+  assert.ok(readFailedMarkup.includes('Fetch failed (get_live_locations · PGRST202)'));
+});

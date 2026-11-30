@@ -210,7 +210,7 @@ export const browserGeolocationProvider = new BrowserGeolocationProvider();
 function mapNativePosition(position: {
   latitude: number;
   longitude: number;
-  accuracy: number;
+  accuracy: number | null | undefined;
   altitude: number | null;
   speed: number | null;
   bearing?: number | null;
@@ -221,7 +221,10 @@ function mapNativePosition(position: {
     latitude: position.latitude,
     longitude: position.longitude,
     timestamp: Number.isFinite(position.time) && position.time! > 0 ? position.time! : Date.now(),
-    accuracy: Number.isFinite(position.accuracy) && position.accuracy >= 0 ? position.accuracy : 9999,
+    accuracy:
+      typeof position.accuracy === 'number' && Number.isFinite(position.accuracy) && position.accuracy >= 0
+        ? position.accuracy
+        : 25,
     altitude: Number.isFinite(position.altitude) ? position.altitude : null,
     speed: Number.isFinite(position.speed) && position.speed! >= 0 ? position.speed : null,
     heading: Number.isFinite(position.bearing) && position.bearing! >= 0
