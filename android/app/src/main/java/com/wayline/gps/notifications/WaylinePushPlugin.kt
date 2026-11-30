@@ -8,7 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.getcapacitor.JSObject
-import com.getcapacitor.PermissionCallback
+import com.getcapacitor.annotation.PermissionCallback
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
@@ -61,7 +61,7 @@ class WaylinePushPlugin : Plugin() {
     @PermissionCallback
     private fun permissionCallback(call: PluginCall) {
         val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            getPermissionState("notifications").state == com.getcapacitor.PermissionState.GRANTED
+            getPermissionState("notifications") == com.getcapacitor.PermissionState.GRANTED
         call.resolve(JSObject().put("granted", granted))
     }
 
