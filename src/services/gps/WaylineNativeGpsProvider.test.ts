@@ -1008,7 +1008,7 @@ test('Controlled provider integration selects WaylineNativeGpsProvider on native
   assert.equal(isManagedGpsProvider(androidEngineProvider), true);
 
   const androidSharedProvider = createPlatformSharedLocationProvider('default', androidEnv);
-  assert.equal(androidSharedProvider.supportsReliableBackgroundTracking, false);
+  assert.equal(androidSharedProvider.supportsReliableBackgroundTracking, true);
   assert.equal(isManagedGpsProvider(androidSharedProvider), false);
 
   assert.equal(selectPlatformGpsProvider('default', iosEnv), capacitorNativeGpsProvider);
@@ -2036,7 +2036,7 @@ test('platform GPS provider selection uses waylineNativeGpsProvider by default o
 
   const androidShared = createPlatformSharedLocationProvider('default', androidEnv);
   assert.equal(androidShared.kind, 'capacitor-native');
-  assert.equal(androidShared.supportsReliableBackgroundTracking, false);
+  assert.equal(androidShared.supportsReliableBackgroundTracking, true);
   assert.equal(isManagedGpsProvider(androidShared), false);
 });
 

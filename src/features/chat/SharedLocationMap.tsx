@@ -16,6 +16,13 @@ import {
   formatLocationFreshnessLabel,
   getLocationFreshnessRefreshDelayMs,
 } from './sharedLocationFreshness';
+import {
+  computeOverlappingMarkerOffsets,
+  computeSharedMapBounds,
+  decideSharedMapAutoFit,
+  distanceBetweenCoordsMeters,
+  isValidCoordinatePair,
+} from './sharedLocationMapHelpers';
 
 setWorkerUrl(maplibreWorkerUrl);
 
@@ -41,13 +48,7 @@ interface SharedLocationMapProps {
   onBack: () => void;
 }
 
-function distanceMeters(aLat: number, aLng: number, bLat: number, bLng: number): number {
-  const radians = (value: number) => value * Math.PI / 180;
-  const dLat = radians(bLat - aLat);
-  const dLng = radians(bLng - aLng);
-  const value = Math.sin(dLat / 2) ** 2 + Math.cos(radians(aLat)) * Math.cos(radians(bLat)) * Math.sin(dLng / 2) ** 2;
-  return 6371000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
-}
+
 
 function LocationFreshnessText({
   capturedAt,
@@ -142,8 +143,12 @@ export function SharedLocationMap({
   const mapElementRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<Map<string, Marker>>(new Map());
-  const hasInitialFitRef = useRef(false);
+  const autoFitCountRef = useRef(0);
+  const userInteractedRef = useRef(false);
   const [tilesUnavailable, setTilesUnavailable] = useState(false);
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
   const [showRoute, setShowRoute] = useState(false);
   const [routeLoading, setRouteLoading] = useState(false);
   const [routeError, setRouteError] = useState<string | null>(null);
@@ -169,7 +174,26 @@ export function SharedLocationMap({
 
   useEffect(() => {
     setPendingConfirm(null);
+    autoFitCountRef.current = 0;
+    userInteractedRef.current = false;
   }, [session.sessionId]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => {
+      setIsOffline(false);
+      setTilesUnavailable(false);
+    };
+    const handleOffline = () => {
+      setIsOffline(true);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
   const conversationMessages = useMemo(
     () => messages
       .filter((message) => message.conversationId === currentConversationId)
@@ -209,9 +233,10 @@ export function SharedLocationMap({
   };
 
   useEffect(() => {
-    if (!mapElementRef.current) return;
+    const container = mapElementRef.current;
+    if (!container) return;
     const map = new MapLibreMap({
-      container: mapElementRef.current,
+      container,
       center: [0, 20],
       zoom: 2,
       attributionControl: { compact: true },
@@ -236,13 +261,38 @@ export function SharedLocationMap({
       },
     });
     mapRef.current = map;
+    map.once('load', () => {
+      map.resize();
+    });
+    map.on('dragstart', () => {
+      userInteractedRef.current = true;
+    });
+    map.on('zoomstart', (event) => {
+      if ((event as { originalEvent?: unknown }).originalEvent) {
+        userInteractedRef.current = true;
+      }
+    });
     map.on('error', (event) => {
       if ((event as { sourceId?: string }).sourceId === 'osm') setTilesUnavailable(true);
     });
     map.on('sourcedata', (event) => {
       if (event.sourceId === 'osm' && event.isSourceLoaded) setTilesUnavailable(false);
     });
+
+    const rafId = window.requestAnimationFrame(() => {
+      map.resize();
+    });
+    const resizeObserver =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver(() => {
+            map.resize();
+          })
+        : null;
+    resizeObserver?.observe(container);
+
     return () => {
+      window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
       markersRef.current.forEach((marker) => marker.remove());
       markersRef.current.clear();
       map.remove();
@@ -267,7 +317,11 @@ export function SharedLocationMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const visibleIds = new Set(locations.map((location) => location.userId));
+
+    const validLocations = locations.filter((location) =>
+      isValidCoordinatePair(location.latitude, location.longitude)
+    );
+    const visibleIds = new Set(validLocations.map((location) => location.userId));
     markersRef.current.forEach((marker, userId) => {
       if (!visibleIds.has(userId)) {
         marker.remove();
@@ -275,36 +329,59 @@ export function SharedLocationMap({
       }
     });
 
-    locations.forEach((location) => {
+    const currentOwn = validLocations.find((item) => item.userId === currentUserId);
+    const currentPeer = validLocations.find((item) => item.userId !== currentUserId);
+    const offsets = computeOverlappingMarkerOffsets(currentOwn, currentPeer);
+
+    validLocations.forEach((location) => {
       const own = location.userId === currentUserId;
+      const labelText = own ? 'You' : session.peerDisplayName || `@${session.peerUsername}`;
+      const offset = own ? offsets.own : offsets.peer;
       let marker = markersRef.current.get(location.userId);
       if (!marker) {
         const element = document.createElement('div');
-        element.className = 'flex flex-col items-center gap-1 pointer-events-none';
+        element.className = 'w-5 h-5 flex items-center justify-center pointer-events-none';
+        element.dataset.testid = own ? 'shared-map-marker-own' : 'shared-map-marker-peer';
         const pin = document.createElement('div');
         pin.className = `w-5 h-5 rounded-full border-[3px] border-white shadow-lg ${own ? 'bg-blue-600' : 'bg-emerald-500'}`;
         const label = document.createElement('span');
-        label.className = 'px-2 py-1 rounded-lg text-[11px] font-semibold text-white bg-slate-950/85 whitespace-nowrap shadow-md';
-        label.textContent = own ? 'You' : session.peerDisplayName || `@${session.peerUsername}`;
+        label.className = 'absolute top-full mt-1 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-lg text-[11px] font-semibold text-white bg-slate-950/85 whitespace-nowrap shadow-md';
+        label.dataset.role = 'marker-label';
+        label.textContent = labelText;
         element.append(pin, label);
-        marker = new Marker({ element, anchor: 'bottom' }).setLngLat([location.longitude, location.latitude]).addTo(map);
+        marker = new Marker({ element, anchor: 'center', offset })
+          .setLngLat([location.longitude, location.latitude])
+          .addTo(map);
+        marker.getElement().style.zIndex = own ? '2' : '1';
         markersRef.current.set(location.userId, marker);
       } else {
+        const labelEl = marker.getElement().querySelector('[data-role="marker-label"]');
+        if (labelEl && labelEl.textContent !== labelText) {
+          labelEl.textContent = labelText;
+        }
+        marker.setOffset(offset);
         marker.setLngLat([location.longitude, location.latitude]);
       }
     });
 
-    if (!hasInitialFitRef.current && locations.length > 0) {
-      hasInitialFitRef.current = true;
-      if (locations.length === 1) {
-        map.easeTo({ center: [locations[0].longitude, locations[0].latitude], zoom: 15, duration: 450 });
-      } else {
-        const bounds: LngLatBoundsLike = [
-          [Math.min(...locations.map((item) => item.longitude)), Math.min(...locations.map((item) => item.latitude))],
-          [Math.max(...locations.map((item) => item.longitude)), Math.max(...locations.map((item) => item.latitude))],
-        ];
-        map.fitBounds(bounds, { padding: 90, maxZoom: 15, duration: 500 });
-      }
+    const autoFit = decideSharedMapAutoFit({
+      previousFittedCount: autoFitCountRef.current,
+      locations: validLocations,
+      userInteracted: userInteractedRef.current,
+    });
+    autoFitCountRef.current = autoFit.nextFittedCount;
+    if (autoFit.decision.kind === 'single') {
+      map.easeTo({
+        center: autoFit.decision.center,
+        zoom: autoFit.decision.zoom,
+        duration: 450,
+      });
+    } else if (autoFit.decision.kind === 'bounds') {
+      map.fitBounds(autoFit.decision.bounds, {
+        padding: 90,
+        maxZoom: 15,
+        duration: 500,
+      });
     }
   }, [currentUserId, locations, session.peerDisplayName, session.peerUsername]);
 
@@ -346,8 +423,8 @@ export function SharedLocationMap({
       if (!latest.own || !latest.peer) return;
       const previous = lastRouteRequestRef.current;
       if (previous &&
-        distanceMeters(previous.ownLat, previous.ownLng, latest.own.latitude, latest.own.longitude) < 75 &&
-        distanceMeters(previous.peerLat, previous.peerLng, latest.peer.latitude, latest.peer.longitude) < 75) return;
+        distanceBetweenCoordsMeters(previous.ownLat, previous.ownLng, latest.own.latitude, latest.own.longitude) < 75 &&
+        distanceBetweenCoordsMeters(previous.peerLat, previous.peerLng, latest.peer.latitude, latest.peer.longitude) < 75) return;
 
       routeRequestRef.current?.abort();
       const controller = new AbortController();
@@ -397,15 +474,14 @@ export function SharedLocationMap({
 
   const fitAll = () => {
     const map = mapRef.current;
-    if (!map || locations.length === 0) return;
-    if (locations.length === 1) {
-      map.easeTo({ center: [locations[0].longitude, locations[0].latitude], zoom: 15, duration: 400 });
-      return;
+    if (!map) return;
+    userInteractedRef.current = false;
+    const fitDecision = computeSharedMapBounds(locations);
+    if (fitDecision.kind === 'single') {
+      map.easeTo({ center: fitDecision.center, zoom: fitDecision.zoom, duration: 400 });
+    } else if (fitDecision.kind === 'bounds') {
+      map.fitBounds(fitDecision.bounds, { padding: 90, maxZoom: 15, duration: 450 });
     }
-    map.fitBounds([
-      [Math.min(...locations.map((item) => item.longitude)), Math.min(...locations.map((item) => item.latitude))],
-      [Math.max(...locations.map((item) => item.longitude)), Math.max(...locations.map((item) => item.latitude))],
-    ], { padding: 90, maxZoom: 15, duration: 450 });
   };
 
   const peerName = session.peerDisplayName || `@${session.peerUsername}`;
@@ -445,16 +521,32 @@ export function SharedLocationMap({
         </button>
       </header>
 
-      <div className="relative flex-1 min-h-0">
-        <div ref={mapElementRef} className="absolute inset-0" />
-        {permissionStatus === 'approximate' && (
-          <div role="status" className="absolute top-3 left-3 right-14 z-10 p-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 shadow-md">
-            Approximate location is enabled. Your friend may see a less precise position. Enable Precise location in Android app permissions for better accuracy.
-          </div>
-        )}
-        {tilesUnavailable && (
-          <div className="absolute top-3 left-3 right-3 z-10 p-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 flex items-center gap-2">
-            <WifiOff className="w-4 h-4 shrink-0" /> Map tiles unavailable. Location updates may still work.
+      <div className="relative flex-1 min-h-0 overflow-hidden bg-slate-100 dark:bg-slate-900">
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 pointer-events-none opacity-40 dark:opacity-20 bg-[linear-gradient(to_right,rgba(148,163,184,0.22)_1px,transparent_1px),linear-gradient(to_bottom,rgba(148,163,184,0.22)_1px,transparent_1px)] bg-[length:36px_36px]"
+        />
+        <div className="absolute inset-0">
+          <div ref={mapElementRef} className="w-full h-full" />
+        </div>
+        {(permissionStatus === 'denied' || permissionStatus === 'approximate' || isOffline || tilesUnavailable) && (
+          <div className="absolute top-3 left-3 right-16 z-10 space-y-2 pointer-events-none">
+            {permissionStatus === 'denied' && (
+              <div role="status" className="p-2.5 rounded-xl bg-rose-50/95 dark:bg-rose-950/90 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100 shadow-md">
+                Location permission is blocked. Enable Location access in your device or browser settings to share your position.
+              </div>
+            )}
+            {permissionStatus === 'approximate' && (
+              <div role="status" className="p-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 shadow-md">
+                Approximate location is enabled. Your friend may see a less precise position. Enable Precise location in Android app permissions for better accuracy.
+              </div>
+            )}
+            {(isOffline || tilesUnavailable) && (
+              <div role="status" className="p-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 flex items-center gap-2 shadow-md">
+                <WifiOff className="w-4 h-4 shrink-0" />
+                <span>{isOffline ? 'You appear to be offline. Waiting for connection to resume live updates.' : 'Map tiles unavailable. Location coordinates may still update.'}</span>
+              </div>
+            )}
           </div>
         )}
         <button type="button" onClick={fitAll} className="absolute right-3 top-3 z-10 w-11 h-11 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-md flex items-center justify-center" aria-label="Fit all shared locations">
@@ -484,7 +576,13 @@ export function SharedLocationMap({
             <LocationFreshnessText
               capturedAt={ownLocation?.capturedAt}
               pausedText={isOwnLocationPaused ? 'Paused · last position' : undefined}
-              fallbackText={isPublishing ? 'Waiting for GPS…' : 'No location yet'}
+              fallbackText={
+                permissionStatus === 'denied'
+                  ? 'Location permission needed'
+                  : isPublishing
+                    ? 'Waiting for GPS…'
+                    : 'No location yet'
+              }
               className="text-[10px] text-blue-700/80 dark:text-blue-300/80 truncate"
             />
           </div>

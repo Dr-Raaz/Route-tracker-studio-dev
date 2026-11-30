@@ -219,6 +219,7 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
   private readonly pendingStopPromises = new Set<Promise<void>>();
   private readonly liveObservers = new Set<PassiveLocationObserver>();
   private readonly sessionStateListeners = new Set<(active: boolean) => void>();
+  private permissionRequestInFlight: Promise<WaylinePermissionStatus> | null = null;
 
   constructor(options: WaylineNativeGpsProviderOptions = {}) {
     this.plugin = options.plugin ?? WaylineTracking;
@@ -266,39 +267,61 @@ export class WaylineNativeGpsProvider implements ManagedGpsProvider {
     }
   }
 
+  async ensureLocationPermissions(includeNotifications = false): Promise<GpsPermissionStatus> {
+    if (!this.isNativePlatform()) {
+      return this.getWebFallback().checkPermission();
+    }
+    const status = await this.ensurePermissions(includeNotifications);
+    return mapWaylinePermissionStatus(status);
+  }
+
   private async ensurePermissions(includeNotifications: boolean): Promise<WaylinePermissionStatus> {
-    let status = await this.plugin.checkPermissions();
-    const aliasesToRequest: WaylinePermissionAlias[] = [];
-    if (canPromptLocation(status)) {
-      aliasesToRequest.push('location');
-    }
-    if (includeNotifications && canPromptNotifications(status)) {
-      aliasesToRequest.push('notifications');
+    if (this.permissionRequestInFlight) {
+      return this.permissionRequestInFlight;
     }
 
-    if (aliasesToRequest.length > 0) {
-      status = await this.plugin.requestPermissions({ permissions: aliasesToRequest });
-    }
+    const run = async (): Promise<WaylinePermissionStatus> => {
+      let status = await this.plugin.checkPermissions();
+      const aliasesToRequest: WaylinePermissionAlias[] = [];
+      if (canPromptLocation(status)) {
+        aliasesToRequest.push('location');
+      }
+      if (includeNotifications && canPromptNotifications(status)) {
+        aliasesToRequest.push('notifications');
+      }
 
-    if (!status.locationGranted) {
-      throw {
-        code: 'PERMISSION_DENIED',
-        message: 'Allow location access to use GPS tracking.',
-        timestamp: this.now(),
-        nativeCode: 'PERMISSION_MISSING',
-      } satisfies GpsError;
-    }
+      if (aliasesToRequest.length > 0) {
+        status = await this.plugin.requestPermissions({ permissions: aliasesToRequest });
+      }
 
-    if (!status.locationServicesEnabled) {
-      throw {
-        code: 'POSITION_UNAVAILABLE',
-        message: 'Device location services are turned off. Enable Location in system settings.',
-        timestamp: this.now(),
-        nativeCode: 'LOCATION_ENGINE_FAILURE',
-      } satisfies GpsError;
-    }
+      if (!status.locationGranted) {
+        throw {
+          code: 'PERMISSION_DENIED',
+          message: 'Allow location access to use GPS tracking.',
+          timestamp: this.now(),
+          nativeCode: 'PERMISSION_MISSING',
+        } satisfies GpsError;
+      }
 
-    return status;
+      if (!status.locationServicesEnabled) {
+        throw {
+          code: 'POSITION_UNAVAILABLE',
+          message: 'Device location services are turned off. Enable Location in system settings.',
+          timestamp: this.now(),
+          nativeCode: 'LOCATION_ENGINE_FAILURE',
+        } satisfies GpsError;
+      }
+
+      return status;
+    };
+
+    const promise = run().finally(() => {
+      if (this.permissionRequestInFlight === promise) {
+        this.permissionRequestInFlight = null;
+      }
+    });
+    this.permissionRequestInFlight = promise;
+    return promise;
   }
 
   async requestInitialPosition(): Promise<GpsSample> {

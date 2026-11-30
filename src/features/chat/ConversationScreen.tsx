@@ -271,6 +271,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const isViewerMapActuallyOpen = isSharedMapOpen && Boolean(activeLocationSession);
 
   useEffect(() => {
+    if (isSharedMapOpen && !activeLocationSession) {
+      setIsSharedMapOpen(false);
+    }
+  }, [isSharedMapOpen, activeLocationSession]);
+
+  useEffect(() => {
     onSharedMapOpenChange?.(isViewerMapActuallyOpen);
     return () => {
       onSharedMapOpenChange?.(false);

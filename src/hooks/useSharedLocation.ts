@@ -11,6 +11,7 @@ import { supabaseClient } from '../services/supabase/client';
 import { platformSharedLocationProvider } from '../services/gps/GpsProvider';
 import type { GpsPermissionStatus } from '../types/gps';
 import {
+  computeMaxAcceptedAtMs,
   createPublishSampleTrackerState,
   evaluatePublishSample,
   LIVE_LOCATION_VIEWER_POLL_INTERVAL_MS,
@@ -52,6 +53,9 @@ export function useSharedLocation(
   const publishTrackerRef = useRef(createPublishSampleTrackerState());
   const publishInFlightRef = useRef(false);
   const hasLoadedLocationsRef = useRef(false);
+  const viewerRefreshRef = useRef<(() => void) | null>(null);
+  const permissionStatusRef = useRef<GpsPermissionStatus>('unknown');
+  permissionStatusRef.current = permissionStatus;
 
   const publishableSessions = activeSessions.filter((item) => item.isActive && item.status === 'active');
   const publishableSessionIds = publishableSessions.map((item) => item.sessionId).sort().join('|');
@@ -97,7 +101,7 @@ export function useSharedLocation(
       setPermissionStatus('unknown');
     }
     return () => { active = false; };
-  }, [currentUserId, publishableSessionIds]);
+  }, [currentUserId, publishableSessionIds, isPageVisible]);
 
   // Continuous background/foreground publishing for all unpaused active sessions,
   // independent of whether the viewer map is currently open or page visibility changed.
@@ -121,12 +125,28 @@ export function useSharedLocation(
     }
 
     let active = true;
+    let hasReceivedSample = false;
+    let latestSample: import('../types/gps').GpsSample | null = null;
+    const watchActivatedAtMs = Date.now();
+    const minAcceptedAtMs = computeMaxAcceptedAtMs(sessionsToPublish);
     setIsPublishing(true);
 
+    const syncPermissionIfStale = () => {
+      if (permissionStatusRef.current === 'granted') return;
+      void platformSharedLocationProvider.checkPermission().then((status) => {
+        if (active) setPermissionStatus(status);
+      }).catch(() => {});
+    };
+
     const publish = async (sample: import('../types/gps').GpsSample) => {
-      if (!active || publishInFlightRef.current) return;
+      if (!active) return;
+      latestSample = sample;
+      if (publishInFlightRef.current) return;
       const now = Date.now();
-      const decision = evaluatePublishSample(publishTrackerRef.current, sample, now);
+      const decision = evaluatePublishSample(publishTrackerRef.current, sample, now, {
+        minAcceptedAtMs,
+        watchActivatedAtMs,
+      });
       if (decision.kind === 'invalid') {
         setPublishError(decision.error);
         return;
@@ -154,6 +174,8 @@ export function useSharedLocation(
         if (active) {
           recordPublishedSample(publishTrackerRef.current, sample, decision.normalizedSample, now);
           setPublishError(null);
+          syncPermissionIfStale();
+          viewerRefreshRef.current?.();
         }
       } catch (err) {
         if (active) setPublishError(toUserFacingLocationSharingError(err));
@@ -163,30 +185,63 @@ export function useSharedLocation(
     };
 
     const stopWatching = platformSharedLocationProvider.startWatching({
-      targetIntervalMs: 5000,
+      targetIntervalMs: 4000,
       highAccuracy: true,
       background: platformSharedLocationProvider.supportsReliableBackgroundTracking,
       backgroundTitle: 'Wayline GPS is sharing your location',
       backgroundMessage: 'Your live location is being shared with your selected friend. Open Wayline GPS to stop sharing.',
-      distanceFilterMeters: 3,
+      distanceFilterMeters: 0,
     }, {
-      onSample: (sample) => void publish(sample),
+      onSample: (sample) => {
+        hasReceivedSample = true;
+        syncPermissionIfStale();
+        void publish(sample);
+      },
       onError: (gpsError) => {
         if (!active) return;
+        syncPermissionIfStale();
         setPublishError(gpsError.code === 'PERMISSION_DENIED'
           ? 'Location permission is blocked. Allow precise location access in Android settings to share your position.'
           : gpsError.message || 'Could not get your location. Check GPS signal and try again.');
       },
     });
 
+    // Fetch an initial single fix right away if the watch hasn't delivered yet
+    // so the user's pin appears promptly on open instead of waiting for the first watch interval.
+    const initialFixTimer = window.setTimeout(() => {
+      if (!active || hasReceivedSample) return;
+      void platformSharedLocationProvider.requestInitialPosition().then((sample) => {
+        if (!active || hasReceivedSample) return;
+        hasReceivedSample = true;
+        syncPermissionIfStale();
+        void publish(sample);
+      }).catch(() => {
+        // The active location watch remains responsible for ongoing fixes/errors.
+      });
+    }, 250);
+
+    const handleOnline = () => {
+      if (!active) return;
+      if (latestSample) {
+        void publish(latestSample);
+      } else {
+        void platformSharedLocationProvider.requestInitialPosition().then((sample) => {
+          if (active) void publish(sample);
+        }).catch(() => {});
+      }
+    };
+    window.addEventListener('online', handleOnline);
+
     return () => {
       active = false;
+      window.clearTimeout(initialFixTimer);
+      window.removeEventListener('online', handleOnline);
       stopWatching();
     };
   }, [currentUserId, publishableSessionIds, ownPausedSessionIds, pauseRevision]);
 
   // Keep pause states fresh via targeted sync on session/realtime pause invalidations,
-  // and poll every 4s only while the viewer map is actually open and visible.
+  // and poll every 3s only while the viewer map is actually open and visible.
   useEffect(() => {
     if (publishableSessions.length === 0 || !supabaseClient) return;
 
@@ -267,6 +322,7 @@ export function useSharedLocation(
       hasActiveSession: Boolean(activeSessionId),
     });
     if (!canPoll || !activeSessionId || !supabaseClient) {
+      viewerRefreshRef.current = null;
       setIsLoading(false);
       return;
     }
@@ -321,6 +377,10 @@ export function useSharedLocation(
       }
     };
 
+    viewerRefreshRef.current = () => {
+      void refresh();
+    };
+
     const handleOnline = () => {
       void refresh();
     };
@@ -332,6 +392,7 @@ export function useSharedLocation(
     );
     return () => {
       active = false;
+      viewerRefreshRef.current = null;
       window.removeEventListener('online', handleOnline);
       window.clearInterval(intervalId);
     };

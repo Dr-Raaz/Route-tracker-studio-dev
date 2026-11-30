@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { GpsSample } from '../types/gps';
 import {
+  computeMaxAcceptedAtMs,
   createPublishSampleTrackerState,
   evaluatePublishSample,
   recordPublishedSample,
@@ -83,6 +84,54 @@ test('preserves +30s future and -120s stale validation thresholds, throttling, a
   // Accepted once >= 5000ms elapsed
   const d2 = evaluatePublishSample(tracker, fastFix, BASE_NOW + 5_000);
   assert.equal(d2.kind, 'publish');
+});
+
+test('aligns live post-activation fixes under client-behind-server clock skew to acceptedAt while dropping stale pre-acceptance cached fixes', () => {
+  const tracker = createPublishSampleTrackerState();
+  // Server acceptedAt is 20 seconds ahead of device clock
+  const serverAcceptedAtMs = BASE_NOW + 20_000;
+  const watchActivatedAtMs = BASE_NOW;
+
+  // Stale cached fix captured 30s before watch started is rejected cleanly
+  const staleCached = makeSample(BASE_NOW - 30_000);
+  assert.deepEqual(
+    evaluatePublishSample(tracker, staleCached, BASE_NOW + 500, {
+      minAcceptedAtMs: serverAcceptedAtMs,
+      watchActivatedAtMs,
+    }),
+    { kind: 'drop', reason: 'pre_acceptance_cached' }
+  );
+
+  // Fresh live fix produced right as watch started (local clock behind server clock) is aligned to server acceptedAt
+  const liveSkewed1 = makeSample(BASE_NOW + 1_000);
+  const d1 = evaluatePublishSample(tracker, liveSkewed1, BASE_NOW + 1_000, {
+    minAcceptedAtMs: serverAcceptedAtMs,
+    watchActivatedAtMs,
+  });
+  assert.equal(d1.kind, 'publish');
+  assert.equal(d1.normalizedSample.timestamp, serverAcceptedAtMs);
+  recordPublishedSample(tracker, liveSkewed1, d1.normalizedSample, BASE_NOW + 1_000);
+
+  // Subsequent stationary heartbeat 5s later (still < serverAcceptedAtMs locally) advances monotonically
+  const liveSkewed2 = makeSample(BASE_NOW + 6_000);
+  const d2 = evaluatePublishSample(tracker, liveSkewed2, BASE_NOW + 6_000, {
+    minAcceptedAtMs: serverAcceptedAtMs,
+    watchActivatedAtMs,
+  });
+  assert.equal(d2.kind, 'publish');
+  assert.equal(d2.normalizedSample.timestamp, serverAcceptedAtMs + 5_000);
+});
+
+test('computeMaxAcceptedAtMs picks latest valid session acceptance timestamp', () => {
+  assert.equal(computeMaxAcceptedAtMs([{ acceptedAt: null }]), undefined);
+  assert.equal(
+    computeMaxAcceptedAtMs([
+      { acceptedAt: '2026-11-30T10:00:00.000Z' },
+      { acceptedAt: '2026-11-30T10:05:30.000Z' },
+      { acceptedAt: null },
+    ]),
+    Date.parse('2026-11-30T10:05:30.000Z')
+  );
 });
 
 test('viewer polling is gated to open visible map while publishing remains active independently', () => {
