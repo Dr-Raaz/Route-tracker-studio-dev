@@ -22,8 +22,9 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         // FCM displays notification payloads automatically while the app is backgrounded.
         // Render data-only messages while the app is in the foreground.
-        val title = message.notification?.title ?: message.data["title"] ?: "Wayline GPS"
-        val body = message.notification?.body ?: message.data["body"] ?: "You have a new notification."
+        // Data-only FCM lets this service enforce lock-screen privacy consistently.
+        val title = message.data["title"] ?: "Wayline GPS"
+        val body = message.data["body"] ?: "You have a new notification."
         val type = message.data["type"] ?: "general"
         val channelId = "wayline_messages"
         ensureChannel(channelId)
@@ -41,11 +42,20 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_wayline)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(this, channelId)
+                    .setSmallIcon(R.drawable.ic_stat_wayline)
+                    .setContentTitle("Wayline GPS")
+                    .setContentText("New notification — unlock to view.")
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .build()
+            )
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
