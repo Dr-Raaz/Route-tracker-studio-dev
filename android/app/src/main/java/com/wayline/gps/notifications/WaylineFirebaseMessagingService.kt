@@ -22,8 +22,10 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         // FCM displays notification payloads automatically while the app is backgrounded.
         // Render data-only messages while the app is in the foreground.
-        // Data-only FCM lets this service enforce lock-screen privacy consistently.
-        val title = message.data["title"] ?: "Wayline GPS"
+        // Prefer the explicit senderName field, with title retained for compatibility.
+        val senderName = message.data["senderName"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: message.data["title"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Wayline GPS"
         val body = message.data["body"] ?: "You have a new notification."
         val type = message.data["type"] ?: "general"
         val channelId = "wayline_messages"
@@ -43,7 +45,7 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
         )
         val notification = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_stat_wayline)
-            .setContentTitle(title)
+            .setContentTitle(senderName)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
