@@ -5,6 +5,7 @@ on:
     branches:
       - android-apk-test-v2
       - feature/fcm-push-notifications
+      - feature/push-notification-privacy-icon
   workflow_dispatch:
 
 permissions:
