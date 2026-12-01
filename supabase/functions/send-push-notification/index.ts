@@ -102,13 +102,32 @@ Deno.serve(async (req) => {
 
   if (!recipientId || !eventId || !eventType) return json({ error: "Notification recipient could not be resolved" }, 400);
 
-  // Resolve a display-safe sender name for the unlocked notification.
-  const { data: senderProfile } = await admin.from("profiles")
+  // Resolve the sender name from the profile, then authenticated account metadata.
+  const { data: senderProfile, error: senderProfileError } = await admin.from("profiles")
     .select("display_name, username")
     .eq("user_id", user.id)
     .maybeSingle();
-  const senderName = senderProfile?.display_name?.trim() || senderProfile?.username?.trim() || "Wayline GPS";
+  if (senderProfileError) {
+    console.error("Push sender profile lookup failed:", senderProfileError.message);
+  }
+  const { data: authUserResult, error: authUserError } = await admin.auth.admin.getUserById(user.id);
+  if (authUserError) {
+    console.error("Push sender auth metadata lookup failed:", authUserError.message);
+  }
+  const metadata = authUserResult.user?.user_metadata ?? {};
+  const metadataName = [
+    metadata.display_name,
+    metadata.full_name,
+    metadata.name,
+    metadata.username,
+  ].find((value) => typeof value === "string" && value.trim().length > 0);
+  const senderName =
+    senderProfile?.display_name?.trim() ||
+    senderProfile?.username?.trim() ||
+    (typeof metadataName === "string" ? metadataName.trim() : "") ||
+    "Wayline GPS";
   title = senderName;
+  data = { ...data, senderName };
 
   const eventKey = `${eventType}:${eventId}:${recipientId}`;
   const { error: claimError } = await admin.from("push_notification_deliveries").insert({
@@ -169,8 +188,8 @@ Deno.serve(async (req) => {
       body: JSON.stringify({
         message: {
           token: device.token,
-          // Data-only: Android builds a private notification with a redacted public version.
-          data: { ...data, title, body },
+          // Data-only: Android renders the sender name and message in its notification.
+          data: { ...data, senderName, title: senderName, body },
           android: { priority: "HIGH", notification: { channel_id: "wayline_messages", sound: "default" } },
         },
       }),
