@@ -62,7 +62,7 @@ Deno.serve(async (req) => {
 
   if (payload?.kind === "chat_message" && typeof payload.message_id === "string") {
     const { data: message } = await admin.from("messages")
-      .select("id, sender_id, conversation_id")
+      .select("id, sender_id, conversation_id, body")
       .eq("id", payload.message_id).maybeSingle();
     if (!message || message.sender_id !== user.id) return json({ error: "Message not found or not owned by caller" }, 403);
     const { data: conversation } = await admin.from("conversations")
@@ -72,7 +72,7 @@ Deno.serve(async (req) => {
     eventId = message.id;
     eventType = "chat_message";
     title = "New message";
-    body = "You received a new message.";
+    body = message.body;
     data = { type: "chat_message", conversationId: message.conversation_id };
   } else if (payload?.kind === "friend_request" && typeof payload.request_id === "string") {
     const { data: request } = await admin.from("friend_requests")
@@ -83,7 +83,7 @@ Deno.serve(async (req) => {
     eventId = request.id;
     eventType = "friend_request";
     title = "Friend request";
-    body = "Someone sent you a friend request.";
+    body = "Sent you a friend request.";
     data = { type: "friend_request" };
   } else if (payload?.kind === "location_request" && typeof payload.session_id === "string") {
     const { data: session } = await admin.from("location_share_sessions")
@@ -94,13 +94,21 @@ Deno.serve(async (req) => {
     eventId = session.id;
     eventType = "location_request";
     title = "Location sharing request";
-    body = "A friend wants to share live locations with you.";
+    body = "Wants to share live locations with you.";
     data = { type: "location_request", sessionId: session.id };
   } else {
     return json({ error: "Unsupported notification event" }, 400);
   }
 
   if (!recipientId || !eventId || !eventType) return json({ error: "Notification recipient could not be resolved" }, 400);
+
+  // Resolve a display-safe sender name for the unlocked notification.
+  const { data: senderProfile } = await admin.from("profiles")
+    .select("display_name, username")
+    .eq("user_id", user.id)
+    .maybeSingle();
+  const senderName = senderProfile?.display_name?.trim() || senderProfile?.username?.trim() || "Wayline GPS";
+  title = senderName;
 
   const eventKey = `${eventType}:${eventId}:${recipientId}`;
   const { error: claimError } = await admin.from("push_notification_deliveries").insert({
@@ -161,8 +169,8 @@ Deno.serve(async (req) => {
       body: JSON.stringify({
         message: {
           token: device.token,
-          notification: { title, body },
-          data,
+          // Data-only: Android builds a private notification with a redacted public version.
+          data: { ...data, title, body },
           android: { priority: "HIGH", notification: { channel_id: "wayline_messages", sound: "default" } },
         },
       }),
