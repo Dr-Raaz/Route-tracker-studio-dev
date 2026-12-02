@@ -66,6 +66,31 @@ class WaylinePushPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun setActiveConversation(call: PluginCall) {
+        val conversationId = call.getString("conversationId")?.trim()?.takeIf { it.isNotEmpty() }
+        val preferences = context.getSharedPreferences(
+            WaylineFirebaseMessagingService.PUSH_STATE_PREFS,
+            Context.MODE_PRIVATE
+        )
+        preferences.edit().apply {
+            if (conversationId == null) {
+                remove(WaylineFirebaseMessagingService.ACTIVE_CONVERSATION_KEY)
+            } else {
+                putString(WaylineFirebaseMessagingService.ACTIVE_CONVERSATION_KEY, conversationId)
+                // A notification opened by the user has now been consumed; the next
+                // message should start a fresh preview rather than repeat old content.
+                remove("messages_" + conversationId)
+            }
+        }.apply()
+
+        if (conversationId != null) {
+            androidx.core.app.NotificationManagerCompat.from(context)
+                .cancel(conversationId.hashCode() and 0x7fffffff)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
     fun getLaunchNotification(call: PluginCall) {
         val intent = activity.intent
         val extras = intent?.extras

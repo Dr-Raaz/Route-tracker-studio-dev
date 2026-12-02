@@ -9,6 +9,7 @@ import {
   CheckCheck,
   MoreVertical,
   Reply,
+  Copy,
   Trash2,
   UserMinus,
   Clock,
@@ -136,6 +137,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
+  const [pendingReplyMessageId, setPendingReplyMessageId] = useState<string | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const olderLoadRequestedRef = useRef(false);
+  const lastReplyLoadMessageCountRef = useRef<number | null>(null);
   const [swipeDrag, setSwipeDrag] = useState<{ messageId: string; offsetX: number } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
     | { kind: 'delete_conversation'; forBoth: boolean }
@@ -164,6 +170,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     setIsChatMenuOpen(false);
     setActiveMessageId(null);
     setReplyTarget(null);
+    setPendingReplyMessageId(null);
+    setHighlightedMessageId(null);
     setPendingConfirm(null);
   }, [conversationId]);
 
@@ -285,6 +293,91 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       messageInputRef.current?.focus({ preventScroll: true });
     }
   };
+
+  const handleCopyMessage = async (message: ChatMessage) => {
+    setActiveMessageId(null);
+    setCopyError(null);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(message.body);
+      } else {
+        const temporary = document.createElement('textarea');
+        temporary.value = message.body;
+        temporary.setAttribute('readonly', '');
+        temporary.style.position = 'fixed';
+        temporary.style.opacity = '0';
+        document.body.appendChild(temporary);
+        temporary.select();
+        const copied = document.execCommand('copy');
+        temporary.remove();
+        if (!copied) throw new Error('Clipboard copy was not available');
+      }
+    } catch {
+      // Keep the chat usable if the WebView denies clipboard access.
+      setCopyError('Could not copy this message. Please try again.');
+    }
+  };
+
+  const handleJumpToReply = (messageId: string) => {
+    setActiveMessageId(null);
+    setCopyError(null);
+    lastReplyLoadMessageCountRef.current = null;
+    const target = scrollContainerRef.current?.querySelector<HTMLElement>(
+      `[data-message-id="${CSS.escape(messageId)}"]`
+    );
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedMessageId(messageId);
+      setTimeout(() => setHighlightedMessageId((current) => current === messageId ? null : current), 1800);
+      return;
+    }
+    setPendingReplyMessageId(messageId);
+    olderLoadRequestedRef.current = false;
+  };
+
+  useEffect(() => {
+    if (!pendingReplyMessageId) return;
+    const target = scrollContainerRef.current?.querySelector<HTMLElement>(
+      `[data-message-id="${CSS.escape(pendingReplyMessageId)}"]`
+    );
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedMessageId(pendingReplyMessageId);
+      const foundId = pendingReplyMessageId;
+      setPendingReplyMessageId(null);
+      lastReplyLoadMessageCountRef.current = null;
+      setTimeout(() => setHighlightedMessageId((current) => current === foundId ? null : current), 1800);
+      return;
+    }
+    if (!hasMoreMessages || !onLoadOlder) {
+      setPendingReplyMessageId(null);
+      lastReplyLoadMessageCountRef.current = null;
+      setCopyError('The original message is no longer available in this conversation.');
+      return;
+    }
+    if (isLoadingOlder || olderLoadRequestedRef.current) return;
+
+    // Each successful older-page request must add messages. If the count does
+    // not advance, stop rather than repeatedly requesting the same empty page.
+    if (lastReplyLoadMessageCountRef.current === messages.length) {
+      setPendingReplyMessageId(null);
+      lastReplyLoadMessageCountRef.current = null;
+      setCopyError('Could not load the original message. Please try again.');
+      return;
+    }
+
+    lastReplyLoadMessageCountRef.current = messages.length;
+    olderLoadRequestedRef.current = true;
+    void onLoadOlder()
+      .catch(() => {
+        setPendingReplyMessageId(null);
+        lastReplyLoadMessageCountRef.current = null;
+        setCopyError('Could not load the original message. Please try again.');
+      })
+      .finally(() => {
+        olderLoadRequestedRef.current = false;
+      });
+  }, [pendingReplyMessageId, messages, hasMoreMessages, isLoadingOlder, onLoadOlder]);
 
   const canShowLocationShareButton = Boolean(conversation) && Boolean(conversation?.isFriend);
   const activeLocationSession = locationShareSession?.isActive && locationShareSession.status === 'active' ? locationShareSession : null;
@@ -554,17 +647,17 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
           if (event.target === event.currentTarget) messageInputRef.current?.blur();
         }}
       >
-      {error && (
+      {(error || copyError) && (
         <div
           role="alert"
           className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2 shrink-0"
           data-testid="conversation-error"
         >
-          <span>{error}</span>
-          {onClearError && (
+          <span>{error || copyError}</span>
+          {(onClearError || copyError) && (
             <button
               type="button"
-              onClick={onClearError}
+              onClick={() => { setCopyError(null); onClearError?.(); }}
               aria-label="Dismiss error"
               className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
             >
@@ -683,12 +776,14 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   return (
                     <li
                       key={message.id}
-                      className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'} touch-pan-y`}
+                      className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'} touch-pan-y ${highlightedMessageId === message.id ? 'rounded-2xl ring-2 ring-blue-400/80 bg-blue-50/40 dark:bg-blue-950/20' : ''}`}
+                      data-testid={isOwn ? 'message-bubble-own' : 'message-bubble-peer'}
+                      data-message-id={message.id}
                       style={{
                         transform: `translateX(${swipeDrag?.messageId === message.id ? swipeDrag.offsetX : 0}px)`,
                         transition: swipeDrag?.messageId === message.id ? 'none' : 'transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+                        scrollMarginBlock: '45%',
                       }}
-                      data-testid={isOwn ? 'message-bubble-own' : 'message-bubble-peer'}
                       onPointerDown={(event) => {
                         const startX = event.clientX, startY = event.clientY;
                         const timer = setTimeout(() => setActiveMessageId(message.id), 550);
@@ -726,10 +821,20 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       onContextMenu={(event) => { event.preventDefault(); setActiveMessageId(message.id); }}
                     >
                       {message.replyBody && (
-                        <div className={`max-w-[82%] sm:max-w-[75%] mb-1 px-3 py-1.5 rounded-xl text-[11px] border-l-2 border-blue-400 bg-slate-100/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 ${isOwn ? 'self-end' : 'self-start'}`}>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (message.replyToMessageId) handleJumpToReply(message.replyToMessageId);
+                          }}
+                          disabled={!message.replyToMessageId}
+                          aria-label="Jump to original message"
+                          className={`max-w-[82%] sm:max-w-[75%] mb-1 px-3 py-1.5 rounded-xl text-[11px] text-left border-l-2 border-blue-400 bg-slate-100/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 disabled:cursor-default hover:bg-slate-200/80 dark:hover:bg-slate-700/80 ${isOwn ? 'self-end' : 'self-start'}`}
+                          data-testid={`reply-quote-${message.id}`}
+                        >
                           <span className="font-semibold block">{message.replySenderId === currentUserId ? 'You' : peerTitle}</span>
                           <span className="line-clamp-2">{message.replyBody}</span>
-                        </div>
+                        </button>
                       )}
                       <div
                         className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
@@ -750,6 +855,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             data-testid="message-actions"
                           >
                             <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => handleReply(message)} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
+                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => void handleCopyMessage(message)} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800" data-testid={`copy-message-${message.id}`}><Copy className="w-3.5 h-3.5" />Copy</button>
                             <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: false }); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
                             <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: true }); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
                           </div>
