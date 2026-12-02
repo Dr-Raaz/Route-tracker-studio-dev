@@ -24,9 +24,12 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
         // Render data-only messages while the app is in the foreground.
         // Prefer the explicit senderName field, with title retained for compatibility.
         val senderName = message.data["senderName"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: message.notification?.title?.trim()?.takeIf { it.isNotEmpty() }
             ?: message.data["title"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: "Wayline GPS"
-        val body = message.data["body"] ?: "You have a new notification."
+        val body = message.data["body"]?.takeIf { it.isNotBlank() }
+            ?: message.notification?.body?.takeIf { it.isNotBlank() }
+            ?: "You have a new notification."
         val type = message.data["type"] ?: "general"
         val channelId = "wayline_messages"
         ensureChannel(channelId)
