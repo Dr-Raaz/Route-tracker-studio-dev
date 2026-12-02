@@ -358,6 +358,8 @@ export function useChat(
       if (!eligible || !client || !conversationId) return;
 
       openRequestRef.current += 1;
+      openInFlightRef.current = false;
+      setIsOpeningConversation(false);
       setError(null);
       setLocationShareError(null);
       setSelectedConversationId(conversationId);
@@ -383,7 +385,7 @@ export function useChat(
     async (friendUserId: string): Promise<string | null> => {
       const client = supabaseClient;
       const friend = friends.find((item) => item.friendUserId === friendUserId);
-      if (!eligible || !client || !friend || openInFlightRef.current) return null;
+      if (!eligible || !client || !friend) return null;
 
       openInFlightRef.current = true;
       const requestId = ++openRequestRef.current;
