@@ -8,6 +8,7 @@ import {
   listConversations,
   listMessages,
   markConversationRead,
+  markMessageDelivered,
   sendMessage as sendChatMessage,
   deleteChatMessage as deleteChatMessageRpc,
   deleteChatConversation as deleteChatConversationRpc,
@@ -78,6 +79,7 @@ export function useChat(
   const [threadsById, setThreadsById] = useState<Record<string, ConversationThreadState>>({});
   const [locationShareSessions, setLocationShareSessions] = useState<LocationShareSession[]>([]);
   const [locationSharePauseVersion, setLocationSharePauseVersion] = useState(0);
+  const [presenceByUserId, setPresenceByUserId] = useState<Record<string, { lastSeenAt: string; isOnline: boolean }>>({});
 
   const [isLoadingConversations, setIsLoadingConversations] = useState(false);
   const [loadedConversationsForUserId, setLoadedConversationsForUserId] = useState<string | null>(null);
@@ -156,6 +158,10 @@ export function useChat(
           [conversationId]: applyLatestMessagesPage(prev[conversationId], page),
         }));
 
+        const latestIncoming = [...page.messages].reverse().find((message) => message.senderId !== activeUserId);
+        if (latestIncoming) {
+          void markMessageDelivered(client, conversationId, latestIncoming.id).catch(() => undefined);
+        }
         if (options.markRead) {
           setConversations((prev) => markConversationUnreadCleared(prev, conversationId, readAt));
         }
@@ -181,6 +187,7 @@ export function useChat(
     setConversations([]);
     setLocationShareSessions([]);
     setLocationSharePauseVersion(0);
+    setPresenceByUserId({});
     setLoadedConversationsForUserId(null);
     setSelectedConversationId(null);
     setOpenedConversationFallback(null);
@@ -229,6 +236,92 @@ export function useChat(
       }
     })();
   }, [activeUserId, eligible, refreshConversations, refreshLocationShareSessions]);
+
+  // Friend-only foreground presence. The server RLS policy is the access boundary;
+  // the client only heartbeats while the document is visible.
+  useEffect(() => {
+    const client = supabaseClient;
+    if (!eligible || !client || !activeUserId) {
+      setPresenceByUserId({});
+      return;
+    }
+
+    const friendIds = [...new Set(friends.map((friend) => friend.friendUserId).filter(Boolean))];
+    let active = true;
+    const applyPresenceRow = (row: { user_id?: string; last_seen_at?: string } | null) => {
+      if (!active || !row?.user_id || !row.last_seen_at) return;
+      const lastSeenMs = Date.parse(row.last_seen_at);
+      if (!Number.isFinite(lastSeenMs)) return;
+      setPresenceByUserId((previous) => ({
+        ...previous,
+        [row.user_id as string]: {
+          lastSeenAt: row.last_seen_at as string,
+          isOnline: Date.now() - lastSeenMs < 90_000,
+        },
+      }));
+    };
+    const refreshPresence = async () => {
+      if (friendIds.length === 0) {
+        if (active) setPresenceByUserId({});
+        return;
+      }
+      const { data, error: presenceError } = await client
+        .from('user_presence')
+        .select('user_id,last_seen_at')
+        .in('user_id', friendIds);
+      if (!active || presenceError) return;
+      const next: Record<string, { lastSeenAt: string; isOnline: boolean }> = {};
+      for (const row of data ?? []) {
+        const lastSeenMs = Date.parse(row.last_seen_at);
+        if (!Number.isFinite(lastSeenMs)) continue;
+        next[row.user_id] = { lastSeenAt: row.last_seen_at, isOnline: Date.now() - lastSeenMs < 90_000 };
+      }
+      setPresenceByUserId(next);
+    };
+    const touchPresence = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void client.rpc('touch_my_presence').then(({ error: touchError }) => {
+          if (touchError) console.warn('[chat] Presence heartbeat failed.', touchError);
+        });
+      }
+    };
+    const channel = client
+      .channel(`friend-presence:${activeUserId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'user_presence' }, (payload) => {
+        const row = (payload.new ?? payload.old) as { user_id?: string; last_seen_at?: string } | null;
+        if (!row?.user_id || !friendIds.includes(row.user_id)) return;
+        applyPresenceRow(row);
+      })
+      .subscribe();
+
+    void refreshPresence();
+    touchPresence();
+    const heartbeat = window.setInterval(touchPresence, 60_000);
+    const refreshTimer = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') void refreshPresence();
+      setPresenceByUserId((previous) => Object.fromEntries(
+        Object.entries(previous).map(([userId, value]) => [
+          userId,
+          { ...value, isOnline: Date.now() - Date.parse(value.lastSeenAt) < 90_000 },
+        ])
+      ));
+    }, 30_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        touchPresence();
+        void refreshPresence();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      active = false;
+      window.clearInterval(heartbeat);
+      window.clearInterval(refreshTimer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      void client.removeChannel(channel);
+    };
+  }, [activeUserId, eligible, friends]);
 
   // Keep conversation isFriend flags and location-share state fresh when friends list changes
   const friendsSignature = useMemo(
@@ -855,6 +948,7 @@ export function useChat(
     error,
     locationShareSessions,
     locationSharePauseVersion,
+    presenceByUserId,
     selectedLocationShareSession,
     isLoadingLocationShares,
     isSubmittingLocationShare,
