@@ -350,6 +350,7 @@ export default function App() {
         <ConversationScreen
           conversation={chat.selectedConversation}
           peerPresence={chat.selectedConversation?.isFriend ? chat.presenceByUserId[chat.selectedConversation.peerUserId] ?? null : null}
+          isOpeningConversation={chat.isOpeningConversation}
           currentUserId={auth.state.userId}
           theme={settings.theme}
           sharedLocation={sharedLocation}
