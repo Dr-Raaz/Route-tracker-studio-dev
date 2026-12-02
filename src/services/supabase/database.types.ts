@@ -27,6 +27,36 @@ export interface Database {
         };
         Relationships: [];
       };
+      push_devices: {
+        Row: {
+          id: string;
+          user_id: string;
+          token: string;
+          platform: 'android';
+          created_at: string;
+          updated_at: string;
+          last_seen_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          token: string;
+          platform?: 'android';
+          created_at?: string;
+          updated_at?: string;
+          last_seen_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          token?: string;
+          platform?: 'android';
+          created_at?: string;
+          updated_at?: string;
+          last_seen_at?: string;
+        };
+        Relationships: [];
+      };
       friend_requests: {
         Row: {
           id: string;

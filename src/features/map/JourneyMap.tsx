@@ -49,6 +49,7 @@ interface JourneyMapProps {
   currentAccuracyMeters?: number | null;
   inspectedCoordinate?: GeoCoordinate | null;
   followCurrentPosition?: boolean;
+  onLocateCurrentPosition?: () => void;
   onRouteCoordinateClick?: (coord: GeoCoordinate) => void;
   className?: string;
 }
@@ -151,6 +152,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       currentAccuracyMeters,
       inspectedCoordinate,
       followCurrentPosition = true,
+      onLocateCurrentPosition,
       onRouteCoordinateClick,
       className = '',
     },
@@ -651,7 +653,9 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
     };
 
     const handleRecenter = () => {
-      if (mode === 'live' && currentCoordinate) {
+      if (mode === 'live' && onLocateCurrentPosition) {
+        onLocateCurrentPosition();
+      } else if (mode === 'live' && currentCoordinate) {
         mapRef.current?.easeTo({
           center: [currentCoordinate.longitude, currentCoordinate.latitude],
           zoom: Math.max(mapRef.current.getZoom(), 16),

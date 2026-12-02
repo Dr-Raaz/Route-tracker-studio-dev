@@ -1,0 +1,252 @@
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { GoogleAuth } from "npm:google-auth-library@9";
+
+type PushRequest =
+  | { kind: "chat_message"; message_id: string }
+  | { kind: "friend_request"; request_id: string }
+  | { kind: "location_request"; session_id: string };
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL");
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const projectId = Deno.env.get("FIREBASE_PROJECT_ID");
+  const serviceAccountRaw = Deno.env.get("FIREBASE_SERVICE_ACCOUNT_JSON");
+  if (!supabaseUrl || !anonKey || !serviceRoleKey || !projectId || !serviceAccountRaw) {
+    return json({ error: "Push service is not configured" }, 503);
+  }
+
+  const authorization = req.headers.get("Authorization");
+  if (!authorization?.startsWith("Bearer ")) return json({ error: "Unauthorized" }, 401);
+
+  let payload: PushRequest;
+  try {
+    payload = await req.json();
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+
+  const userClient = createClient(supabaseUrl, anonKey, {
+    global: { headers: { Authorization: authorization } },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data: userResult, error: userError } = await userClient.auth.getUser();
+  const user = userResult.user;
+  if (userError || !user) return json({ error: "Unauthorized" }, 401);
+
+  const admin = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  let recipientId: string | null = null;
+  let eventId: string | null = null;
+  let eventType: string | null = null;
+  let title = "Wayline GPS";
+  let body = "You have a new notification.";
+  let data: Record<string, string> = { type: payload?.kind ?? "unknown" };
+
+  if (payload?.kind === "chat_message" && typeof payload.message_id === "string") {
+    const { data: message } = await admin.from("messages")
+      .select("id, sender_id, conversation_id, body")
+      .eq("id", payload.message_id).maybeSingle();
+    if (!message || message.sender_id !== user.id) return json({ error: "Message not found or not owned by caller" }, 403);
+    const { data: conversation } = await admin.from("conversations")
+      .select("user_low, user_high").eq("id", message.conversation_id).maybeSingle();
+    if (!conversation || ![conversation.user_low, conversation.user_high].includes(user.id)) return json({ error: "Conversation access denied" }, 403);
+    recipientId = conversation.user_low === user.id ? conversation.user_high : conversation.user_low;
+    eventId = message.id;
+    eventType = "chat_message";
+    title = "New message";
+    body = message.body;
+    data = { type: "chat_message", conversationId: message.conversation_id };
+  } else if (payload?.kind === "friend_request" && typeof payload.request_id === "string") {
+    const { data: request } = await admin.from("friend_requests")
+      .select("id, sender_id, recipient_id, status")
+      .eq("id", payload.request_id).maybeSingle();
+    if (!request || request.sender_id !== user.id || request.status !== "pending") return json({ error: "Friend request not found or not owned by caller" }, 403);
+    recipientId = request.recipient_id;
+    eventId = request.id;
+    eventType = "friend_request";
+    title = "Friend request";
+    body = "Sent you a friend request.";
+    data = { type: "friend_request" };
+  } else if (payload?.kind === "location_request" && typeof payload.session_id === "string") {
+    const { data: session } = await admin.from("location_share_sessions")
+      .select("id, requester_id, recipient_id, status, expires_at")
+      .eq("id", payload.session_id).maybeSingle();
+    if (!session || session.requester_id !== user.id || session.status !== "pending" || new Date(session.expires_at).getTime() <= Date.now()) return json({ error: "Location request not found or not owned by caller" }, 403);
+    recipientId = session.recipient_id;
+    eventId = session.id;
+    eventType = "location_request";
+    title = "Location sharing request";
+    body = "Wants to share live locations with you.";
+    data = { type: "location_request", sessionId: session.id };
+  } else {
+    return json({ error: "Unsupported notification event" }, 400);
+  }
+
+  if (!recipientId || !eventId || !eventType) return json({ error: "Notification recipient could not be resolved" }, 400);
+
+  // Resolve the sender name from the profile, then authenticated account metadata.
+  const { data: senderProfile, error: senderProfileError } = await admin.from("profiles")
+    .select("display_name, username")
+    .eq("user_id", user.id)
+    .maybeSingle();
+  if (senderProfileError) {
+    console.error("Push sender profile lookup failed:", senderProfileError.message);
+  }
+  const { data: authUserResult, error: authUserError } = await admin.auth.admin.getUserById(user.id);
+  if (authUserError) {
+    console.error("Push sender auth metadata lookup failed:", authUserError.message);
+  }
+  const metadata = authUserResult.user?.user_metadata ?? {};
+  const metadataName = [
+    metadata.display_name,
+    metadata.full_name,
+    metadata.name,
+    metadata.username,
+  ].find((value) => typeof value === "string" && value.trim().length > 0);
+  const profileDisplayName = senderProfile?.display_name?.trim() ?? "";
+  const profileUsername = senderProfile?.username?.trim() ?? "";
+  const resolvedMetadataName = typeof metadataName === "string" ? metadataName.trim() : "";
+  const nameSource = profileDisplayName
+    ? "profile.display_name"
+    : profileUsername
+      ? "profile.username"
+      : resolvedMetadataName
+        ? "auth.user_metadata"
+        : "fallback";
+  const senderName =
+    profileDisplayName ||
+    profileUsername ||
+    resolvedMetadataName ||
+    "Wayline GPS";
+  title = senderName;
+  data = { ...data, senderName };
+
+  // Temporary diagnostics: never log message text, auth tokens, device tokens, or user IDs.
+  console.info("[push-diagnostic] sender name resolved", {
+    eventType,
+    profileFound: Boolean(senderProfile),
+    profileLookupSucceeded: !senderProfileError,
+    authMetadataLookupSucceeded: !authUserError,
+    nameSource,
+    resolvedTitle: senderName,
+  });
+
+  const eventKey = `${eventType}:${eventId}:${recipientId}`;
+  const { error: claimError } = await admin.from("push_notification_deliveries").insert({
+    event_key: eventKey,
+    event_type: eventType,
+    event_id: eventId,
+    sender_id: user.id,
+    recipient_id: recipientId,
+    status: "pending",
+  });
+  if (claimError) {
+    const { data: existing } = await admin.from("push_notification_deliveries")
+      .select("status").eq("event_key", eventKey).maybeSingle();
+    if (existing?.status === "sent" || existing?.status === "pending") {
+      return json({ sent: 0, reason: "already_processed" });
+    }
+    if (!existing || existing.status !== "failed") {
+      return json({ error: "Could not claim notification delivery" }, 500);
+    }
+    const { error: retryError } = await admin.from("push_notification_deliveries")
+      .update({ status: "pending", updated_at: new Date().toISOString() })
+      .eq("event_key", eventKey).eq("status", "failed");
+    if (retryError) return json({ error: "Could not retry notification delivery" }, 500);
+  }
+
+  const { data: devices, error: devicesError } = await admin.from("push_devices")
+    .select("id, token").eq("user_id", recipientId);
+  if (devicesError) {
+    await admin.from("push_notification_deliveries").update({ status: "failed", updated_at: new Date().toISOString() }).eq("event_key", eventKey);
+    return json({ error: "Could not load recipient devices" }, 500);
+  }
+  if (!devices?.length) {
+    await admin.from("push_notification_deliveries").update({ status: "failed", updated_at: new Date().toISOString() }).eq("event_key", eventKey);
+    return json({ sent: 0, reason: "no_registered_devices" });
+  }
+
+  let serviceAccount: { client_email: string; private_key: string; project_id?: string };
+  try {
+    serviceAccount = JSON.parse(serviceAccountRaw);
+  } catch {
+    return json({ error: "Firebase service account secret is invalid JSON" }, 503);
+  }
+  if (serviceAccount.project_id && serviceAccount.project_id !== projectId) return json({ error: "Firebase project ID does not match service account" }, 503);
+
+  const googleAuth = new GoogleAuth({
+    credentials: serviceAccount,
+    scopes: ["https://www.googleapis.com/auth/firebase.messaging"],
+  });
+  const authClient = await googleAuth.getClient();
+  const accessTokenResult = await authClient.getAccessToken();
+  const accessToken = typeof accessTokenResult === "string" ? accessTokenResult : accessTokenResult.token;
+  if (!accessToken) return json({ error: "Could not obtain Firebase access token" }, 502);
+
+  const results = await Promise.all(devices.map(async (device) => {
+    const response = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: {
+          token: device.token,
+          // Notification payloads let Android reliably render background notifications.
+          // Data is retained for foreground rendering and notification tap routing.
+          notification: { title: senderName, body },
+          data: { ...data, senderName, title: senderName, body },
+          android: {
+            priority: "HIGH",
+            notification: {
+              channel_id: "wayline_messages",
+              sound: "default",
+              default_sound: true,
+            },
+          },
+        },
+      }),
+    });
+    console.info("[push-diagnostic] FCM send result", {
+      eventType,
+      httpStatus: response.status,
+      ok: response.ok,
+      notificationTitle: senderName,
+    });
+    if (response.status === 404 || response.status === 400) {
+      const errorText = await response.text();
+      console.error("[push-diagnostic] FCM rejected message", {
+        eventType,
+        httpStatus: response.status,
+        error: errorText.slice(0, 1000),
+      });
+      if (/UNREGISTERED|registration-token-not-registered|INVALID_ARGUMENT/.test(errorText)) {
+        await admin.from("push_devices").delete().eq("id", device.id);
+      }
+    }
+    return response.ok;
+  }));
+
+  const sent = results.filter(Boolean).length;
+  const failed = results.length - sent;
+  await admin.from("push_notification_deliveries")
+    .update({ status: sent > 0 ? "sent" : "failed", updated_at: new Date().toISOString() })
+    .eq("event_key", eventKey);
+  return json({ sent, failed });
+});
