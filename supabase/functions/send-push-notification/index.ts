@@ -62,7 +62,7 @@ Deno.serve(async (req) => {
 
   if (payload?.kind === "chat_message" && typeof payload.message_id === "string") {
     const { data: message } = await admin.from("messages")
-      .select("id, sender_id, conversation_id")
+      .select("id, sender_id, conversation_id, body")
       .eq("id", payload.message_id).maybeSingle();
     if (!message || message.sender_id !== user.id) return json({ error: "Message not found or not owned by caller" }, 403);
     const { data: conversation } = await admin.from("conversations")
@@ -72,7 +72,7 @@ Deno.serve(async (req) => {
     eventId = message.id;
     eventType = "chat_message";
     title = "New message";
-    body = "You received a new message.";
+    body = message.body;
     data = { type: "chat_message", conversationId: message.conversation_id };
   } else if (payload?.kind === "friend_request" && typeof payload.request_id === "string") {
     const { data: request } = await admin.from("friend_requests")
@@ -83,7 +83,7 @@ Deno.serve(async (req) => {
     eventId = request.id;
     eventType = "friend_request";
     title = "Friend request";
-    body = "Someone sent you a friend request.";
+    body = "Sent you a friend request.";
     data = { type: "friend_request" };
   } else if (payload?.kind === "location_request" && typeof payload.session_id === "string") {
     const { data: session } = await admin.from("location_share_sessions")
@@ -94,13 +94,60 @@ Deno.serve(async (req) => {
     eventId = session.id;
     eventType = "location_request";
     title = "Location sharing request";
-    body = "A friend wants to share live locations with you.";
+    body = "Wants to share live locations with you.";
     data = { type: "location_request", sessionId: session.id };
   } else {
     return json({ error: "Unsupported notification event" }, 400);
   }
 
   if (!recipientId || !eventId || !eventType) return json({ error: "Notification recipient could not be resolved" }, 400);
+
+  // Resolve the sender name from the profile, then authenticated account metadata.
+  const { data: senderProfile, error: senderProfileError } = await admin.from("profiles")
+    .select("display_name, username")
+    .eq("user_id", user.id)
+    .maybeSingle();
+  if (senderProfileError) {
+    console.error("Push sender profile lookup failed:", senderProfileError.message);
+  }
+  const { data: authUserResult, error: authUserError } = await admin.auth.admin.getUserById(user.id);
+  if (authUserError) {
+    console.error("Push sender auth metadata lookup failed:", authUserError.message);
+  }
+  const metadata = authUserResult.user?.user_metadata ?? {};
+  const metadataName = [
+    metadata.display_name,
+    metadata.full_name,
+    metadata.name,
+    metadata.username,
+  ].find((value) => typeof value === "string" && value.trim().length > 0);
+  const profileDisplayName = senderProfile?.display_name?.trim() ?? "";
+  const profileUsername = senderProfile?.username?.trim() ?? "";
+  const resolvedMetadataName = typeof metadataName === "string" ? metadataName.trim() : "";
+  const nameSource = profileDisplayName
+    ? "profile.display_name"
+    : profileUsername
+      ? "profile.username"
+      : resolvedMetadataName
+        ? "auth.user_metadata"
+        : "fallback";
+  const senderName =
+    profileDisplayName ||
+    profileUsername ||
+    resolvedMetadataName ||
+    "Wayline GPS";
+  title = senderName;
+  data = { ...data, senderName };
+
+  // Temporary diagnostics: never log message text, auth tokens, device tokens, or user IDs.
+  console.info("[push-diagnostic] sender name resolved", {
+    eventType,
+    profileFound: Boolean(senderProfile),
+    profileLookupSucceeded: !senderProfileError,
+    authMetadataLookupSucceeded: !authUserError,
+    nameSource,
+    resolvedTitle: senderName,
+  });
 
   const eventKey = `${eventType}:${eventId}:${recipientId}`;
   const { error: claimError } = await admin.from("push_notification_deliveries").insert({
@@ -161,14 +208,34 @@ Deno.serve(async (req) => {
       body: JSON.stringify({
         message: {
           token: device.token,
-          notification: { title, body },
-          data,
-          android: { priority: "HIGH", notification: { channel_id: "wayline_messages", sound: "default" } },
+          // Notification payloads let Android reliably render background notifications.
+          // Data is retained for foreground rendering and notification tap routing.
+          notification: { title: senderName, body },
+          data: { ...data, senderName, title: senderName, body },
+          android: {
+            priority: "HIGH",
+            notification: {
+              channel_id: "wayline_messages",
+              sound: "default",
+              default_sound: true,
+            },
+          },
         },
       }),
     });
+    console.info("[push-diagnostic] FCM send result", {
+      eventType,
+      httpStatus: response.status,
+      ok: response.ok,
+      notificationTitle: senderName,
+    });
     if (response.status === 404 || response.status === 400) {
       const errorText = await response.text();
+      console.error("[push-diagnostic] FCM rejected message", {
+        eventType,
+        httpStatus: response.status,
+        error: errorText.slice(0, 1000),
+      });
       if (/UNREGISTERED|registration-token-not-registered|INVALID_ARGUMENT/.test(errorText)) {
         await admin.from("push_devices").delete().eq("id", device.id);
       }

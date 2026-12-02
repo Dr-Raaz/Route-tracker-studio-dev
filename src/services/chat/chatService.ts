@@ -1,7 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthState } from '../auth/authState';
 import type { Database } from '../supabase/database.types';
-import { requestPushNotification } from '../notifications/pushNotificationService';
 
 export const MESSAGE_MAX_LENGTH = 2000;
 export const DEFAULT_MESSAGE_PAGE_SIZE = 50;
@@ -325,8 +324,6 @@ export async function sendMessage(
   if (!row) {
     throw new UserFacingChatError('The sent message confirmation was incomplete. Refresh and try again.');
   }
-
-  await requestPushNotification(client, { kind: 'chat_message', message_id: row.id });
 
   return {
     id: row.id,

@@ -22,8 +22,14 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         // FCM displays notification payloads automatically while the app is backgrounded.
         // Render data-only messages while the app is in the foreground.
-        val title = message.notification?.title ?: message.data["title"] ?: "Wayline GPS"
-        val body = message.notification?.body ?: message.data["body"] ?: "You have a new notification."
+        // Prefer the explicit senderName field, with title retained for compatibility.
+        val senderName = message.data["senderName"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: message.notification?.title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: message.data["title"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Wayline GPS"
+        val body = message.data["body"]?.takeIf { it.isNotBlank() }
+            ?: message.notification?.body?.takeIf { it.isNotBlank() }
+            ?: "You have a new notification."
         val type = message.data["type"] ?: "general"
         val channelId = "wayline_messages"
         ensureChannel(channelId)
@@ -41,11 +47,12 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(title)
+            .setSmallIcon(R.drawable.ic_stat_wayline)
+            .setContentTitle(senderName)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()

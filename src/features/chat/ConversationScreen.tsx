@@ -308,11 +308,17 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     event.preventDefault();
     if (!canSubmit || !onSendMessage) return;
 
-    const ok = await onSendMessage(draft, replyTarget?.id ?? null);
-    if (ok) {
-      setDraft('');
-      setReplyTarget(null);
-      requestAnimationFrame(() => messageInputRef.current?.focus({ preventScroll: true }));
+    const submittedDraft = draft;
+    const submittedReplyTarget = replyTarget;
+    setDraft('');
+    setReplyTarget(null);
+    requestAnimationFrame(() => messageInputRef.current?.focus({ preventScroll: true }));
+
+    const ok = await onSendMessage(submittedDraft, submittedReplyTarget?.id ?? null);
+    if (!ok) {
+      // Restore the failed message only when the user has not started a new draft.
+      setDraft((current) => current.length === 0 ? submittedDraft : current);
+      setReplyTarget((current) => current ?? submittedReplyTarget);
     }
   };
 
