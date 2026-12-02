@@ -158,12 +158,10 @@ export function useChat(
           [conversationId]: applyLatestMessagesPage(prev[conversationId], page),
         }));
 
-        // A cursor can only advance safely after every earlier page is loaded.
-        if (!page.hasMore) {
-          const latestIncoming = [...page.messages].reverse().find((message) => message.senderId !== activeUserId);
-          if (latestIncoming) {
-            void markMessageDelivered(client, conversationId, latestIncoming.id).catch(() => undefined);
-          }
+        // Acknowledging the newest incoming message advances the conversation delivery cursor.
+        const latestIncoming = [...page.messages].reverse().find((message) => message.senderId !== activeUserId);
+        if (latestIncoming) {
+          void markMessageDelivered(client, conversationId, latestIncoming.id).catch(() => undefined);
         }
         if (options.markRead) {
           setConversations((prev) => markConversationUnreadCleared(prev, conversationId, readAt));
