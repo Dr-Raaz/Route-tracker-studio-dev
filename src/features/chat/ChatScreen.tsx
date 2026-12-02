@@ -59,6 +59,20 @@ export interface ChatScreenProps {
   onSharedMapOpenChange?: (open: boolean) => void;
 }
 
+function formatLastSeen(isoTimestamp: string): string {
+  const parsed = Date.parse(isoTimestamp);
+  if (!Number.isFinite(parsed)) return '';
+  const target = new Date(parsed);
+  const now = new Date();
+  const sameDay = now.getFullYear() === target.getFullYear()
+    && now.getMonth() === target.getMonth()
+    && now.getDate() === target.getDate();
+  const value = sameDay
+    ? new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(target)
+    : formatDateShort(parsed);
+  return `Last seen ${value}`;
+}
+
 function formatConversationTimestamp(isoTimestamp: string | null): string {
   if (!isoTimestamp) return '';
   const parsed = Date.parse(isoTimestamp);
@@ -431,7 +445,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                     )}
                                   </div>
                                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                                    @{conv.peerUsername}{peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : `Last seen ${formatDateShort(Date.parse(peerPresence.lastSeenAt))}`}` : ''}
+                                    @{conv.peerUsername}{peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : formatLastSeen(peerPresence.lastSeenAt)}` : ''}
                                   </p>
                                   <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
                                     {preview}
