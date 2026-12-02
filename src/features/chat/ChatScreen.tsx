@@ -500,6 +500,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
             <ConversationScreen
               conversation={canUse ? selectedConversation : null}
               peerPresence={selectedConversation?.isFriend ? presenceByUserId[selectedConversation.peerUserId] ?? null : null}
+              isOpeningConversation={isOpeningConversation}
               currentUserId={currentUserId}
               theme={theme}
               sharedLocation={sharedLocation}
