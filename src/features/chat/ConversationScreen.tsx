@@ -1048,12 +1048,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
           )}
 
           <div className="min-w-0 flex-1 flex items-center gap-2">
-          <label htmlFor={inputId} className="sr-only">
+          <label htmlFor={isMapPopup ? `${inputId}-map-popup` : inputId} className="sr-only">
             Message
           </label>
           <input
             ref={messageInputRef}
-            id={inputId}
+            id={isMapPopup ? `${inputId}-map-popup` : inputId}
             type="text"
             value={draft}
             maxLength={MESSAGE_MAX_LENGTH}
