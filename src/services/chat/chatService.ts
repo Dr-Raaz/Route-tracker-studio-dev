@@ -40,6 +40,7 @@ export interface ChatMessage {
   replyToMessageId?: string | null;
   replyBody?: string | null;
   replySenderId?: string | null;
+  deliveryState?: 'sent' | 'delivered' | 'read' | null;
 }
 
 export interface MessagePageCursor {
@@ -280,6 +281,7 @@ export async function listMessages(
     replyToMessageId: row.reply_to_message_id ?? null,
     replyBody: row.reply_body ?? null,
     replySenderId: row.reply_sender_id ?? null,
+    deliveryState: row.delivery_state ?? null,
   }));
 
   const hasMore = rows.length > safeLimit;
@@ -291,6 +293,18 @@ export async function listMessages(
     hasMore,
     nextCursor: hasMore ? getNextMessageCursor(messages) : null,
   };
+}
+
+export async function markMessageDelivered(
+  client: SupabaseClient<Database>,
+  conversationId: string,
+  messageId: string
+): Promise<void> {
+  const { error, status } = await client.rpc('mark_conversation_delivered', {
+    p_conversation_id: conversationId,
+    p_message_id: messageId,
+  });
+  if (error) throw withStatus(error, status);
 }
 
 export async function sendMessage(
@@ -334,6 +348,7 @@ export async function sendMessage(
     replyToMessageId: row.reply_to_message_id ?? null,
     replyBody: row.reply_body ?? null,
     replySenderId: row.reply_sender_id ?? null,
+    deliveryState: 'sent',
   };
 }
 

@@ -384,3 +384,11 @@ test('parseLocationShareInvalidationPayload parses all 8 lifecycle and pause kin
     null
   );
 });
+
+
+test('parseChatInvalidationPayload accepts receipt updates', () => {
+  assert.deepEqual(
+    parseChatInvalidationPayload({ kind: 'receipt_updated', conversation_id: 'conv-9' }),
+    { kind: 'receipt_updated', conversationId: 'conv-9', messageId: null }
+  );
+});

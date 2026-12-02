@@ -31,6 +31,7 @@ export interface ChatScreenProps {
   isLoadingOlder: boolean;
   isSending: boolean;
   isOpeningConversation: boolean;
+  presenceByUserId?: Record<string, { lastSeenAt: string; isOnline: boolean }>;
   error: string | null;
   locationShareSessions?: readonly LocationShareSession[];
   selectedLocationShareSession?: LocationShareSession | null;
@@ -56,6 +57,20 @@ export interface ChatScreenProps {
   onOpenProfile?: () => void;
   onOpenFriends?: () => void;
   onSharedMapOpenChange?: (open: boolean) => void;
+}
+
+function formatLastSeen(isoTimestamp: string): string {
+  const parsed = Date.parse(isoTimestamp);
+  if (!Number.isFinite(parsed)) return '';
+  const target = new Date(parsed);
+  const now = new Date();
+  const sameDay = now.getFullYear() === target.getFullYear()
+    && now.getMonth() === target.getMonth()
+    && now.getDate() === target.getDate();
+  const value = sameDay
+    ? new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(target)
+    : formatDateShort(parsed);
+  return `Last seen ${value}`;
 }
 
 function formatConversationTimestamp(isoTimestamp: string | null): string {
@@ -101,6 +116,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   isLoadingOlder,
   isSending,
   isOpeningConversation,
+  presenceByUserId = {},
   error,
   locationShareSessions = [],
   selectedLocationShareSession,
@@ -174,18 +190,16 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
           selectedConversation?.peerUserId ?? null
         );
 
-  const handleRowSelect = async (conversationId: string) => {
-    await onSelectConversation(conversationId);
-    if (!isDesktopLayout()) {
-      onOpenConversation();
-    }
+  const handleRowSelect = (conversationId: string) => {
+    // Change the visible route synchronously; message fetching/read receipts run in the hook.
+    if (!isDesktopLayout()) onOpenConversation();
+    void onSelectConversation(conversationId);
   };
 
-  const handleStartFriendChat = async (friendUserId: string) => {
-    const conversationId = await onOpenConversationWithFriend(friendUserId);
-    if (conversationId && !isDesktopLayout()) {
-      onOpenConversation();
-    }
+  const handleStartFriendChat = (friendUserId: string) => {
+    // Open the conversation shell immediately while the conversation RPC resolves.
+    if (!isDesktopLayout()) onOpenConversation();
+    void onOpenConversationWithFriend(friendUserId);
   };
 
   return (
@@ -352,11 +366,10 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                             <li key={session.sessionId}>
                               <button
                                 type="button"
-                                disabled={isOpeningConversation}
-                                onClick={() => void (async () => {
-                                  const opened = await onOpenConversationWithFriend(session.peerUserId);
-                                  if (opened && !isDesktopLayout()) onOpenConversation();
-                                })()}
+                                onClick={() => {
+                                  if (!isDesktopLayout()) onOpenConversation();
+                                  void onOpenConversationWithFriend(session.peerUserId);
+                                }}
                                 className="w-full text-left p-2.5 rounded-2xl border border-blue-200/90 dark:border-blue-800/70 bg-blue-50/85 dark:bg-blue-950/40 shadow-sm flex items-center justify-between gap-3 disabled:opacity-50"
                                 data-testid={`incoming-location-request-${session.sessionId}`}
                               >
@@ -382,6 +395,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                           const timestampLabel = formatConversationTimestamp(
                             conv.lastMessageCreatedAt ?? conv.createdAt
                           );
+                          const peerPresence = conv.isFriend ? presenceByUserId[conv.peerUserId] : undefined;
                           const preview = conv.lastMessageBody
                             ? conv.lastMessageSenderId === currentUserId
                               ? `You: ${conv.lastMessageBody}`
@@ -407,6 +421,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                     <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                                       {conv.peerDisplayName || `@${conv.peerUsername}`}
                                     </span>
+                                    {peerPresence?.isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" aria-label="Active now" title="Active now" data-testid="friend-online-indicator" />}
                                     {pendingLocationRequest && (
                                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-bold shrink-0" aria-label="Incoming location request" title="Incoming location request">
                                         <MapPin className="w-3 h-3" />Request
@@ -430,7 +445,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                     )}
                                   </div>
                                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                                    @{conv.peerUsername}
+                                    @{conv.peerUsername}{peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : formatLastSeen(peerPresence.lastSeenAt)}` : ''}
                                   </p>
                                   <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
                                     {preview}
@@ -469,7 +484,6 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                             <li key={friend.friendshipId}>
                               <button
                                 type="button"
-                                disabled={isOpeningConversation}
                                 onClick={() => void handleStartFriendChat(friend.friendUserId)}
                                 className="w-full text-left p-2.5 rounded-2xl bg-white/55 dark:bg-slate-900/60 backdrop-blur-lg border border-white/60 dark:border-white/10 hover:border-blue-300 dark:hover:border-blue-800 disabled:opacity-50 transition-colors flex items-center justify-between gap-3"
                               >
@@ -499,6 +513,8 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
           <div className="hidden lg:block min-h-0 h-full">
             <ConversationScreen
               conversation={canUse ? selectedConversation : null}
+              peerPresence={selectedConversation?.isFriend ? presenceByUserId[selectedConversation.peerUserId] ?? null : null}
+              isOpeningConversation={isOpeningConversation}
               currentUserId={currentUserId}
               theme={theme}
               sharedLocation={sharedLocation}
