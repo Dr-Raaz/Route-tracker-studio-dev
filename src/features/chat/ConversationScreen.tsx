@@ -38,6 +38,7 @@ const SharedLocationMap = React.lazy(() =>
 export interface ConversationScreenProps {
   conversation?: ConversationListItem | null;
   peerPresence?: { lastSeenAt: string; isOnline: boolean } | null;
+  isOpeningConversation?: boolean;
   currentUserId?: string | null;
   theme?: ThemeMode;
   sharedLocation?: SharedLocationState;
@@ -86,6 +87,7 @@ function formatMessageTimestampLabel(isoTimestamp: string): string {
 export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   conversation = null,
   peerPresence = null,
+  isOpeningConversation = false,
   currentUserId = null,
   theme = 'light',
   sharedLocation: sharedLocationState,
@@ -258,7 +260,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   }, [conversationId, tailMessageId, messages.length]);
 
   const canCompose =
-    Boolean(conversation) && Boolean(conversation?.isFriend) && Boolean(onSendMessage);
+    Boolean(conversation) && Boolean(conversation?.isFriend) && !isOpeningConversation && Boolean(onSendMessage);
 
   const handleReply = (message: ChatMessage) => {
     setReplyTarget(message);
@@ -616,6 +618,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 Select an existing conversation or start chatting with a friend.
               </p>
             </div>
+          </div>
+        ) : isOpeningConversation ? (
+          <div className="flex items-center justify-center gap-2 py-10 text-xs text-slate-500 dark:text-slate-400" role="status" data-testid="conversation-opening">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>Opening conversation…</span>
           </div>
         ) : isLoadingMessages && messages.length === 0 ? (
           <div
