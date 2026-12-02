@@ -37,6 +37,7 @@ import type {
 } from '../services/realtime/userRealtimeChannel';
 import { supabaseClient } from '../services/supabase/client';
 import { requestPushNotification } from '../services/notifications/pushNotificationService';
+import { setActiveAndroidChatConversation } from '../services/notifications/androidPushRegistration';
 import {
   applyLatestMessagesPage,
   applyOlderMessagesPage,
@@ -109,6 +110,26 @@ export function useChat(
   threadsByIdRef.current = threadsById;
   activeRouteRef.current = activeRoute;
   conversationsRef.current = conversations;
+
+  // Native notification suppression follows the actually visible conversation.
+  // Clear the native value on route/background changes so other chats still notify.
+  useEffect(() => {
+    const syncActiveConversation = () => {
+      const isVisible = isConversationPaneVisible(activeRouteRef.current) &&
+        (typeof document === 'undefined' || document.visibilityState === 'visible');
+      void setActiveAndroidChatConversation(
+        isVisible && selectedConversationIdRef.current && !selectedConversationIdRef.current.startsWith('pending:')
+          ? selectedConversationIdRef.current
+          : null
+      );
+    };
+    syncActiveConversation();
+    document.addEventListener('visibilitychange', syncActiveConversation);
+    return () => {
+      document.removeEventListener('visibilitychange', syncActiveConversation);
+      void setActiveAndroidChatConversation(null);
+    };
+  }, [activeRoute, selectedConversationId]);
 
   const refreshConversations = useCallback(async () => {
     const client = supabaseClient;

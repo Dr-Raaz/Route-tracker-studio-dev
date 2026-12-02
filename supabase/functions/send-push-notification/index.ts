@@ -208,17 +208,20 @@ Deno.serve(async (req) => {
       body: JSON.stringify({
         message: {
           token: device.token,
-          // Notification payloads let Android reliably render background notifications.
-          // Data is retained for foreground rendering and notification tap routing.
-          notification: { title: senderName, body },
+          // Chat messages are data-only so the native service can suppress the
+          // currently open conversation and aggregate messages by conversation.
+          // Other event types retain standard FCM notification delivery.
+          ...(eventType === "chat_message" ? {} : { notification: { title: senderName, body } }),
           data: { ...data, senderName, title: senderName, body },
           android: {
             priority: "HIGH",
-            notification: {
-              channel_id: "wayline_messages",
-              sound: "default",
-              default_sound: true,
-            },
+            ...(eventType === "chat_message" ? {} : {
+              notification: {
+                channel_id: "wayline_messages",
+                sound: "default",
+                default_sound: true,
+              },
+            }),
           },
         },
       }),

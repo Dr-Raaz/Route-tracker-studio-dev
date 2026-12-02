@@ -1,4 +1,4 @@
-import { registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../supabase/database.types';
 
@@ -6,6 +6,7 @@ interface WaylinePushPlugin {
   requestPermission(): Promise<{ granted: boolean }>;
   getToken(): Promise<{ token: string }>;
   getLaunchNotification(): Promise<{ type?: string; conversationId?: string; sessionId?: string }>;
+  setActiveConversation(options: { conversationId: string | null }): Promise<void>;
 }
 
 const WaylinePush = registerPlugin<WaylinePushPlugin>('WaylinePush');
@@ -64,5 +65,16 @@ export async function consumeAndroidPushLaunchNotification(): Promise<{
     return await WaylinePush.getLaunchNotification();
   } catch {
     return null;
+  }
+}
+
+
+/** Keep native notification suppression aligned with the conversation actually on screen. */
+export async function setActiveAndroidChatConversation(conversationId: string | null): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await WaylinePush.setActiveConversation({ conversationId });
+  } catch {
+    // Notification state is an enhancement; it must not affect chat navigation.
   }
 }
