@@ -31,6 +31,7 @@ export interface ChatScreenProps {
   isLoadingOlder: boolean;
   isSending: boolean;
   isOpeningConversation: boolean;
+  presenceByUserId?: Record<string, { lastSeenAt: string; isOnline: boolean }>;
   error: string | null;
   locationShareSessions?: readonly LocationShareSession[];
   selectedLocationShareSession?: LocationShareSession | null;
@@ -101,6 +102,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   isLoadingOlder,
   isSending,
   isOpeningConversation,
+  presenceByUserId = {},
   error,
   locationShareSessions = [],
   selectedLocationShareSession,
@@ -379,6 +381,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                           const timestampLabel = formatConversationTimestamp(
                             conv.lastMessageCreatedAt ?? conv.createdAt
                           );
+                          const peerPresence = conv.isFriend ? presenceByUserId[conv.peerUserId] : undefined;
                           const preview = conv.lastMessageBody
                             ? conv.lastMessageSenderId === currentUserId
                               ? `You: ${conv.lastMessageBody}`
@@ -404,6 +407,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                     <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                                       {conv.peerDisplayName || `@${conv.peerUsername}`}
                                     </span>
+                                    {peerPresence?.isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" aria-label="Active now" title="Active now" data-testid="friend-online-indicator" />}
                                     {pendingLocationRequest && (
                                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-bold shrink-0" aria-label="Incoming location request" title="Incoming location request">
                                         <MapPin className="w-3 h-3" />Request
@@ -427,7 +431,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                     )}
                                   </div>
                                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                                    @{conv.peerUsername}
+                                    @{conv.peerUsername}{peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : `Last seen ${formatDateShort(Date.parse(peerPresence.lastSeenAt))}`}` : ''}
                                   </p>
                                   <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
                                     {preview}
@@ -495,6 +499,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
           <div className="hidden lg:block min-h-0 h-full">
             <ConversationScreen
               conversation={canUse ? selectedConversation : null}
+              peerPresence={selectedConversation?.isFriend ? presenceByUserId[selectedConversation.peerUserId] ?? null : null}
               currentUserId={currentUserId}
               theme={theme}
               sharedLocation={sharedLocation}
