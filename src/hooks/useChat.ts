@@ -99,6 +99,7 @@ export function useChat(
   const sendInFlightRef = useRef(false);
   const olderInFlightRef = useRef(false);
   const openInFlightRef = useRef(false);
+  const openRequestRef = useRef(0);
   const locationShareInFlightRef = useRef(false);
   const prevFriendsSignatureRef = useRef<string | null>(null);
 
@@ -356,6 +357,7 @@ export function useChat(
       const client = supabaseClient;
       if (!eligible || !client || !conversationId) return;
 
+      openRequestRef.current += 1;
       setError(null);
       setLocationShareError(null);
       setSelectedConversationId(conversationId);
@@ -380,52 +382,85 @@ export function useChat(
   const openConversationWithFriend = useCallback(
     async (friendUserId: string): Promise<string | null> => {
       const client = supabaseClient;
-      if (!eligible || !client || openInFlightRef.current) return null;
+      const friend = friends.find((item) => item.friendUserId === friendUserId);
+      if (!eligible || !client || !friend || openInFlightRef.current) return null;
 
       openInFlightRef.current = true;
-      setIsOpeningConversation(true);
+      const requestId = ++openRequestRef.current;
+      const generation = generationRef.current;
+      const pendingId = `pending:${friendUserId}`;
+
       setError(null);
       setLocationShareError(null);
-      const generation = generationRef.current;
+      setIsOpeningConversation(true);
+      const pendingConversation: ConversationListItem = {
+        conversationId: pendingId,
+        peerUserId: friend.friendUserId,
+        peerUsername: friend.username,
+        peerDisplayName: friend.displayName,
+        isFriend: true,
+        lastMessageId: null,
+        lastMessageSenderId: null,
+        lastMessageBody: null,
+        lastMessageCreatedAt: null,
+        lastReadAt: null,
+        unreadCount: 0,
+        createdAt: new Date().toISOString(),
+        mutedUntil: null,
+      };
+
+      // Render a real conversation header immediately; the RPC only supplies its durable ID.
+      setOpenedConversationFallback(pendingConversation);
+      setSelectedConversationId(pendingId);
+      selectedConversationIdRef.current = pendingId;
+      setIsLoadingMessages(false);
 
       try {
         const summary = await getOrCreateConversation(client, friendUserId);
-        if (generation !== generationRef.current) return null;
+        if (
+          generation !== generationRef.current ||
+          requestId !== openRequestRef.current ||
+          selectedConversationIdRef.current !== pendingId
+        ) return null;
 
-        // Show the conversation as soon as its ID is known. Refresh the list
-        // separately so it does not delay opening the chat.
-        setOpenedConversationFallback({
+        const resolvedConversation: ConversationListItem = {
+          ...pendingConversation,
           conversationId: summary.conversationId,
           peerUserId: summary.peerUserId,
           peerUsername: summary.peerUsername,
           peerDisplayName: summary.peerDisplayName,
           isFriend: summary.isFriend,
-          lastMessageId: null,
-          lastMessageSenderId: null,
-          lastMessageBody: null,
-          lastMessageCreatedAt: null,
-          lastReadAt: null,
-          unreadCount: 0,
           createdAt: summary.createdAt,
-          mutedUntil: null,
-        });
+        };
+        setOpenedConversationFallback(resolvedConversation);
+        setSelectedConversationId(summary.conversationId);
+        selectedConversationIdRef.current = summary.conversationId;
 
         void refreshConversations().catch(() => undefined);
-        void selectConversation(summary.conversationId);
+        void loadLatestMessagesForConversation(summary.conversationId, {
+          showSpinner: false,
+          markRead: true,
+        }).catch((err) => {
+          if (requestId === openRequestRef.current) setError(toUserFacingChatError(err));
+        });
 
         return summary.conversationId;
       } catch (err) {
-        if (generation !== generationRef.current) return null;
+        if (
+          generation !== generationRef.current ||
+          requestId !== openRequestRef.current ||
+          selectedConversationIdRef.current !== pendingId
+        ) return null;
         setError(toUserFacingChatError(err));
         return null;
       } finally {
-        openInFlightRef.current = false;
-        if (generation === generationRef.current) {
+        if (requestId === openRequestRef.current) {
+          openInFlightRef.current = false;
           setIsOpeningConversation(false);
         }
       }
     },
-    [eligible, refreshConversations, selectConversation]
+    [eligible, friends, loadLatestMessagesForConversation, refreshConversations]
   );
 
   const loadOlderMessages = useCallback(async (): Promise<void> => {
