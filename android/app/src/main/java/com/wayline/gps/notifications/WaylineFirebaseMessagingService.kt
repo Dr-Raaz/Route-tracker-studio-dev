@@ -45,7 +45,8 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
             ?: "Wayline GPS"
         val body = data["body"]?.takeIf { it.isNotBlank() }
             ?: "You have a new notification."
-        val channelId = if (type == "chat_message") "wayline_chat_messages" else "wayline_messages"
+        // Reuse the existing channel so the user's current notification settings apply to chat too.
+        val channelId = "wayline_messages"
         ensureChannel(channelId)
 
         val intent = Intent(this, MainActivity::class.java).apply {
