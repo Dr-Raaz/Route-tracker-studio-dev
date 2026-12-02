@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../supabase/database.types';
 
-export type ChatInvalidationKind = 'message_created' | 'read_updated' | 'message_deleted' | 'conversation_deleted';
+export type ChatInvalidationKind = 'message_created' | 'read_updated' | 'receipt_updated' | 'message_deleted' | 'conversation_deleted';
 
 export interface ChatInvalidationEvent {
   kind: ChatInvalidationKind;
@@ -55,7 +55,7 @@ export function parseChatInvalidationPayload(raw: unknown): ChatInvalidationEven
 
   const payload = asRecord(outer.payload) ?? outer;
   const kind = payload.kind;
-  if (kind !== 'message_created' && kind !== 'read_updated' && kind !== 'message_deleted' && kind !== 'conversation_deleted') {
+  if (kind !== 'message_created' && kind !== 'read_updated' && kind !== 'receipt_updated' && kind !== 'message_deleted' && kind !== 'conversation_deleted') {
     return null;
   }
 
