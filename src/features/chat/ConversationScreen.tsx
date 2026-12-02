@@ -67,6 +67,20 @@ export interface ConversationScreenProps {
   onBack?: () => void;
 }
 
+function formatLastSeen(isoTimestamp: string): string {
+  const parsed = Date.parse(isoTimestamp);
+  if (!Number.isFinite(parsed)) return '';
+  const target = new Date(parsed);
+  const now = new Date();
+  const sameDay = now.getFullYear() === target.getFullYear()
+    && now.getMonth() === target.getMonth()
+    && now.getDate() === target.getDate();
+  const value = sameDay
+    ? new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(target)
+    : formatDateShort(parsed);
+  return `Last seen ${value}`;
+}
+
 function formatMessageTime(isoTimestamp: string): string {
   const parsed = Date.parse(isoTimestamp);
   if (!Number.isFinite(parsed)) return '';
@@ -394,7 +408,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
               {conversation
-                ? `@${conversation.peerUsername}${conversation.isFriend ? (peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : `Last seen ${formatDateShort(Date.parse(peerPresence.lastSeenAt))}`}` : '') : ' · No longer friends'}`
+                ? `@${conversation.peerUsername}${conversation.isFriend ? (peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : formatLastSeen(peerPresence.lastSeenAt)}` : '') : ' · No longer friends'}`
                 : 'Choose a friend or conversation to begin'}
             </p>
           </div>
