@@ -123,15 +123,19 @@ begin
   on conflict (conversation_id, user_id) do update
     set last_delivered_at = case
           when public.conversation_participants.last_delivered_at is null
-            or (excluded.last_delivered_at, excluded.last_delivered_message_id)
-               > (public.conversation_participants.last_delivered_at, public.conversation_participants.last_delivered_message_id)
+            or excluded.last_delivered_at > public.conversation_participants.last_delivered_at
+            or (excluded.last_delivered_at = public.conversation_participants.last_delivered_at
+              and (public.conversation_participants.last_delivered_message_id is null
+                or excluded.last_delivered_message_id > public.conversation_participants.last_delivered_message_id))
           then excluded.last_delivered_at
           else public.conversation_participants.last_delivered_at
         end,
         last_delivered_message_id = case
           when public.conversation_participants.last_delivered_at is null
-            or (excluded.last_delivered_at, excluded.last_delivered_message_id)
-               > (public.conversation_participants.last_delivered_at, public.conversation_participants.last_delivered_message_id)
+            or excluded.last_delivered_at > public.conversation_participants.last_delivered_at
+            or (excluded.last_delivered_at = public.conversation_participants.last_delivered_at
+              and (public.conversation_participants.last_delivered_message_id is null
+                or excluded.last_delivered_message_id > public.conversation_participants.last_delivered_message_id))
           then excluded.last_delivered_message_id
           else public.conversation_participants.last_delivered_message_id
         end,
