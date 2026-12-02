@@ -452,6 +452,7 @@ export interface Database {
         Returns: Array<{
           id: string; conversation_id: string; sender_id: string; body: string; created_at: string;
           reply_to_message_id: string | null; reply_body: string | null; reply_sender_id: string | null;
+          delivery_state: 'sent' | 'delivered' | 'read' | null;
         }>;
       };
       send_message_v2: {
