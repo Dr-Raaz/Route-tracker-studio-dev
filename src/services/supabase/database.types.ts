@@ -9,6 +9,12 @@ export type ProfileRow = {
 export interface Database {
   public: {
     Tables: {
+      user_presence: {
+        Row: { user_id: string; last_seen_at: string };
+        Insert: { user_id: string; last_seen_at?: string };
+        Update: { user_id?: string; last_seen_at?: string };
+        Relationships: [];
+      };
       profiles: {
         Row: ProfileRow;
         Insert: {
@@ -144,6 +150,8 @@ export interface Database {
           user_id: string;
           last_read_at: string | null;
           last_read_message_id: string | null;
+          last_delivered_at: string | null;
+          last_delivered_message_id: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -152,6 +160,8 @@ export interface Database {
           user_id: string;
           last_read_at?: string | null;
           last_read_message_id?: string | null;
+          last_delivered_at?: string | null;
+          last_delivered_message_id?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -160,6 +170,8 @@ export interface Database {
           user_id?: string;
           last_read_at?: string | null;
           last_read_message_id?: string | null;
+          last_delivered_at?: string | null;
+          last_delivered_message_id?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -440,6 +452,7 @@ export interface Database {
         Returns: Array<{
           id: string; conversation_id: string; sender_id: string; body: string; created_at: string;
           reply_to_message_id: string | null; reply_body: string | null; reply_sender_id: string | null;
+          delivery_state: 'sent' | 'delivered' | 'read' | null;
         }>;
       };
       send_message_v2: {
@@ -452,6 +465,8 @@ export interface Database {
       chat_delete_message: { Args: { p_message_id: string; p_for_both: boolean }; Returns: boolean };
       chat_delete_conversation: { Args: { p_conversation_id: string; p_for_both: boolean }; Returns: boolean };
       chat_set_mute: { Args: { p_conversation_id: string; p_muted_until: string | null }; Returns: string | null };
+      touch_my_presence: { Args: Record<string, never>; Returns: string };
+      mark_conversation_delivered: { Args: { p_conversation_id: string; p_message_id: string }; Returns: string };
       mark_conversation_read: {
         Args: {
           p_conversation_id: string;

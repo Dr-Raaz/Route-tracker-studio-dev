@@ -8,6 +8,7 @@ import {
   listConversations,
   listMessages,
   markConversationRead,
+  markMessageDelivered,
   sendMessage as sendChatMessage,
   deleteChatMessage as deleteChatMessageRpc,
   deleteChatConversation as deleteChatConversationRpc,
@@ -78,6 +79,7 @@ export function useChat(
   const [threadsById, setThreadsById] = useState<Record<string, ConversationThreadState>>({});
   const [locationShareSessions, setLocationShareSessions] = useState<LocationShareSession[]>([]);
   const [locationSharePauseVersion, setLocationSharePauseVersion] = useState(0);
+  const [presenceByUserId, setPresenceByUserId] = useState<Record<string, { lastSeenAt: string; isOnline: boolean }>>({});
 
   const [isLoadingConversations, setIsLoadingConversations] = useState(false);
   const [loadedConversationsForUserId, setLoadedConversationsForUserId] = useState<string | null>(null);
@@ -99,6 +101,7 @@ export function useChat(
   const sendInFlightRef = useRef(false);
   const olderInFlightRef = useRef(false);
   const openInFlightRef = useRef(false);
+  const openRequestRef = useRef(0);
   const locationShareInFlightRef = useRef(false);
   const prevFriendsSignatureRef = useRef<string | null>(null);
 
@@ -137,17 +140,17 @@ export function useChat(
       if (!eligible || !client || !activeUserId) return;
 
       const generation = generationRef.current;
-      if (options.showSpinner) {
+      if (options.showSpinner && selectedConversationIdRef.current === conversationId) {
         setIsLoadingMessages(true);
       }
 
       try {
-        const [page, readAt] = await Promise.all([
-          listMessages(client, conversationId, null, DEFAULT_MESSAGE_PAGE_SIZE),
-          options.markRead
-            ? markConversationRead(client, conversationId).catch(() => undefined)
-            : Promise.resolve(undefined),
-        ]);
+        const page = await listMessages(client, conversationId, null, DEFAULT_MESSAGE_PAGE_SIZE);
+        if (generation !== generationRef.current) return;
+        const shouldMarkRead = options.markRead && selectedConversationIdRef.current === conversationId;
+        const readAt = shouldMarkRead
+          ? await markConversationRead(client, conversationId).catch(() => undefined)
+          : undefined;
         if (generation !== generationRef.current) return;
 
         setThreadsById((prev) => ({
@@ -155,11 +158,22 @@ export function useChat(
           [conversationId]: applyLatestMessagesPage(prev[conversationId], page),
         }));
 
-        if (options.markRead) {
+        // Only advance the conversation cursor after the full visible history has been fetched.
+        if (!page.hasMore) {
+          const latestIncoming = [...page.messages].reverse().find((message) => message.senderId !== activeUserId);
+          if (latestIncoming) {
+            void markMessageDelivered(client, conversationId, latestIncoming.id).catch(() => undefined);
+          }
+        }
+        if (shouldMarkRead) {
           setConversations((prev) => markConversationUnreadCleared(prev, conversationId, readAt));
         }
       } finally {
-        if (options.showSpinner && generation === generationRef.current) {
+        if (
+          options.showSpinner &&
+          generation === generationRef.current &&
+          selectedConversationIdRef.current === conversationId
+        ) {
           setIsLoadingMessages(false);
         }
       }
@@ -180,6 +194,7 @@ export function useChat(
     setConversations([]);
     setLocationShareSessions([]);
     setLocationSharePauseVersion(0);
+    setPresenceByUserId({});
     setLoadedConversationsForUserId(null);
     setSelectedConversationId(null);
     setOpenedConversationFallback(null);
@@ -228,6 +243,92 @@ export function useChat(
       }
     })();
   }, [activeUserId, eligible, refreshConversations, refreshLocationShareSessions]);
+
+  // Friend-only foreground presence. The server RLS policy is the access boundary;
+  // the client only heartbeats while the document is visible.
+  useEffect(() => {
+    const client = supabaseClient;
+    if (!eligible || !client || !activeUserId) {
+      setPresenceByUserId({});
+      return;
+    }
+
+    const friendIds = [...new Set(friends.map((friend) => friend.friendUserId).filter(Boolean))];
+    let active = true;
+    const applyPresenceRow = (row: { user_id?: string; last_seen_at?: string } | null) => {
+      if (!active || !row?.user_id || !row.last_seen_at) return;
+      const lastSeenMs = Date.parse(row.last_seen_at);
+      if (!Number.isFinite(lastSeenMs)) return;
+      setPresenceByUserId((previous) => ({
+        ...previous,
+        [row.user_id as string]: {
+          lastSeenAt: row.last_seen_at as string,
+          isOnline: Date.now() - lastSeenMs < 90_000,
+        },
+      }));
+    };
+    const refreshPresence = async () => {
+      if (friendIds.length === 0) {
+        if (active) setPresenceByUserId({});
+        return;
+      }
+      const { data, error: presenceError } = await client
+        .from('user_presence')
+        .select('user_id,last_seen_at')
+        .in('user_id', friendIds);
+      if (!active || presenceError) return;
+      const next: Record<string, { lastSeenAt: string; isOnline: boolean }> = {};
+      for (const row of data ?? []) {
+        const lastSeenMs = Date.parse(row.last_seen_at);
+        if (!Number.isFinite(lastSeenMs)) continue;
+        next[row.user_id] = { lastSeenAt: row.last_seen_at, isOnline: Date.now() - lastSeenMs < 90_000 };
+      }
+      setPresenceByUserId(next);
+    };
+    const touchPresence = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void client.rpc('touch_my_presence').then(({ error: touchError }) => {
+          if (touchError) console.warn('[chat] Presence heartbeat failed.', touchError);
+        });
+      }
+    };
+    const channel = client
+      .channel(`friend-presence:${activeUserId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'user_presence' }, (payload) => {
+        const row = (payload.new ?? payload.old) as { user_id?: string; last_seen_at?: string } | null;
+        if (!row?.user_id || !friendIds.includes(row.user_id)) return;
+        applyPresenceRow(row);
+      })
+      .subscribe();
+
+    void refreshPresence();
+    touchPresence();
+    const heartbeat = window.setInterval(touchPresence, 60_000);
+    const refreshTimer = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') void refreshPresence();
+      setPresenceByUserId((previous) => Object.fromEntries(
+        Object.entries(previous).map(([userId, value]) => [
+          userId,
+          { ...value, isOnline: Date.now() - Date.parse(value.lastSeenAt) < 90_000 },
+        ])
+      ));
+    }, 30_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        touchPresence();
+        void refreshPresence();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      active = false;
+      window.clearInterval(heartbeat);
+      window.clearInterval(refreshTimer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      void client.removeChannel(channel);
+    };
+  }, [activeUserId, eligible, friends]);
 
   // Keep conversation isFriend flags and location-share state fresh when friends list changes
   const friendsSignature = useMemo(
@@ -315,7 +416,6 @@ export function useChat(
           return next;
         });
       } else if (
-        event.kind !== 'read_updated' &&
         event.conversationId === selectedConversationIdRef.current
       ) {
         if (event.kind === 'message_deleted' && event.messageId) {
@@ -356,6 +456,9 @@ export function useChat(
       const client = supabaseClient;
       if (!eligible || !client || !conversationId) return;
 
+      openRequestRef.current += 1;
+      openInFlightRef.current = false;
+      setIsOpeningConversation(false);
       setError(null);
       setLocationShareError(null);
       setSelectedConversationId(conversationId);
@@ -370,7 +473,7 @@ export function useChat(
           markRead: true,
         });
       } catch (err) {
-        if (generation !== generationRef.current) return;
+        if (generation !== generationRef.current || selectedConversationIdRef.current !== conversationId) return;
         setError(toUserFacingChatError(err));
       }
     },
@@ -380,52 +483,89 @@ export function useChat(
   const openConversationWithFriend = useCallback(
     async (friendUserId: string): Promise<string | null> => {
       const client = supabaseClient;
-      if (!eligible || !client || openInFlightRef.current) return null;
+      const friend = friends.find((item) => item.friendUserId === friendUserId);
+      if (!eligible || !client || !friend) return null;
 
       openInFlightRef.current = true;
-      setIsOpeningConversation(true);
+      const requestId = ++openRequestRef.current;
+      const generation = generationRef.current;
+      const pendingId = `pending:${friendUserId}`;
+
       setError(null);
       setLocationShareError(null);
-      const generation = generationRef.current;
+      setIsOpeningConversation(true);
+      const pendingConversation: ConversationListItem = {
+        conversationId: pendingId,
+        peerUserId: friend.friendUserId,
+        peerUsername: friend.username,
+        peerDisplayName: friend.displayName,
+        isFriend: true,
+        lastMessageId: null,
+        lastMessageSenderId: null,
+        lastMessageBody: null,
+        lastMessageCreatedAt: null,
+        lastReadAt: null,
+        unreadCount: 0,
+        createdAt: new Date().toISOString(),
+        mutedUntil: null,
+      };
+
+      // Render a real conversation header immediately; the RPC only supplies its durable ID.
+      setOpenedConversationFallback(pendingConversation);
+      setSelectedConversationId(pendingId);
+      selectedConversationIdRef.current = pendingId;
+      setIsLoadingMessages(false);
 
       try {
         const summary = await getOrCreateConversation(client, friendUserId);
-        if (generation !== generationRef.current) return null;
+        if (
+          generation !== generationRef.current ||
+          requestId !== openRequestRef.current ||
+          selectedConversationIdRef.current !== pendingId
+        ) return null;
 
-        // Show the conversation as soon as its ID is known. Refresh the list
-        // separately so it does not delay opening the chat.
-        setOpenedConversationFallback({
+        const resolvedConversation: ConversationListItem = {
+          ...pendingConversation,
           conversationId: summary.conversationId,
           peerUserId: summary.peerUserId,
           peerUsername: summary.peerUsername,
           peerDisplayName: summary.peerDisplayName,
           isFriend: summary.isFriend,
-          lastMessageId: null,
-          lastMessageSenderId: null,
-          lastMessageBody: null,
-          lastMessageCreatedAt: null,
-          lastReadAt: null,
-          unreadCount: 0,
           createdAt: summary.createdAt,
-          mutedUntil: null,
-        });
+        };
+        setOpenedConversationFallback(resolvedConversation);
+        setSelectedConversationId(summary.conversationId);
+        selectedConversationIdRef.current = summary.conversationId;
 
         void refreshConversations().catch(() => undefined);
-        void selectConversation(summary.conversationId);
+        void loadLatestMessagesForConversation(summary.conversationId, {
+          showSpinner: true,
+          markRead: true,
+        }).catch((err) => {
+          if (requestId === openRequestRef.current) setError(toUserFacingChatError(err));
+        });
 
         return summary.conversationId;
       } catch (err) {
-        if (generation !== generationRef.current) return null;
+        if (
+          generation !== generationRef.current ||
+          requestId !== openRequestRef.current ||
+          selectedConversationIdRef.current !== pendingId
+        ) return null;
         setError(toUserFacingChatError(err));
+        selectedConversationIdRef.current = null;
+        setSelectedConversationId(null);
+        setOpenedConversationFallback(null);
+        setIsLoadingMessages(false);
         return null;
       } finally {
-        openInFlightRef.current = false;
-        if (generation === generationRef.current) {
+        if (requestId === openRequestRef.current) {
+          openInFlightRef.current = false;
           setIsOpeningConversation(false);
         }
       }
     },
-    [eligible, refreshConversations, selectConversation]
+    [eligible, friends, loadLatestMessagesForConversation, refreshConversations]
   );
 
   const loadOlderMessages = useCallback(async (): Promise<void> => {
@@ -454,6 +594,16 @@ export function useChat(
         ...prev,
         [conversationId]: applyOlderMessagesPage(prev[conversationId], page),
       }));
+      if (!page.hasMore) {
+        const mergedMessages = [...(threadsByIdRef.current[conversationId]?.messages ?? []), ...page.messages];
+        const latestIncoming = mergedMessages
+          .filter((message) => message.senderId !== activeUserId)
+          .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id))
+          .at(-1);
+        if (latestIncoming) {
+          void markMessageDelivered(client, conversationId, latestIncoming.id).catch(() => undefined);
+        }
+      }
     } catch (err) {
       if (generation !== generationRef.current) return;
       setError(toUserFacingChatError(err));
@@ -818,6 +968,7 @@ export function useChat(
     error,
     locationShareSessions,
     locationSharePauseVersion,
+    presenceByUserId,
     selectedLocationShareSession,
     isLoadingLocationShares,
     isSubmittingLocationShare,

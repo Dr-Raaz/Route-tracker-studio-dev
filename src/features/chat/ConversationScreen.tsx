@@ -6,6 +6,7 @@ import {
   Bell,
   BellOff,
   Check,
+  CheckCheck,
   MoreVertical,
   Reply,
   Trash2,
@@ -36,6 +37,8 @@ const SharedLocationMap = React.lazy(() =>
 
 export interface ConversationScreenProps {
   conversation?: ConversationListItem | null;
+  peerPresence?: { lastSeenAt: string; isOnline: boolean } | null;
+  isOpeningConversation?: boolean;
   currentUserId?: string | null;
   theme?: ThemeMode;
   sharedLocation?: SharedLocationState;
@@ -64,6 +67,20 @@ export interface ConversationScreenProps {
   onBack?: () => void;
 }
 
+function formatLastSeen(isoTimestamp: string): string {
+  const parsed = Date.parse(isoTimestamp);
+  if (!Number.isFinite(parsed)) return '';
+  const target = new Date(parsed);
+  const now = new Date();
+  const sameDay = now.getFullYear() === target.getFullYear()
+    && now.getMonth() === target.getMonth()
+    && now.getDate() === target.getDate();
+  const value = sameDay
+    ? new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(target)
+    : formatDateShort(parsed);
+  return `Last seen ${value}`;
+}
+
 function formatMessageTime(isoTimestamp: string): string {
   const parsed = Date.parse(isoTimestamp);
   if (!Number.isFinite(parsed)) return '';
@@ -83,6 +100,8 @@ function formatMessageTimestampLabel(isoTimestamp: string): string {
 
 export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   conversation = null,
+  peerPresence = null,
+  isOpeningConversation = false,
   currentUserId = null,
   theme = 'light',
   sharedLocation: sharedLocationState,
@@ -255,7 +274,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   }, [conversationId, tailMessageId, messages.length]);
 
   const canCompose =
-    Boolean(conversation) && Boolean(conversation?.isFriend) && Boolean(onSendMessage);
+    Boolean(conversation) && Boolean(conversation?.isFriend) && !isOpeningConversation && Boolean(onSendMessage);
 
   const handleReply = (message: ChatMessage) => {
     setReplyTarget(message);
@@ -389,7 +408,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
               {conversation
-                ? `@${conversation.peerUsername}${conversation.isFriend ? '' : ' · No longer friends'}`
+                ? `@${conversation.peerUsername}${conversation.isFriend ? (peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : formatLastSeen(peerPresence.lastSeenAt)}` : '') : ' · No longer friends'}`
                 : 'Choose a friend or conversation to begin'}
             </p>
           </div>
@@ -614,6 +633,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               </p>
             </div>
           </div>
+        ) : isOpeningConversation ? (
+          <div className="flex items-center justify-center gap-2 py-10 text-xs text-slate-500 dark:text-slate-400" role="status" data-testid="conversation-opening">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>Opening conversation…</span>
+          </div>
         ) : isLoadingMessages && messages.length === 0 ? (
           <div
             className="flex-1 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400"
@@ -731,6 +755,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                           </div>
                         </div>
                       </div>
+                      {isOwn && message.deliveryState && (
+                        <span className={`inline-flex items-center gap-1 mt-1 px-1 text-[10px] ${message.deliveryState === 'read' ? 'text-blue-500' : 'text-slate-400 dark:text-slate-500'}`} data-testid={`message-receipt-${message.id}`} aria-label={message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}>
+                          {message.deliveryState === 'sent' ? <Check className="w-3 h-3" /> : <CheckCheck className="w-3 h-3" />}
+                          <span>{message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}</span>
+                        </span>
+                      )}
                       <time
                         dateTime={message.createdAt}
                         title={formatMessageTimestampLabel(message.createdAt)}
