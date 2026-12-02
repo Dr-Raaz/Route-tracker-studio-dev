@@ -535,7 +535,7 @@ export function useChat(
 
         void refreshConversations().catch(() => undefined);
         void loadLatestMessagesForConversation(summary.conversationId, {
-          showSpinner: false,
+          showSpinner: true,
           markRead: true,
         }).catch((err) => {
           if (requestId === openRequestRef.current) setError(toUserFacingChatError(err));
@@ -549,6 +549,10 @@ export function useChat(
           selectedConversationIdRef.current !== pendingId
         ) return null;
         setError(toUserFacingChatError(err));
+        selectedConversationIdRef.current = null;
+        setSelectedConversationId(null);
+        setOpenedConversationFallback(null);
+        setIsLoadingMessages(false);
         return null;
       } finally {
         if (requestId === openRequestRef.current) {
