@@ -10,6 +10,7 @@ import {
   listConversations,
   listMessages,
   markConversationRead,
+  markMessageDelivered,
   mergeMessagesChronologically,
   MESSAGE_MAX_LENGTH,
   sendMessage,
@@ -226,4 +227,21 @@ test('listConversations, getOrCreateConversation, sendMessage, and markConversat
 
   const readAt = await markConversationRead(client, 'conv-1');
   assert.equal(readAt, '2026-11-19T00:02:00.000Z');
+});
+
+
+test('markMessageDelivered acknowledges a message through the server RPC', async () => {
+  const calls: Array<{ fn: string; args: unknown }> = [];
+  const client = {
+    rpc: async (fn: string, args: unknown) => {
+      calls.push({ fn, args });
+      return { data: '2026-12-03T10:00:00.000Z', error: null, status: 200 };
+    },
+  } as unknown as SupabaseClient<Database>;
+
+  await markMessageDelivered(client, 'conv-1', 'message-9');
+  assert.deepEqual(calls, [{
+    fn: 'mark_conversation_delivered',
+    args: { p_conversation_id: 'conv-1', p_message_id: 'message-9' },
+  }]);
 });
