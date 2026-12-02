@@ -7,17 +7,16 @@ test('friend request notifications open Friends', () => {
 });
 
 test('chat message notifications open Chat', () => {
-  assert.equal(
-    getAndroidPushNotificationDestination({ type: 'chat_message', conversationId: 'conversation-1' }),
-    'chat'
-  );
+  assert.equal(getAndroidPushNotificationDestination({ type: 'chat_message', conversationId: 'conversation-1' }), 'chat');
 });
 
-test('location sharing request notifications open Chat', () => {
-  assert.equal(
-    getAndroidPushNotificationDestination({ type: 'location_request', sessionId: 'session-1' }),
-    'chat'
-  );
+test('location request notifications open Chat', () => {
+  assert.equal(getAndroidPushNotificationDestination({ type: 'location_request', sessionId: 'session-1' }), 'chat');
+});
+
+test('other location-sharing notifications also open Chat', () => {
+  assert.equal(getAndroidPushNotificationDestination({ type: 'location_update' }), 'chat');
+  assert.equal(getAndroidPushNotificationDestination({ type: 'location_ended' }), 'chat');
 });
 
 test('unknown or empty notification payloads are ignored', () => {
