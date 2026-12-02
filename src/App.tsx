@@ -22,7 +22,8 @@ import { useTracking } from './hooks/useTracking';
 import { useSharedLocation } from './hooks/useSharedLocation';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { consumeAndroidPushLaunchNotification } from './services/notifications/androidPushRegistration';
+import { addAndroidPushNotificationTapListener, consumeAndroidPushLaunchNotification } from './services/notifications/androidPushRegistration';
+import { getAndroidPushNotificationDestination, type AndroidPushNotificationPayload } from './services/notifications/notificationNavigation';
 
 export default function App() {
   const auth = useAuth();
@@ -49,6 +50,7 @@ export default function App() {
   );
 
   const [activeRoute, setActiveRoute] = useState<AppRoute>('live');
+  const [pendingPushNotification, setPendingPushNotification] = useState<AndroidPushNotificationPayload | null>(null);
   const activeRouteRef = useRef<AppRoute>(activeRoute);
   activeRouteRef.current = activeRoute;
   const conversationHistoryEntryRef = useRef(false);
@@ -124,37 +126,37 @@ export default function App() {
     setActiveRoute('conversation');
   }, []);
 
+  // Capture notification taps while the app is running and also consume the cold-start intent.
+  // Routing is deferred until authentication is ready, so a cold launch cannot lose the tap.
   useEffect(() => {
-    if (
-      auth.state.phase !== 'authenticated' ||
-      !Capacitor.isNativePlatform() ||
-      Capacitor.getPlatform() !== 'android'
-    ) return;
+    if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return;
 
     let cancelled = false;
+    let listener: { remove: () => Promise<void> } | null = null;
+
+    void addAndroidPushNotificationTapListener((payload) => {
+      if (!cancelled && payload?.type) setPendingPushNotification(payload);
+    }).then((handle) => {
+      if (cancelled) void handle.remove();
+      else listener = handle;
+    });
+
     void consumeAndroidPushLaunchNotification().then((payload) => {
-      if (cancelled || !payload?.type) return;
-
-      if (payload.type === 'friend_request') {
-        setActiveRoute('friends');
-        return;
-      }
-
-      if (payload.type === 'chat_message' && payload.conversationId) {
-        void chat.selectConversation(payload.conversationId).then(() => {
-          if (!cancelled) handleOpenConversationRoute();
-        });
-        return;
-      }
-
-      // Location requests open Chat, where the pending request can be accepted or declined.
-      setActiveRoute('chat');
+      if (!cancelled && payload?.type) setPendingPushNotification(payload);
     });
 
     return () => {
       cancelled = true;
+      if (listener) void listener.remove();
     };
-  }, [auth.state.phase, chat.selectConversation, handleOpenConversationRoute]);
+  }, []);
+
+  useEffect(() => {
+    if (auth.state.phase !== 'authenticated' || !pendingPushNotification) return;
+    const destination = getAndroidPushNotificationDestination(pendingPushNotification);
+    setPendingPushNotification(null);
+    if (destination) setActiveRoute(destination);
+  }, [auth.state.phase, pendingPushNotification]);
 
   const handleBackFromConversation = useCallback(() => {
     if (conversationHistoryEntryRef.current) {
