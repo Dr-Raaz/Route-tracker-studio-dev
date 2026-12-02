@@ -121,13 +121,33 @@ Deno.serve(async (req) => {
     metadata.name,
     metadata.username,
   ].find((value) => typeof value === "string" && value.trim().length > 0);
+  const profileDisplayName = senderProfile?.display_name?.trim() ?? "";
+  const profileUsername = senderProfile?.username?.trim() ?? "";
+  const resolvedMetadataName = typeof metadataName === "string" ? metadataName.trim() : "";
+  const nameSource = profileDisplayName
+    ? "profile.display_name"
+    : profileUsername
+      ? "profile.username"
+      : resolvedMetadataName
+        ? "auth.user_metadata"
+        : "fallback";
   const senderName =
-    senderProfile?.display_name?.trim() ||
-    senderProfile?.username?.trim() ||
-    (typeof metadataName === "string" ? metadataName.trim() : "") ||
+    profileDisplayName ||
+    profileUsername ||
+    resolvedMetadataName ||
     "Wayline GPS";
   title = senderName;
   data = { ...data, senderName };
+
+  // Temporary diagnostics: never log message text, auth tokens, device tokens, or user IDs.
+  console.info("[push-diagnostic] sender name resolved", {
+    eventType,
+    profileFound: Boolean(senderProfile),
+    profileLookupSucceeded: !senderProfileError,
+    authMetadataLookupSucceeded: !authUserError,
+    nameSource,
+    resolvedTitle: senderName,
+  });
 
   const eventKey = `${eventType}:${eventId}:${recipientId}`;
   const { error: claimError } = await admin.from("push_notification_deliveries").insert({
@@ -203,8 +223,19 @@ Deno.serve(async (req) => {
         },
       }),
     });
+    console.info("[push-diagnostic] FCM send result", {
+      eventType,
+      httpStatus: response.status,
+      ok: response.ok,
+      notificationTitle: senderName,
+    });
     if (response.status === 404 || response.status === 400) {
       const errorText = await response.text();
+      console.error("[push-diagnostic] FCM rejected message", {
+        eventType,
+        httpStatus: response.status,
+        error: errorText.slice(0, 1000),
+      });
       if (/UNREGISTERED|registration-token-not-registered|INVALID_ARGUMENT/.test(errorText)) {
         await admin.from("push_devices").delete().eq("id", device.id);
       }
