@@ -756,10 +756,6 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                     <li
                       key={message.id}
                       className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'} touch-pan-y ${highlightedMessageId === message.id ? 'rounded-2xl ring-2 ring-blue-400/80 bg-blue-50/40 dark:bg-blue-950/20' : ''}`}
-                      style={{
-                        transform: `translateX(${swipeDrag?.messageId === message.id ? swipeDrag.offsetX : 0}px)`,
-                        transition: swipeDrag?.messageId === message.id ? 'none' : 'transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1)',
-                      }}
                       data-testid={isOwn ? 'message-bubble-own' : 'message-bubble-peer'}
                       data-message-id={message.id}
                       style={{
