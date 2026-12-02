@@ -6,6 +6,7 @@ import {
   Bell,
   BellOff,
   Check,
+  CheckCheck,
   MoreVertical,
   Reply,
   Trash2,
@@ -36,6 +37,7 @@ const SharedLocationMap = React.lazy(() =>
 
 export interface ConversationScreenProps {
   conversation?: ConversationListItem | null;
+  peerPresence?: { lastSeenAt: string; isOnline: boolean } | null;
   currentUserId?: string | null;
   theme?: ThemeMode;
   sharedLocation?: SharedLocationState;
@@ -83,6 +85,7 @@ function formatMessageTimestampLabel(isoTimestamp: string): string {
 
 export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   conversation = null,
+  peerPresence = null,
   currentUserId = null,
   theme = 'light',
   sharedLocation: sharedLocationState,
@@ -389,7 +392,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
               {conversation
-                ? `@${conversation.peerUsername}${conversation.isFriend ? '' : ' · No longer friends'}`
+                ? `@${conversation.peerUsername}${conversation.isFriend ? (peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : `Last seen ${formatDateShort(Date.parse(peerPresence.lastSeenAt))}`}` : '') : ' · No longer friends'}`
                 : 'Choose a friend or conversation to begin'}
             </p>
           </div>
@@ -731,6 +734,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                           </div>
                         </div>
                       </div>
+                      {isOwn && message.deliveryState && (
+                        <span className={`inline-flex items-center gap-1 mt-1 px-1 text-[10px] ${message.deliveryState === 'read' ? 'text-blue-500' : 'text-slate-400 dark:text-slate-500'}`} data-testid={`message-receipt-${message.id}`} aria-label={message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}>
+                          {message.deliveryState === 'sent' ? <Check className="w-3 h-3" /> : <CheckCheck className="w-3 h-3" />}
+                          <span>{message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}</span>
+                        </span>
+                      )}
                       <time
                         dateTime={message.createdAt}
                         title={formatMessageTimestampLabel(message.createdAt)}
