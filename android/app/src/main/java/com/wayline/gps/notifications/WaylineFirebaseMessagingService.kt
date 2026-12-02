@@ -45,7 +45,7 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
             ?: "Wayline GPS"
         val body = data["body"]?.takeIf { it.isNotBlank() }
             ?: "You have a new notification."
-        val channelId = "wayline_messages"
+        val channelId = if (type == "chat_message") "wayline_chat_messages" else "wayline_messages"
         ensureChannel(channelId)
 
         val intent = Intent(this, MainActivity::class.java).apply {
@@ -72,7 +72,7 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
             .setContentIntent(pendingIntent)
 
         if (type == "chat_message" && conversationId != null) {
-            val messages = appendConversationMessage(conversationId, senderName, body)
+            val messages = appendConversationMessage(conversationId, body)
             val self = Person.Builder().setName("You").build()
             val sender = Person.Builder().setName(senderName).build()
             val style = NotificationCompat.MessagingStyle(self)
@@ -96,7 +96,6 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
 
     private fun appendConversationMessage(
         conversationId: String,
-        senderName: String,
         body: String
     ): List<Pair<String, Long>> {
         val prefs = getSharedPreferences(PUSH_STATE_PREFS, Context.MODE_PRIVATE)
@@ -108,7 +107,7 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
                 val item = stored.optJSONObject(index) ?: continue
                 val text = item.optString("body")
                 val timestamp = item.optLong("time")
-                if (text.isNotBlank() && timestamp > 0L) items.add(text to timestamp)
+                if (text.isNotBlank() && timestamp > System.currentTimeMillis() - NOTIFICATION_HISTORY_TTL_MS) items.add(text to timestamp)
             }
         } catch (_: Exception) {
             // Recover from malformed local notification history by starting a fresh thread.
@@ -140,7 +139,10 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
                     channelId,
                     "Messages and requests",
                     NotificationManager.IMPORTANCE_HIGH
-                ).apply { description = "Chat messages, friend requests, and location requests" }
+                ).apply {
+                    description = "Chat messages, friend requests, and location requests"
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                }
             )
         }
     }
@@ -149,5 +151,6 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
         const val PUSH_STATE_PREFS = "wayline_push_state"
         const val ACTIVE_CONVERSATION_KEY = "active_conversation_id"
         private const val MAX_NOTIFICATION_MESSAGES = 8
+        private const val NOTIFICATION_HISTORY_TTL_MS = 24 * 60 * 60 * 1000L
     }
 }
