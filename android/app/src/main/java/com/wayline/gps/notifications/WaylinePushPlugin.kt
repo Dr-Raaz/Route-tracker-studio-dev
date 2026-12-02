@@ -66,6 +66,24 @@ class WaylinePushPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun setActiveConversation(call: PluginCall) {
+        val conversationId = call.getString("conversationId")?.trim()?.takeIf { it.isNotEmpty() }
+        context.getSharedPreferences(
+            WaylineFirebaseMessagingService.PUSH_STATE_PREFS,
+            Context.MODE_PRIVATE
+        ).edit().apply {
+            if (conversationId == null) remove(WaylineFirebaseMessagingService.ACTIVE_CONVERSATION_KEY)
+            else putString(WaylineFirebaseMessagingService.ACTIVE_CONVERSATION_KEY, conversationId)
+        }.apply()
+
+        if (conversationId != null) {
+            androidx.core.app.NotificationManagerCompat.from(context)
+                .cancel(conversationId.hashCode() and 0x7fffffff)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
     fun getLaunchNotification(call: PluginCall) {
         val intent = activity.intent
         val extras = intent?.extras
