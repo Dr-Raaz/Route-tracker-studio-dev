@@ -350,7 +350,6 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                             <li key={session.sessionId}>
                               <button
                                 type="button"
-                                disabled={isOpeningConversation}
                                 onClick={() => {
                                   if (!isDesktopLayout()) onOpenConversation();
                                   void onOpenConversationWithFriend(session.peerUserId);
@@ -467,7 +466,6 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                             <li key={friend.friendshipId}>
                               <button
                                 type="button"
-                                disabled={isOpeningConversation}
                                 onClick={() => void handleStartFriendChat(friend.friendUserId)}
                                 className="w-full text-left p-2.5 rounded-2xl bg-white/55 dark:bg-slate-900/60 backdrop-blur-lg border border-white/60 dark:border-white/10 hover:border-blue-300 dark:hover:border-blue-800 disabled:opacity-50 transition-colors flex items-center justify-between gap-3"
                               >
