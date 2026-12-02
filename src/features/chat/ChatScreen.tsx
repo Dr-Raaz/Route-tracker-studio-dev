@@ -174,18 +174,16 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
           selectedConversation?.peerUserId ?? null
         );
 
-  const handleRowSelect = async (conversationId: string) => {
-    await onSelectConversation(conversationId);
-    if (!isDesktopLayout()) {
-      onOpenConversation();
-    }
+  const handleRowSelect = (conversationId: string) => {
+    // Change the visible route synchronously; message fetching/read receipts run in the hook.
+    if (!isDesktopLayout()) onOpenConversation();
+    void onSelectConversation(conversationId);
   };
 
-  const handleStartFriendChat = async (friendUserId: string) => {
-    const conversationId = await onOpenConversationWithFriend(friendUserId);
-    if (conversationId && !isDesktopLayout()) {
-      onOpenConversation();
-    }
+  const handleStartFriendChat = (friendUserId: string) => {
+    // Open the conversation shell immediately while the conversation RPC resolves.
+    if (!isDesktopLayout()) onOpenConversation();
+    void onOpenConversationWithFriend(friendUserId);
   };
 
   return (
@@ -353,10 +351,10 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                               <button
                                 type="button"
                                 disabled={isOpeningConversation}
-                                onClick={() => void (async () => {
-                                  const opened = await onOpenConversationWithFriend(session.peerUserId);
-                                  if (opened && !isDesktopLayout()) onOpenConversation();
-                                })()}
+                                onClick={() => {
+                                  if (!isDesktopLayout()) onOpenConversation();
+                                  void onOpenConversationWithFriend(session.peerUserId);
+                                }}
                                 className="w-full text-left p-2.5 rounded-2xl border border-blue-200/90 dark:border-blue-800/70 bg-blue-50/85 dark:bg-blue-950/40 shadow-sm flex items-center justify-between gap-3 disabled:opacity-50"
                                 data-testid={`incoming-location-request-${session.sessionId}`}
                               >
