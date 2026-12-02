@@ -140,17 +140,17 @@ export function useChat(
       if (!eligible || !client || !activeUserId) return;
 
       const generation = generationRef.current;
-      if (options.showSpinner) {
+      if (options.showSpinner && selectedConversationIdRef.current === conversationId) {
         setIsLoadingMessages(true);
       }
 
       try {
-        const [page, readAt] = await Promise.all([
-          listMessages(client, conversationId, null, DEFAULT_MESSAGE_PAGE_SIZE),
-          options.markRead
-            ? markConversationRead(client, conversationId).catch(() => undefined)
-            : Promise.resolve(undefined),
-        ]);
+        const page = await listMessages(client, conversationId, null, DEFAULT_MESSAGE_PAGE_SIZE);
+        if (generation !== generationRef.current) return;
+        const shouldMarkRead = options.markRead && selectedConversationIdRef.current === conversationId;
+        const readAt = shouldMarkRead
+          ? await markConversationRead(client, conversationId).catch(() => undefined)
+          : undefined;
         if (generation !== generationRef.current) return;
 
         setThreadsById((prev) => ({
@@ -165,11 +165,15 @@ export function useChat(
             void markMessageDelivered(client, conversationId, latestIncoming.id).catch(() => undefined);
           }
         }
-        if (options.markRead) {
+        if (shouldMarkRead) {
           setConversations((prev) => markConversationUnreadCleared(prev, conversationId, readAt));
         }
       } finally {
-        if (options.showSpinner && generation === generationRef.current) {
+        if (
+          options.showSpinner &&
+          generation === generationRef.current &&
+          selectedConversationIdRef.current === conversationId
+        ) {
           setIsLoadingMessages(false);
         }
       }
@@ -469,7 +473,7 @@ export function useChat(
           markRead: true,
         });
       } catch (err) {
-        if (generation !== generationRef.current) return;
+        if (generation !== generationRef.current || selectedConversationIdRef.current !== conversationId) return;
         setError(toUserFacingChatError(err));
       }
     },
