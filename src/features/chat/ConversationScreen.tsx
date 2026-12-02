@@ -141,6 +141,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
   const olderLoadRequestedRef = useRef(false);
+  const lastReplyLoadMessageCountRef = useRef<number | null>(null);
   const [swipeDrag, setSwipeDrag] = useState<{ messageId: string; offsetX: number } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
     | { kind: 'delete_conversation'; forBoth: boolean }
@@ -319,6 +320,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
   const handleJumpToReply = (messageId: string) => {
     setActiveMessageId(null);
+    setCopyError(null);
+    lastReplyLoadMessageCountRef.current = null;
     const target = scrollContainerRef.current?.querySelector<HTMLElement>(
       `[data-message-id="${CSS.escape(messageId)}"]`
     );
@@ -342,20 +345,38 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       setHighlightedMessageId(pendingReplyMessageId);
       const foundId = pendingReplyMessageId;
       setPendingReplyMessageId(null);
+      lastReplyLoadMessageCountRef.current = null;
       setTimeout(() => setHighlightedMessageId((current) => current === foundId ? null : current), 1800);
       return;
     }
-    if (!hasMoreMessages) {
+    if (!hasMoreMessages || !onLoadOlder) {
       setPendingReplyMessageId(null);
-      setError('The original message is no longer available in this conversation.');
+      lastReplyLoadMessageCountRef.current = null;
+      setCopyError('The original message is no longer available in this conversation.');
       return;
     }
-    if (!isLoadingOlder && !olderLoadRequestedRef.current && onLoadOlder) {
-      olderLoadRequestedRef.current = true;
-      void onLoadOlder().finally(() => {
+    if (isLoadingOlder || olderLoadRequestedRef.current) return;
+
+    // Each successful older-page request must add messages. If the count does
+    // not advance, stop rather than repeatedly requesting the same empty page.
+    if (lastReplyLoadMessageCountRef.current === messages.length) {
+      setPendingReplyMessageId(null);
+      lastReplyLoadMessageCountRef.current = null;
+      setCopyError('Could not load the original message. Please try again.');
+      return;
+    }
+
+    lastReplyLoadMessageCountRef.current = messages.length;
+    olderLoadRequestedRef.current = true;
+    void onLoadOlder()
+      .catch(() => {
+        setPendingReplyMessageId(null);
+        lastReplyLoadMessageCountRef.current = null;
+        setCopyError('Could not load the original message. Please try again.');
+      })
+      .finally(() => {
         olderLoadRequestedRef.current = false;
       });
-    }
   }, [pendingReplyMessageId, messages, hasMoreMessages, isLoadingOlder, onLoadOlder]);
 
   const canShowLocationShareButton = Boolean(conversation) && Boolean(conversation?.isFriend);
