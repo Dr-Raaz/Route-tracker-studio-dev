@@ -17,13 +17,12 @@ create policy user_presence_select_friends
   for select
   to authenticated
   using (
-    user_id = (select auth.uid())
-    or exists (
+    (user_id = (select auth.uid()) or exists (
       select 1
       from public.friendships f
       where f.user_low = least((select auth.uid()), user_presence.user_id)
         and f.user_high = greatest((select auth.uid()), user_presence.user_id)
-    )
+    ))
     and (select public.is_verified_profile_owner())
   );
 
