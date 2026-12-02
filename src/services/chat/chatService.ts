@@ -348,6 +348,7 @@ export async function sendMessage(
     replyToMessageId: row.reply_to_message_id ?? null,
     replyBody: row.reply_body ?? null,
     replySenderId: row.reply_sender_id ?? null,
+    deliveryState: 'sent',
   };
 }
 
