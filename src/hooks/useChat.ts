@@ -158,9 +158,12 @@ export function useChat(
           [conversationId]: applyLatestMessagesPage(prev[conversationId], page),
         }));
 
-        const latestIncoming = [...page.messages].reverse().find((message) => message.senderId !== activeUserId);
-        if (latestIncoming) {
-          void markMessageDelivered(client, conversationId, latestIncoming.id).catch(() => undefined);
+        // A cursor can only advance safely after every earlier page is loaded.
+        if (!page.hasMore) {
+          const latestIncoming = [...page.messages].reverse().find((message) => message.senderId !== activeUserId);
+          if (latestIncoming) {
+            void markMessageDelivered(client, conversationId, latestIncoming.id).catch(() => undefined);
+          }
         }
         if (options.markRead) {
           setConversations((prev) => markConversationUnreadCleared(prev, conversationId, readAt));
@@ -409,7 +412,6 @@ export function useChat(
           return next;
         });
       } else if (
-        event.kind !== 'read_updated' &&
         event.conversationId === selectedConversationIdRef.current
       ) {
         if (event.kind === 'message_deleted' && event.messageId) {
@@ -584,6 +586,16 @@ export function useChat(
         ...prev,
         [conversationId]: applyOlderMessagesPage(prev[conversationId], page),
       }));
+      if (!page.hasMore) {
+        const mergedMessages = [...(threadsByIdRef.current[conversationId]?.messages ?? []), ...page.messages];
+        const latestIncoming = mergedMessages
+          .filter((message) => message.senderId !== activeUserId)
+          .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id))
+          .at(-1);
+        if (latestIncoming) {
+          void markMessageDelivered(client, conversationId, latestIncoming.id).catch(() => undefined);
+        }
+      }
     } catch (err) {
       if (generation !== generationRef.current) return;
       setError(toUserFacingChatError(err));
