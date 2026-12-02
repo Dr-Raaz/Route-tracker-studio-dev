@@ -3,7 +3,7 @@
 
 alter table public.conversation_participants
   add column if not exists last_delivered_at timestamptz,
-  add column if not exists last_delivered_message_id uuid references public.messages(id) on delete set null;
+  add column if not exists last_delivered_message_id uuid;
 
 create table if not exists public.user_presence (
   user_id uuid primary key references public.profiles(user_id) on delete cascade,
@@ -229,8 +229,10 @@ begin
       then rm.sender_id else null end,
     case
       when m.sender_id <> v_uid then null
-      when peer_cp.last_read_message_id is not null
-        and (m.created_at, m.id) <= (peer_cp.last_read_at, peer_cp.last_read_message_id) then 'read'
+      when peer_cp.last_read_at is not null
+        and ((peer_cp.last_read_message_id is null and m.created_at <= peer_cp.last_read_at)
+          or (peer_cp.last_read_message_id is not null
+            and (m.created_at, m.id) <= (peer_cp.last_read_at, peer_cp.last_read_message_id))) then 'read'
       when peer_cp.last_delivered_message_id is not null
         and (m.created_at, m.id) <= (peer_cp.last_delivered_at, peer_cp.last_delivered_message_id) then 'delivered'
       else 'sent'
