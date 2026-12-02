@@ -188,9 +188,18 @@ Deno.serve(async (req) => {
       body: JSON.stringify({
         message: {
           token: device.token,
-          // Data-only: Android renders the sender name and message in its notification.
+          // Notification payloads let Android reliably render background notifications.
+          // Data is retained for foreground rendering and notification tap routing.
+          notification: { title: senderName, body },
           data: { ...data, senderName, title: senderName, body },
-          android: { priority: "HIGH", notification: { channel_id: "wayline_messages", sound: "default" } },
+          android: {
+            priority: "HIGH",
+            notification: {
+              channel_id: "wayline_messages",
+              sound: "default",
+              default_sound: true,
+            },
+          },
         },
       }),
     });
