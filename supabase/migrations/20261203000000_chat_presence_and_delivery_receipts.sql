@@ -24,6 +24,7 @@ create policy user_presence_select_friends
       where f.user_low = least((select auth.uid()), user_presence.user_id)
         and f.user_high = greatest((select auth.uid()), user_presence.user_id)
     )
+    and (select public.is_verified_profile_owner())
   );
 
 revoke all on table public.user_presence from public, anon, authenticated;
@@ -141,8 +142,10 @@ begin
         end,
         updated_at = case
           when public.conversation_participants.last_delivered_at is null
-            or (excluded.last_delivered_at, excluded.last_delivered_message_id)
-               > (public.conversation_participants.last_delivered_at, public.conversation_participants.last_delivered_message_id)
+            or excluded.last_delivered_at > public.conversation_participants.last_delivered_at
+            or (excluded.last_delivered_at = public.conversation_participants.last_delivered_at
+              and (public.conversation_participants.last_delivered_message_id is null
+                or excluded.last_delivered_message_id > public.conversation_participants.last_delivered_message_id))
           then excluded.updated_at
           else public.conversation_participants.updated_at
         end
