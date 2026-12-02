@@ -67,11 +67,19 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
             .setContentTitle(senderName)
             .setContentText(body)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
         if (type == "chat_message" && conversationId != null) {
+            // If the user dismissed the prior notification, start a new visible batch.
+            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val existingNotification = notificationManager.activeNotifications
+                .any { it.id == notificationId(conversationId) }
+            if (!existingNotification) {
+                getSharedPreferences(PUSH_STATE_PREFS, Context.MODE_PRIVATE)
+                    .edit().remove("messages_" + conversationId).apply()
+            }
             val messages = appendConversationMessage(conversationId, body)
             val self = Person.Builder().setName("You").build()
             val sender = Person.Builder().setName(senderName).build()
@@ -141,7 +149,7 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
                     description = "Chat messages, friend requests, and location requests"
-                    lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 }
             )
         }
