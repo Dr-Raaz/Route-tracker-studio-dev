@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowLeft, Crosshair, Loader2, MapPin, WifiOff, Route, MessageCircle, Send, Reply, Trash2, X, Pause, Play } from 'lucide-react';
 import { MESSAGE_MAX_LENGTH, type ChatMessage } from '../../services/chat/chatService';
 import {
@@ -52,6 +52,7 @@ export interface SharedLocationMapProps {
   onDeleteMessage?: (messageId: string, forBoth: boolean) => Promise<boolean>;
   currentConversationId: string;
   onBack: () => void;
+  renderChatContent?: (onClose: () => void) => ReactNode;
 }
 
 
@@ -146,6 +147,7 @@ export function SharedLocationMap({
   onDeleteMessage,
   currentConversationId,
   onBack,
+  renderChatContent,
 }: SharedLocationMapProps) {
   const mapElementRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -673,98 +675,39 @@ export function SharedLocationMap({
           error && <p role="status" className="text-[11px] text-rose-600 dark:text-rose-300">{error}</p>
         )}
       </footer>
-      <div aria-hidden={!chatOpen} className={`fixed inset-0 z-[140] bg-slate-950/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-2 transition-opacity duration-300 ease-out ${chatOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`} onMouseDown={(event) => { if (event.target === event.currentTarget) setChatOpen(false); }}>
-        <section className={`w-full max-w-lg max-h-[78dvh] rounded-3xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 shadow-2xl flex flex-col origin-bottom sm:origin-center transition-[opacity,transform] duration-300 ease-out ${chatOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-5 scale-[0.97]'}`}>
-          <header className="px-4 py-3 border-b border-slate-200 dark:border-white/10 flex items-center gap-2"><MessageCircle className="w-4 h-4 text-blue-500"/><strong className="text-sm flex-1">Chat · {peerName}</strong><button type="button" onClick={() => setChatOpen(false)} aria-label="Close chat"><X className="w-5 h-5"/></button></header>
-          <div ref={chatListRef} className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
-            {conversationMessages.map((message) => {
-              const isOwnMessage = message.senderId === currentUserId;
-              const dragOffset = swipeDrag?.messageId === message.id ? swipeDrag.offsetX : 0;
-              return (
-                <div key={message.id} className={`flex flex-col relative ${isOwnMessage ? 'items-end' : 'items-start'}`}>
-                  {message.replyBody && <div className="max-w-[85%] text-[10px] px-2 py-1 mb-1 rounded-lg bg-slate-100 dark:bg-slate-800 border-l-2 border-blue-400">{message.replyBody}</div>}
-                  <div className="relative max-w-[85%]">
-                    <span
-                      aria-hidden="true"
-                      className={`absolute top-1/2 -translate-y-1/2 text-blue-500 transition-opacity duration-150 ${Math.abs(dragOffset) > 14 ? 'opacity-100' : 'opacity-0'}`}
-                      style={{ left: dragOffset >= 0 ? '-25px' : 'auto', right: dragOffset < 0 ? '-25px' : 'auto' }}
-                    >
-                      <Reply className="w-4 h-4" />
-                    </span>
-                    <button
-                      type="button"
-                      onPointerDown={(event) => {
-                        messageSwipeStartRef.current = { messageId: message.id, x: event.clientX, y: event.clientY };
-                        event.currentTarget.setPointerCapture(event.pointerId);
-                      }}
-                      onPointerMove={(event) => {
-                        const start = messageSwipeStartRef.current;
-                        if (!start || start.messageId !== message.id) return;
-                        const deltaX = event.clientX - start.x;
-                        const deltaY = event.clientY - start.y;
-                        if (Math.abs(deltaX) > 8 && Math.abs(deltaX) > Math.abs(deltaY) * 1.15) {
-                          setSwipeDrag({ messageId: message.id, offsetX: Math.max(-84, Math.min(84, deltaX)) });
-                        }
-                      }}
-                      onPointerUp={(event) => {
-                        const start = messageSwipeStartRef.current;
-                        messageSwipeStartRef.current = null;
-                        const deltaX = start?.messageId === message.id ? event.clientX - start.x : 0;
-                        const deltaY = start?.messageId === message.id ? event.clientY - start.y : 0;
-                        if (Math.abs(deltaX) >= 58 && Math.abs(deltaX) > Math.abs(deltaY) * 1.25) {
-                          event.preventDefault();
-                          swipedMessageIdRef.current = message.id;
-                          setReplyTarget(message);
-                          setActiveMessageId(null);
-                        }
-                        setSwipeDrag(null);
-                      }}
-                      onPointerCancel={() => {
-                        messageSwipeStartRef.current = null;
-                        setSwipeDrag(null);
-                      }}
-                      onClick={() => {
-                        if (swipedMessageIdRef.current === message.id) {
-                          swipedMessageIdRef.current = null;
-                          return;
-                        }
-                        setActiveMessageId(activeMessageId === message.id ? null : message.id);
-                      }}
-                      onContextMenu={(event) => { event.preventDefault(); setActiveMessageId(message.id); }}
-                      aria-label={`Message: ${message.body}. Swipe horizontally to reply or tap for message actions.`}
-                      className={`relative z-10 w-full touch-pan-y text-left whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-sm ${isOwnMessage ? 'bg-blue-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'}`}
-                      style={{
-                        transform: `translateX(${dragOffset}px)`,
-                        transition: swipeDrag?.messageId === message.id ? 'none' : 'transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1)',
-                        willChange: swipeDrag?.messageId === message.id ? 'transform' : 'auto',
-                      }}
-                    >{message.body}</button>
-                  </div>
-                  {activeMessageId === message.id && (
-                    <div className="flex flex-wrap items-center gap-1 p-1 mt-1 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-lg" data-testid="map-message-actions">
-                      <button type="button" onClick={() => { setReplyTarget(message); setActiveMessageId(null); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
-                      <button type="button" onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: false }); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
-                      <button type="button" onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: true }); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
+      <div
+        aria-hidden={!chatOpen}
+        className={`fixed inset-0 z-[140] bg-slate-950/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-2 transition-opacity duration-300 ease-out ${chatOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setChatOpen(false);
+        }}
+      >
+        <section
+          className={`relative w-full max-w-4xl h-[min(88dvh,760px)] rounded-3xl overflow-hidden bg-slate-200 dark:bg-slate-950 border border-slate-200 dark:border-white/10 shadow-2xl origin-bottom sm:origin-center transition-[opacity,transform] duration-300 ease-out ${chatOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-5 scale-[0.97]'}`}
+          data-testid="shared-map-chat-popup"
+        >
+          {renderChatContent
+            ? renderChatContent(() => setChatOpen(false))
+            : (
+              <>
+                <header className="px-4 py-3 border-b border-slate-200 dark:border-white/10 flex items-center gap-2">
+                  <MessageCircle className="w-4 h-4 text-blue-500" />
+                  <strong className="text-sm flex-1">Chat · {peerName}</strong>
+                  <button type="button" onClick={() => setChatOpen(false)} aria-label="Close chat"><X className="w-5 h-5" /></button>
+                </header>
+                <div ref={chatListRef} className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
+                  {conversationMessages.map((message) => (
+                    <div key={message.id} className={`flex flex-col ${message.senderId === currentUserId ? 'items-end' : 'items-start'}`}>
+                      <div className="max-w-[85%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words bg-slate-100 dark:bg-slate-800">{message.body}</div>
                     </div>
-                  )}
-                  <time className="text-[9px] text-slate-400 mt-0.5">{new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
+                  ))}
                 </div>
-              );
-            })}
-          </div>
-          <form onSubmit={(event) => void submitChat(event)} className="p-3 border-t border-slate-200 dark:border-white/10 space-y-2">
-            {replyTarget && (
-              <div className="flex items-center gap-2 px-3 py-2 rounded-2xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-xl border border-blue-200/70 dark:border-blue-900/70 text-[11px] text-blue-600 dark:text-blue-300">
-                <Reply className="w-3.5 h-3.5 shrink-0"/>
-                <span className="truncate flex-1">Replying: {replyTarget.body}</span>
-                <button type="button" onClick={() => setReplyTarget(null)} aria-label="Cancel reply" className="p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800"><X className="w-3.5 h-3.5"/></button>
-              </div>
+                <form onSubmit={(event) => void submitChat(event)} className="p-3 border-t border-slate-200 dark:border-white/10 flex gap-2">
+                  <input value={chatDraft} onChange={(event) => setChatDraft(event.target.value)} maxLength={MESSAGE_MAX_LENGTH} placeholder={`Message ${peerName}`} className="flex-1 min-w-0 min-h-[42px] rounded-full px-4 text-sm bg-white/75 dark:bg-slate-900/75" />
+                  <button type="submit" disabled={!chatDraft.trim() || isSending} aria-label="Send message" className="w-10 h-10 rounded-full bg-blue-600 text-white flex items-center justify-center disabled:opacity-50"><Send className="w-4 h-4" /></button>
+                </form>
+              </>
             )}
-            <div className="flex items-center gap-2">
-              <input value={chatDraft} onChange={(event) => setChatDraft(event.target.value)} maxLength={MESSAGE_MAX_LENGTH} placeholder={`Message ${peerName}`} className="flex-1 min-w-0 min-h-[42px] rounded-full px-4 text-sm bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30"/>
-              <button type="submit" disabled={!chatDraft.trim() || isSending} aria-label="Send message" className="w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center transition-colors shrink-0 shadow-sm disabled:opacity-50"><Send className="w-4 h-4"/></button>
-            </div>
-          </form>
         </section>
       </div>
       <ConfirmDialog
