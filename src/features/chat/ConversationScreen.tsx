@@ -139,6 +139,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   const [pendingReplyMessageId, setPendingReplyMessageId] = useState<string | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const olderLoadRequestedRef = useRef(false);
   const [swipeDrag, setSwipeDrag] = useState<{ messageId: string; offsetX: number } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
@@ -294,6 +295,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
   const handleCopyMessage = async (message: ChatMessage) => {
     setActiveMessageId(null);
+    setCopyError(null);
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(message.body);
@@ -311,7 +313,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       }
     } catch {
       // Keep the chat usable if the WebView denies clipboard access.
-      setError('Could not copy this message. Please try again.');
+      setCopyError('Could not copy this message. Please try again.');
     }
   };
 
@@ -624,17 +626,17 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
           if (event.target === event.currentTarget) messageInputRef.current?.blur();
         }}
       >
-      {error && (
+      {(error || copyError) && (
         <div
           role="alert"
           className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2 shrink-0"
           data-testid="conversation-error"
         >
-          <span>{error}</span>
-          {onClearError && (
+          <span>{error || copyError}</span>
+          {(onClearError || copyError) && (
             <button
               type="button"
-              onClick={onClearError}
+              onClick={() => { setCopyError(null); onClearError?.(); }}
               aria-label="Dismiss error"
               className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
             >
@@ -753,7 +755,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   return (
                     <li
                       key={message.id}
-                      className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'} touch-pan-y`}
+                      className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'} touch-pan-y ${highlightedMessageId === message.id ? 'rounded-2xl ring-2 ring-blue-400/80 bg-blue-50/40 dark:bg-blue-950/20' : ''}`}
                       style={{
                         transform: `translateX(${swipeDrag?.messageId === message.id ? swipeDrag.offsetX : 0}px)`,
                         transition: swipeDrag?.messageId === message.id ? 'none' : 'transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1)',
