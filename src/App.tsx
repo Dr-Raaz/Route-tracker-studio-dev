@@ -306,6 +306,7 @@ export default function App() {
           sharedLocation={sharedLocation}
           conversations={chat.conversations}
           friends={friends.friends}
+          presenceByUserId={chat.presenceByUserId}
           selectedConversationId={chat.selectedConversationId}
           selectedConversation={chat.selectedConversation}
           messages={chat.messages}
@@ -348,6 +349,7 @@ export default function App() {
       {activeRoute === 'conversation' && (
         <ConversationScreen
           conversation={chat.selectedConversation}
+          peerPresence={chat.selectedConversation?.isFriend ? chat.presenceByUserId[chat.selectedConversation.peerUserId] ?? null : null}
           currentUserId={auth.state.userId}
           theme={settings.theme}
           sharedLocation={sharedLocation}
