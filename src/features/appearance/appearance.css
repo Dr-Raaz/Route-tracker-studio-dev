@@ -28,3 +28,50 @@
 .wayline-appearance .wa-text{color:var(--wa-text)}
 .wayline-appearance .wa-card{background:var(--wa-surface);color:var(--wa-text);border-radius:var(--wa-radius)}
 /* Legacy dark mode selects the separately saved dark palette, not a global CSS theme override. */
+
+/* Route-shell integration: only routes other than Live and journey map details receive these tokens. */
+.wayline-appearance-shell{background:var(--wa-bg)!important;color:var(--wa-text)!important}
+.wayline-appearance-shell header,
+.wayline-appearance-shell .wayline-appearance-nav{
+  background:color-mix(in srgb,var(--wa-surface) 78%,transparent)!important;
+  border-color:var(--wa-border)!important;
+  color:var(--wa-text)!important;
+}
+.wayline-appearance-shell .wayline-appearance-content{background:var(--wa-bg);color:var(--wa-text)}
+.wayline-appearance-shell .wayline-appearance-content>div{background-color:transparent}
+.wayline-appearance-shell .wayline-appearance-content [class~="bg-white"],
+.wayline-appearance-shell .wayline-appearance-content [class~="bg-white/75"],
+.wayline-appearance-shell .wayline-appearance-content [class~="bg-white/80"],
+.wayline-appearance-shell .wayline-appearance-content [class~="bg-slate-50"],
+.wayline-appearance-shell .wayline-appearance-content [class~="bg-slate-100"],
+.wayline-appearance-shell .wayline-appearance-content [class~="bg-slate-900"]{
+  background:var(--wa-surface)!important;color:var(--wa-text)!important;border-color:var(--wa-border)!important;
+}
+.wayline-appearance-shell .wayline-appearance-content [class~="text-slate-900"],
+.wayline-appearance-shell .wayline-appearance-content [class~="text-slate-800"],
+.wayline-appearance-shell .wayline-appearance-content [class~="text-slate-700"],
+.wayline-appearance-shell .wayline-appearance-content [class~="text-slate-600"],
+.wayline-appearance-shell .wayline-appearance-content [class~="text-white"]{color:var(--wa-text)!important}
+.wayline-appearance-shell .wayline-appearance-content [class~="text-slate-500"],
+.wayline-appearance-shell .wayline-appearance-content [class~="text-slate-400"],
+.wayline-appearance-shell .wayline-appearance-content [class~="text-slate-300"]{color:var(--wa-muted)!important}
+.wayline-appearance-shell .wayline-appearance-content [class~="border-slate-100"],
+.wayline-appearance-shell .wayline-appearance-content [class~="border-slate-200"],
+.wayline-appearance-shell .wayline-appearance-content [class~="border-slate-800"]{border-color:var(--wa-border)!important}
+.wayline-appearance-shell .wayline-appearance-content [class~="bg-blue-600"],
+.wayline-appearance-shell .wayline-appearance-content [class~="bg-blue-700"]{background:var(--wa-accent)!important;color:white!important}
+.wayline-appearance-shell .wayline-appearance-nav{border-radius:var(--wa-radius)!important}
+.wayline-appearance-shell[data-wa-material="neumorphism"] .wayline-appearance-content [class~="bg-white"],
+.wayline-appearance-shell[data-wa-material="neumorphism"] .wayline-appearance-content [class~="bg-white/75"],
+.wayline-appearance-shell[data-wa-material="neumorphism"] .wayline-appearance-content [class~="bg-slate-50"],
+.wayline-appearance-shell[data-wa-material="neumorphism"] .wayline-appearance-content [class~="bg-slate-900"]{
+  border:0!important;box-shadow:7px 7px 15px #00000018,-7px -7px 15px #ffffff65!important;
+}
+.wayline-appearance-shell[data-wa-material="liquid-glass"] .wayline-appearance-content [class~="bg-white/75"],
+.wayline-appearance-shell[data-wa-material="liquid-glass"] .wayline-appearance-content [class~="bg-white/80"]{
+  background:color-mix(in srgb,var(--wa-surface) 76%,transparent)!important;
+  backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);
+}
+.wayline-appearance-shell [class*="maplibre"],.wayline-appearance-shell .maplibregl-map,
+.wayline-appearance-shell .maplibregl-canvas-container{color:initial}
+@media(prefers-reduced-motion:reduce){.wayline-appearance,.wayline-appearance *{transition-duration:.01ms!important}}
