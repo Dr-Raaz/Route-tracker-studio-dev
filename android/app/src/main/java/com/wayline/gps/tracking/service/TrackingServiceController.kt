@@ -16,6 +16,7 @@ import com.wayline.gps.tracking.location.LocationEngineError
 import com.wayline.gps.tracking.location.LocationEngineListener
 import com.wayline.gps.tracking.location.LocationEngineStartResult
 import com.wayline.gps.tracking.location.LocationPermissionChecker
+import kotlinx.coroutines.sync.withLock
 import com.wayline.gps.tracking.location.LocationSampleMapper
 import com.wayline.gps.tracking.location.NativeLocationMeasurement
 import kotlinx.coroutines.CancellationException
@@ -93,6 +94,10 @@ class TrackingServiceController(
     @GuardedBy("stateLock")
     private var completedStopDuringStartOutcome: SessionStopOutcome? = null
 
+    // Live sharing is an independent owner of the same fused GPS engine.
+    @GuardedBy("stateLock")
+    private var sharedLocationObserver: AutoCloseable? = null
+
     private val engineListener = object : LocationEngineListener {
         override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {
             handleIncomingMeasurement(measurement)
@@ -109,6 +114,65 @@ class TrackingServiceController(
 
     init {
         locationEngine.setListener(engineListener)
+    }
+
+    /**
+     * Registers live-sharing as an independent owner of the fused engine.
+     * The caller supplies the native publisher observer; route recording continues
+     * to receive measurements through the primary listener.
+     */
+    suspend fun startSharedLocation(observer: LocationEngineListener): LocationEngineStartResult =
+        lifecycleMutex.withLock {
+            synchronized(stateLock) {
+                sharedLocationObserver?.close()
+                sharedLocationObserver = locationEngine.addListener(observer)
+            }
+            if (locationEngine.isActive()) {
+                return@withLock LocationEngineStartResult.Started(
+                    config = LocationEngineConfig(
+                        intervalMillis = 4_000L,
+                        minUpdateIntervalMillis = 2_000L,
+                        minUpdateDistanceMeters = 0f
+                    ),
+                    locationServicesEnabled = true
+                )
+            }
+            when (val result = locationEngine.start(
+                LocationEngineConfig(
+                    intervalMillis = 4_000L,
+                    minUpdateIntervalMillis = 2_000L,
+                    minUpdateDistanceMeters = 0f
+                )
+            )) {
+                is LocationEngineStartResult.Started -> result
+                is LocationEngineStartResult.Rejected -> {
+                    synchronized(stateLock) {
+                        sharedLocationObserver?.close()
+                        sharedLocationObserver = null
+                    }
+                    result
+                }
+            }
+        }
+
+    /** Stops only the live-sharing owner; route recording keeps the engine alive. */
+    suspend fun stopSharedLocation() = lifecycleMutex.withLock {
+        synchronized(stateLock) {
+            sharedLocationObserver?.close()
+            sharedLocationObserver = null
+            if (phase != TrackingServicePhase.RECORDING && phase != TrackingServicePhase.STARTING) {
+                stopEngineIfUnowned()
+            }
+        }
+    }
+
+    private fun stopEngineIfUnowned() {
+        val shouldStop = synchronized(stateLock) {
+            sharedLocationObserver == null &&
+                phase != TrackingServicePhase.RECORDING &&
+                phase != TrackingServicePhase.STARTING
+        }
+        if (shouldStop) locationEngine.stop()
     }
 
     fun getPhase(): TrackingServicePhase {
@@ -338,7 +402,7 @@ class TrackingServiceController(
             }
 
             // Keep phase == STARTING and acceptingSamplesForSessionId == null until engine confirms Started.
-            when (val engineResult = locationEngine.start(validRequest.locationConfig)) {
+            when (val engineResult = if (locationEngine.isActive()) {\n                LocationEngineStartResult.Started(validRequest.locationConfig, locationServicesEnabled = true)\n            } else locationEngine.start(validRequest.locationConfig)) {
                 is LocationEngineStartResult.Rejected -> {
                     synchronized(stateLock) {
                         acceptingSamplesForSessionId = null
@@ -418,7 +482,7 @@ class TrackingServiceController(
                         }
                     }
                     if (cancelledAfterStart != null) {
-                        locationEngine.stop()
+                        stopEngineIfUnowned()
                         val finalizeResult = finalizeSessionInRepository(
                             sessionId = session.id,
                             startedAtMs = session.startedAt,
