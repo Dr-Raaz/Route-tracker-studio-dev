@@ -170,13 +170,27 @@ export function useSharedLocation(
     setPublishStage('waiting_for_gps');
     void (async () => {
       try {
-        const [{ data }, permission] = await Promise.all([
+        const [{ data: initialAuth }, permission] = await Promise.all([
           supabaseClient!.auth.getSession(),
           platformSharedLocationProvider.checkPermission(),
         ]);
         if (!active) return;
         setPermissionStatus(permission);
-        const auth = data.session;
+        let auth = initialAuth.session;
+        const nativeCredentials = await WaylineTracking.getLiveSharingCredentials().catch(() => ({ available: false }));
+        if (
+          nativeCredentials.available &&
+          nativeCredentials.accessToken &&
+          nativeCredentials.refreshToken &&
+          auth?.access_token !== nativeCredentials.accessToken
+        ) {
+          const restored = await supabaseClient!.auth.setSession({
+            access_token: nativeCredentials.accessToken,
+            refresh_token: nativeCredentials.refreshToken,
+          });
+          if (restored.error) throw restored.error;
+          auth = restored.data.session;
+        }
         if (!auth?.access_token || !auth.refresh_token) {
           throw new Error('Sign in again to continue background location sharing.');
         }
