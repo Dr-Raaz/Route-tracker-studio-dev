@@ -1542,7 +1542,19 @@ export class IndexedDbService {
       return await new Promise((resolve) => {
         const tx = db.transaction(STORE_SETTINGS, 'readonly');
         const req = tx.objectStore(STORE_SETTINGS).get(SETTINGS_KEY);
-        req.onsuccess = () => {\n          const stored = (req.result as Partial<AppSettings> | undefined) ?? {};\n          resolve({\n            ...DEFAULT_SETTINGS,\n            ...stored,\n            appearance: {\n              ...DEFAULT_SETTINGS.appearance,\n              ...(stored.appearance ?? {}),\n              light: { ...DEFAULT_SETTINGS.appearance.light, ...(stored.appearance?.light ?? {}) },\n              dark: { ...DEFAULT_SETTINGS.appearance.dark, ...(stored.appearance?.dark ?? {}) },\n            },\n          });\n        };
+        req.onsuccess = () => {
+          const stored = (req.result as Partial<AppSettings> | undefined) ?? {};
+          resolve({
+            ...DEFAULT_SETTINGS,
+            ...stored,
+            appearance: {
+              ...DEFAULT_SETTINGS.appearance,
+              ...(stored.appearance ?? {}),
+              light: { ...DEFAULT_SETTINGS.appearance.light, ...(stored.appearance?.light ?? {}) },
+              dark: { ...DEFAULT_SETTINGS.appearance.dark, ...(stored.appearance?.dark ?? {}) },
+            },
+          });
+        };
         req.onerror = () => resolve(DEFAULT_SETTINGS);
       });
     } catch {
