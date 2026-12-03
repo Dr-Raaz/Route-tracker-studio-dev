@@ -1,0 +1,30 @@
+/* Production appearance system. Scope excludes the Live Map route. */
+.wayline-appearance{
+  --wa-bg:#e9e7e1;--wa-surface:#f8f6f0;--wa-text:#4b4a46;--wa-muted:#77756f;
+  --wa-border:rgba(75,74,70,.12);--wa-accent:#718b89;--wa-radius:22px;
+  color:var(--wa-text);background:var(--wa-bg);
+  transition:background-color .2s ease,color .2s ease;
+}
+.wayline-appearance[data-wa-bg="porcelain"]{--wa-bg:#e9e7e1;--wa-text:#4b4a46;--wa-muted:#77756f}
+.wayline-appearance[data-wa-bg="oat"]{--wa-bg:#d8d2c8;--wa-text:#49443d;--wa-muted:#71695e}
+.wayline-appearance[data-wa-bg="sage"]{--wa-bg:#b8c2b3;--wa-text:#35443d;--wa-muted:#53655a}
+.wayline-appearance[data-wa-bg="stone"]{--wa-bg:#77746e;--wa-text:#f5f2ea;--wa-muted:#e0ddd4}
+.wayline-appearance[data-wa-bg="charcoal"]{--wa-bg:#343638;--wa-text:#f1eee8;--wa-muted:#c6c3bc}
+.wayline-appearance[data-wa-fg="ivory"]{--wa-surface:#f8f6f0}
+.wayline-appearance[data-wa-fg="mist"]{--wa-surface:#e8e5de}
+.wayline-appearance[data-wa-fg="taupe"]{--wa-surface:#c9c1b5}
+.wayline-appearance[data-wa-fg="slate"]{--wa-surface:#777c78}
+.wayline-appearance[data-wa-fg="graphite"]{--wa-surface:#44484a}
+.wayline-appearance[data-wa-shape="oval"]{--wa-radius:999px}
+.wayline-appearance .wa-surface{background:var(--wa-surface);color:var(--wa-text);border:1px solid var(--wa-border);border-radius:var(--wa-radius)}
+.wayline-appearance .wa-muted{color:var(--wa-muted)}
+.wayline-appearance[data-wa-material="neumorphism"] .wa-surface{border:0;box-shadow:7px 7px 15px color-mix(in srgb,var(--wa-bg) 72%,#000 28%),-7px -7px 15px color-mix(in srgb,var(--wa-bg) 65%,#fff 35%)}
+.wayline-appearance[data-wa-material="neumorphism"] .wa-inset{background:var(--wa-bg);border:0;box-shadow:inset 4px 4px 8px #00000018,inset -4px -4px 8px #ffffff9c;border-radius:var(--wa-radius)}
+.wayline-appearance[data-wa-material="liquid-glass"] .wa-surface{background:color-mix(in srgb,var(--wa-surface) 76%,transparent);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border:1px solid color-mix(in srgb,var(--wa-text) 16%,transparent);box-shadow:0 12px 30px #00000012,inset 0 1px #ffffff66}
+.wayline-appearance .wa-control{min-height:42px;padding:9px 13px;border-radius:var(--wa-radius);background:var(--wa-surface);color:var(--wa-text);border:1px solid var(--wa-border);font-size:12px;font-weight:600}
+.wayline-appearance[data-wa-material="neumorphism"] .wa-control{border:0;box-shadow:4px 4px 8px #00000017,-4px -4px 8px #ffffff9c}
+.wayline-appearance .wa-control[aria-pressed="true"]{outline:2px solid var(--wa-accent);outline-offset:2px}
+.wayline-appearance .wa-swatch{width:27px;height:27px;border-radius:50%;border:2px solid #ffffffb8;box-shadow:1px 2px 5px #0003;flex:none}
+.wayline-appearance .wa-text{color:var(--wa-text)}
+.wayline-appearance .wa-card{background:var(--wa-surface);color:var(--wa-text);border-radius:var(--wa-radius)}
+/* Legacy dark mode selects the separately saved dark palette, not a global CSS theme override. */
