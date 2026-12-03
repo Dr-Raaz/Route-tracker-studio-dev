@@ -465,7 +465,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     ? conversation.peerDisplayName || `@${conversation.peerUsername}`
     : 'Conversation';
 
-  const conversationPanel = (
+  const renderConversationPanel = (isMapPopup = false, onMapPopupClose?: () => void) => (
     <section
       className="relative min-h-[360px] h-full rounded-3xl bg-transparent overflow-hidden"
       aria-label="Conversation"
@@ -475,9 +475,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         {onBack && (
           <button
             type="button"
-            onClick={onBack}
-            aria-label="Back to chats"
-            title="Back to chats"
+            onClick={isMapPopup ? onMapPopupClose : onBack}
+            aria-label={isMapPopup ? 'Close chat' : 'Back to chats'}
+            title={isMapPopup ? 'Close chat' : 'Back to chats'}
             className="w-11 h-11 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white/90 dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0"
             data-testid="conversation-back-btn"
           >
@@ -506,7 +506,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </p>
           </div>
         </div>
-        <div ref={chatMenuContainerRef} className="relative shrink-0">
+        {!isMapPopup && <div ref={chatMenuContainerRef} className="relative shrink-0">
           <button
             type="button"
             aria-label="Conversation options"
@@ -541,7 +541,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               )}
             </div>
           )}
-        </div>
+        </div>}
       </div>
 
       {(conversation && (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing' || shareView.kind === 'active')) && (
@@ -883,7 +883,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         )}
       </div>
 
-      <div className="absolute bottom-[calc(66px+24px+env(safe-area-inset-bottom,0px))] md:bottom-2 left-1 right-1 z-30 mx-1">
+      <div className={`absolute ${isMapPopup ? 'bottom-2' : 'bottom-[calc(66px+24px+env(safe-area-inset-bottom,0px))] md:bottom-2'} left-1 right-1 z-30 mx-1`}>
         {replyTarget && (
           <div className="mb-2 px-3 py-2 rounded-2xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200 dark:border-blue-900 flex items-center gap-2">
             <Reply className="w-4 h-4 text-blue-500 shrink-0" />
@@ -892,7 +892,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
           </div>
         )}
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
-          {canShowLocationShareButton && (
+          {canShowLocationShareButton && !isMapPopup && (
             <div ref={sharePopupContainerRef} className="relative shrink-0 flex flex-col items-center gap-0.5">
               {typeof document !== 'undefined' &&
                 createPortal(
@@ -1048,12 +1048,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
           )}
 
           <div className="min-w-0 flex-1 flex items-center gap-2">
-          <label htmlFor={inputId} className="sr-only">
+          <label htmlFor={isMapPopup ? `${inputId}-map-popup` : inputId} className="sr-only">
             Message
           </label>
           <input
             ref={messageInputRef}
-            id={inputId}
+            id={isMapPopup ? `${inputId}-map-popup` : inputId}
             type="text"
             value={draft}
             maxLength={MESSAGE_MAX_LENGTH}
@@ -1087,6 +1087,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const sharedMapOverlay = isSharedMapOpen && activeLocationSession ? (
     <Suspense fallback={null}>
       <SharedLocationMap
+        renderChatContent={(onClose) => renderConversationPanel(true, onClose)}
         theme={theme}
         currentUserId={currentUserId ?? ''}
         session={activeLocationSession}
@@ -1166,7 +1167,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     />
   );
 
-  if (!onBack) return <>{conversationPanel}{sharedMapOverlay}{confirmDialog}</>;
+  if (!onBack) return <>{renderConversationPanel(false)}{sharedMapOverlay}{confirmDialog}</>;
 
   return (
     <>
@@ -1175,7 +1176,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         data-testid="conversation-screen"
       >
         <div className="max-w-4xl mx-auto px-2.5 sm:px-6 pt-[10mm] md:pt-4 pb-3 h-full">
-          {conversationPanel}
+          {renderConversationPanel(false)}
         </div>
       </div>
       {sharedMapOverlay}
