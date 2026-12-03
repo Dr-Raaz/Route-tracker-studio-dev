@@ -132,15 +132,6 @@ export function computeOverlappingMarkerOffsets(
   return { own: [0, 0], peer: [0, 0] };
 }
 
-/** Returns true only when a shared participant's numeric coordinates changed. */
-export function hasSharedMarkerCoordinateChanged(
-  previous: Pick<LiveLocation, 'latitude' | 'longitude'> | undefined,
-  next: Pick<LiveLocation, 'latitude' | 'longitude'> | undefined
-): boolean {
-  if (!previous || !next) return Boolean(previous) !== Boolean(next);
-  return previous.latitude !== next.latitude || previous.longitude !== next.longitude;
-}
-
 /** Compares a MapLibre marker's current pixel offset with the next offset. */
 export function hasSharedMarkerOffsetChanged(
   previous: { x: number; y: number },
