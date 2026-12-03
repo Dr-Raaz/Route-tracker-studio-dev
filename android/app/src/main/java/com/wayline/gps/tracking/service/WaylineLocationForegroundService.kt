@@ -160,7 +160,15 @@ class WaylineLocationForegroundService : Service() {
         }
 
         serviceScope.launch {
-            val publisher = NativeLiveLocationPublisher(url, key, accessToken, refreshToken, sessionIds, serviceScope)
+            NativeLiveShareCredentialStore.save(
+            applicationContext,
+            NativeLiveShareCredentialStore.Credentials(url, key, accessToken, refreshToken, sessionIds)
+        )
+        val publisher = NativeLiveLocationPublisher(
+            url, key, accessToken, refreshToken, sessionIds, serviceScope
+        ) { rotatedAccess, rotatedRefresh ->
+            NativeLiveShareCredentialStore.updateTokens(applicationContext, rotatedAccess, rotatedRefresh)
+        }
             when (val result = controller.startSharedLocation(publisher)) {
                 is com.wayline.gps.tracking.location.LocationEngineStartResult.Started -> {
                     liveLocationPublisher?.close()
@@ -187,6 +195,7 @@ class WaylineLocationForegroundService : Service() {
             liveLocationPublisher?.close()
             liveLocationPublisher = null
             controller.stopSharedLocation()
+            NativeLiveShareCredentialStore.clear(applicationContext)
             runOnMainThread {
                 if (!controller.hasAnyLocationOwner()) {
                     ServiceCompat.stopForeground(this@WaylineLocationForegroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -335,6 +344,18 @@ class WaylineLocationForegroundService : Service() {
     }
 
     private fun handleStickyRestart(startId: Int): Int {
+        val savedShare = NativeLiveShareCredentialStore.load(applicationContext)
+        if (savedShare != null && savedShare.sessionIds.isNotEmpty()) {
+            val restartIntent = Intent(this, WaylineLocationForegroundService::class.java).apply {
+                action = ACTION_START_LIVE_SHARING
+                putExtra(EXTRA_SUPABASE_URL, savedShare.supabaseUrl)
+                putExtra(EXTRA_SUPABASE_PUBLISHABLE_KEY, savedShare.publishableKey)
+                putExtra(EXTRA_SUPABASE_ACCESS_TOKEN, savedShare.accessToken)
+                putExtra(EXTRA_SUPABASE_REFRESH_TOKEN, savedShare.refreshToken)
+                putStringArrayListExtra(EXTRA_SHARE_SESSION_IDS, ArrayList(savedShare.sessionIds))
+            }
+            return handleStartLiveSharing(restartIntent, startId)
+        }
         if (!permissionChecker.hasLocationPermission()) {
             val error = TrackingServiceError.PermissionMissing(
                 "Skipping sticky restart recovery because location permission is not granted."
