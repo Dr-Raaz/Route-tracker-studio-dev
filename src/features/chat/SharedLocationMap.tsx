@@ -239,8 +239,11 @@ export function SharedLocationMap({
 
   useEffect(() => {
     onChatPopupOpenChange?.(chatOpen);
-    return () => onChatPopupOpenChange?.(false);
   }, [chatOpen, onChatPopupOpenChange]);
+
+  useEffect(() => () => {
+    onChatPopupOpenChange?.(false);
+  }, [onChatPopupOpenChange]);
 
   const openMapChat = () => {
     conversationMessages.forEach((message) => seenChatMessageIdsRef.current.add(message.id));
