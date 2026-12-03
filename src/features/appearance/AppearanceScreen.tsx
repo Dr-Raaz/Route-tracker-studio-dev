@@ -1,5 +1,5 @@
-import React from 'react';
-import { ArrowLeft, Check, Droplets, Circle, Palette, Sun, Moon } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowLeft, Check, Droplets, Circle, Sun, Moon } from 'lucide-react';
 import {
   APPEARANCE_BACKGROUND_TONES,
   APPEARANCE_FOREGROUND_TONES,
@@ -21,7 +21,8 @@ const sectionClass = 'rounded-2xl border border-slate-200 dark:border-slate-700 
 export const AppearanceScreen: React.FC<AppearanceScreenProps> = ({ settings, onUpdateSettings, onBack }) => {
   const appearance = settings.appearance;
   const mode = settings.theme;
-  const palette = appearance[mode];
+  const [editingMode, setEditingMode] = useState(mode);
+  const palette = appearance[editingMode];
   const updateAppearance = (patch: Partial<AppAppearance>) => {
     onUpdateSettings({ appearance: { ...appearance, ...patch } });
   };
@@ -46,8 +47,8 @@ export const AppearanceScreen: React.FC<AppearanceScreenProps> = ({ settings, on
             <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">{mode === 'light' ? <Sun className="w-3.5 h-3.5"/> : <Moon className="w-3.5 h-3.5"/>}{mode === 'light' ? 'Light' : 'Dark'}</span>
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <button type="button" aria-pressed={mode === 'light'} onClick={() => onUpdateSettings({ theme: 'light' })} className="min-h-11 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200"><Sun className="w-4 h-4"/> Edit Light palette {mode === 'light' && <Check className="w-4 h-4"/>}</button>
-            <button type="button" aria-pressed={mode === 'dark'} onClick={() => onUpdateSettings({ theme: 'dark' })} className="min-h-11 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200"><Moon className="w-4 h-4"/> Edit Dark palette {mode === 'dark' && <Check className="w-4 h-4"/>}</button>
+            <button type="button" aria-pressed={editingMode === 'light'} onClick={() => setEditingMode('light')} className="min-h-11 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200"><Sun className="w-4 h-4"/> Edit Light palette {editingMode === 'light' && <Check className="w-4 h-4"/>}</button>
+            <button type="button" aria-pressed={editingMode === 'dark'} onClick={() => setEditingMode('dark')} className="min-h-11 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200"><Moon className="w-4 h-4"/> Edit Dark palette {editingMode === 'dark' && <Check className="w-4 h-4"/>}</button>
           </div>
         </section>
 
@@ -68,7 +69,7 @@ export const AppearanceScreen: React.FC<AppearanceScreenProps> = ({ settings, on
         </section>
 
         <section className={sectionClass}>
-          <div><h2 className={titleClass}>Background tone</h2><p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Changes only the {mode} palette.</p></div>
+          <div><h2 className={titleClass}>Background tone</h2><p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Changes only the {editingMode} palette.</p></div>
           <div className="grid grid-cols-5 gap-2">
             {(Object.entries(APPEARANCE_BACKGROUND_TONES) as [AppearanceBackgroundTone, {label:string;color:string}][]).map(([key,tone]) => (
               <button key={key} type="button" aria-pressed={palette.background === key} onClick={() => updatePalette({ background: key })} className="flex flex-col items-center gap-2 rounded-xl p-2 border border-slate-200 dark:border-slate-700" aria-label={tone.label}>
@@ -80,7 +81,7 @@ export const AppearanceScreen: React.FC<AppearanceScreenProps> = ({ settings, on
         </section>
 
         <section className={sectionClass}>
-          <div><h2 className={titleClass}>Foreground tone</h2><p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Selects the main card and surface colour for {mode} mode.</p></div>
+          <div><h2 className={titleClass}>Foreground tone</h2><p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Selects the main card and surface colour for {editingMode} mode.</p></div>
           <div className="grid grid-cols-5 gap-2">
             {(Object.entries(APPEARANCE_FOREGROUND_TONES) as [AppearanceForegroundTone, {label:string;color:string}][]).map(([key,tone]) => (
               <button key={key} type="button" aria-pressed={palette.foreground === key} onClick={() => updatePalette({ foreground: key })} className="flex flex-col items-center gap-2 rounded-xl p-2 border border-slate-200 dark:border-slate-700" aria-label={tone.label}>
