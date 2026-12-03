@@ -138,6 +138,7 @@ function createAccuracyPolygon(
 }
 
 const DEFAULT_CENTER: [number, number] = [-122.444, 37.805];
+const EMPTY_ROUTE_COORDINATES: [number, number][] = [];
 
 export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
   function JourneyMap(
@@ -145,7 +146,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       theme,
       mode,
       routeCoordinates,
-      progressiveCoordinates = [],
+      progressiveCoordinates = EMPTY_ROUTE_COORDINATES,
       startCoordinate,
       finishCoordinate,
       currentCoordinate,
@@ -597,7 +598,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       return () => {
         if (waitingForLoad) map.off('load', handleLoad);
       };
-    }, [mode, routeCoordinates, progressiveCoordinates]);
+    }, [mode, routeCoordinates, mode === 'playback' ? progressiveCoordinates : EMPTY_ROUTE_COORDINATES]);
 
     // Static route markers do not need to be rewritten for every GPS fix.
     useEffect(() => {
