@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import type { LocationShareSession, LiveLocation } from '../services/locationSharing/locationSharingService';
 import {
   getLiveLocations,
@@ -10,6 +11,7 @@ import {
 } from '../services/locationSharing/locationSharingService';
 import { supabaseClient } from '../services/supabase/client';
 import { platformSharedLocationProvider } from '../services/gps/GpsProvider';
+import { WaylineTracking } from '../services/gps/WaylineTrackingPlugin';
 import type { GpsError, GpsPermissionStatus } from '../types/gps';
 import {
   composeSharedLocationErrorMessages,
@@ -147,9 +149,75 @@ export function useSharedLocation(
     return () => { active = false; };
   }, [currentUserId, publishableSessionIds, isPageVisible]);
 
+  // Android publishes from the native foreground service so WebView suspension
+  // cannot stop GPS collection or Supabase RPC updates.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return;
+    let active = true;
+    const sessionIds = publishableSessions
+      .filter((item) => !pauseStates[`${item.sessionId}:${currentUserId}`])
+      .map((item) => item.sessionId);
+    if (!currentUserId || sessionIds.length === 0 || !supabaseClient) {
+      setIsPublishing(false);
+      setGpsStage('idle');
+      setPublishStage(publishableSessions.length > 0 ? 'paused' : 'idle');
+      void WaylineTracking.stopLiveSharing().catch(() => {});
+      return () => { active = false; };
+    }
+
+    setIsPublishing(true);
+    setGpsStage('acquiring');
+    setPublishStage('waiting_for_gps');
+    void (async () => {
+      try {
+        const [{ data }, permission] = await Promise.all([
+          supabaseClient!.auth.getSession(),
+          platformSharedLocationProvider.checkPermission(),
+        ]);
+        if (!active) return;
+        setPermissionStatus(permission);
+        const auth = data.session;
+        if (!auth?.access_token || !auth.refresh_token) {
+          throw new Error('Sign in again to continue background location sharing.');
+        }
+        const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim();
+        const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim();
+        if (!supabaseUrl || !publishableKey) {
+          throw new Error('Supabase configuration is unavailable for background location sharing.');
+        }
+        await WaylineTracking.startLiveSharing({
+          supabaseUrl,
+          publishableKey,
+          accessToken: auth.access_token,
+          refreshToken: auth.refresh_token,
+          sessionIds,
+        });
+        if (active) {
+          setGpsStage('active');
+          setPublishStage('succeeded');
+          setGpsError(null);
+          setPublishError(null);
+        }
+      } catch (error) {
+        if (!active) return;
+        setIsPublishing(false);
+        setGpsStage('signal_unavailable');
+        setPublishStage('failed');
+        setPublishError({
+          message: error instanceof Error ? error.message : 'Could not start native background location sharing.',
+          diagnosticTag: 'native · start',
+        });
+      }
+    })();
+    return () => { active = false; };
+  }, [currentUserId, publishableSessionIds, ownPausedSessionIds, pauseRevision]);
+
   // Continuous background/foreground publishing for all unpaused active sessions,
   // independent of whether the viewer map is currently open or page visibility changed.
   useEffect(() => {
+    if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+      return;
+    }
     setIsPublishing(false);
     setGpsError(null);
     setPublishError(null);
