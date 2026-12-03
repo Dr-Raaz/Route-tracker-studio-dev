@@ -24,6 +24,7 @@ import com.wayline.gps.tracking.service.TrackingConfigStore
 import com.wayline.gps.tracking.service.TrackingLifecycleCoordinator
 import com.wayline.gps.tracking.service.TrackingServiceLauncher
 import com.wayline.gps.tracking.service.TrackingServiceStateRegistry
+import com.wayline.gps.tracking.service.NativeLiveShareCredentialStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
