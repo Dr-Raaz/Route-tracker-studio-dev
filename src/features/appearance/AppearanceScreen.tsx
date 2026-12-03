@@ -27,7 +27,7 @@ export const AppearanceScreen: React.FC<AppearanceScreenProps> = ({ settings, on
     onUpdateSettings({ appearance: { ...appearance, ...patch } });
   };
   const updatePalette = (patch: { background?: AppearanceBackgroundTone; foreground?: AppearanceForegroundTone }) => {
-    updateAppearance({ [mode]: { ...palette, ...patch } });
+    updateAppearance({ [editingMode]: { ...palette, ...patch } });
   };
 
   return (
@@ -43,8 +43,8 @@ export const AppearanceScreen: React.FC<AppearanceScreenProps> = ({ settings, on
 
         <section className={sectionClass}>
           <div className="flex items-center justify-between gap-3">
-            <div><h2 className={titleClass}>Active colour palette</h2><p className="text-xs text-slate-500 dark:text-slate-400 mt-1">The existing Light / Dark setting selects which palette is active.</p></div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">{mode === 'light' ? <Sun className="w-3.5 h-3.5"/> : <Moon className="w-3.5 h-3.5"/>}{mode === 'light' ? 'Light' : 'Dark'}</span>
+            <div><h2 className={titleClass}>Palette editor</h2><p className="text-xs text-slate-500 dark:text-slate-400 mt-1">The existing Light / Dark setting selects which palette is active.</p></div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">{editingMode === 'light' ? <Sun className="w-3.5 h-3.5"/> : <Moon className="w-3.5 h-3.5"/>}{editingMode === 'light' ? 'Editing Light' : 'Editing Dark'}</span>
           </div>
           <div className="grid grid-cols-2 gap-2">
             <button type="button" aria-pressed={editingMode === 'light'} onClick={() => setEditingMode('light')} className="min-h-11 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200"><Sun className="w-4 h-4"/> Edit Light palette {editingMode === 'light' && <Check className="w-4 h-4"/>}</button>
