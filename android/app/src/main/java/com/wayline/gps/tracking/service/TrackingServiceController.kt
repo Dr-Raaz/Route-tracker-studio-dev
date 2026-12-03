@@ -402,7 +402,9 @@ class TrackingServiceController(
             }
 
             // Keep phase == STARTING and acceptingSamplesForSessionId == null until engine confirms Started.
-            when (val engineResult = if (locationEngine.isActive()) {\n                LocationEngineStartResult.Started(validRequest.locationConfig, locationServicesEnabled = true)\n            } else locationEngine.start(validRequest.locationConfig)) {
+            when (val engineResult = if (locationEngine.isActive()) {
+                LocationEngineStartResult.Started(validRequest.locationConfig, locationServicesEnabled = true)
+            } else locationEngine.start(validRequest.locationConfig)) {
                 is LocationEngineStartResult.Rejected -> {
                     synchronized(stateLock) {
                         acceptingSamplesForSessionId = null
@@ -720,7 +722,7 @@ class TrackingServiceController(
         }
 
         try {
-            locationEngine.stop()
+            stopEngineIfUnowned()
 
             ownedStopOutcome = lifecycleMutex.withLock {
                 val resolvedId = stoppingSessionId ?: synchronized(stateLock) { activeSessionId }
@@ -874,6 +876,7 @@ class TrackingServiceController(
                 else -> null
             }
         }
+        synchronized(stateLock) { sharedLocationObserver?.close(); sharedLocationObserver = null }
         locationEngine.stop()
         return interruptedId
     }
