@@ -150,3 +150,11 @@
 .wayline-3d-production-shell .wayline-3d-production-content [class*="bg-rose-"],
 .wayline-3d-production-shell .wayline-3d-production-content [class*="bg-emerald-"]{color:inherit}
 @media(prefers-reduced-motion:reduce){.wayline-3d-production-shell *{transition-duration:.01ms!important;animation-duration:.01ms!important}}
+
+/* Exact Design-3 colour-picker controls, reused on the production Theme settings screen. */
+.wayline-3d-production-shell .wayline-3d-production-tone-group{display:flex;align-items:center;gap:8px;border-radius:15px;padding:9px 11px;background:var(--n-surface);box-shadow:4px 4px 8px #00000017,-4px -4px 8px #ffffff9c}
+.wayline-3d-production-shell .wayline-3d-production-tone-label{margin-right:3px;color:var(--n-muted);font-size:8px;font-weight:800;letter-spacing:.12em}
+.wayline-3d-production-shell .wayline-3d-production-tone-swatch{width:21px;height:21px;flex:none;border:2px solid #ffffffaa;border-radius:50%;box-shadow:2px 2px 4px #00000030,-2px -2px 4px #ffffffaa;cursor:pointer}
+.wayline-3d-production-shell .wayline-3d-production-tone-swatch.is-active{outline:2px solid var(--n-text);outline-offset:2px}
+.wayline-3d-production-shell .wayline-3d-production-tone-swatch:focus-visible{outline:2px solid var(--n-text);outline-offset:3px}
+@media(max-width:420px){.wayline-3d-production-shell .wayline-3d-production-tone-group{gap:7px;padding:8px}.wayline-3d-production-shell .wayline-3d-production-tone-swatch{width:20px;height:20px}}
