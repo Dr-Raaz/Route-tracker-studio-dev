@@ -143,3 +143,9 @@
 .wayline-3d-demo[data-design="design-3"] .wayline-3d-profile-hero .text-slate-500{color:var(--n-card-muted)!important}
 .wayline-3d-demo[data-design="design-3"] .wayline-3d-stat{color:var(--n-card-text)}
 .wayline-3d-demo[data-design="design-3"] .wayline-3d-stat small{color:var(--n-card-muted)}
+
+.wayline-3d-demo[data-design="design-3"][data-design3-surface="ivory"]{--n-surface:#f8f6f0}
+.wayline-3d-demo[data-design="design-3"][data-design3-surface="mist"]{--n-surface:#e8e5de}
+.wayline-3d-demo[data-design="design-3"][data-design3-surface="taupe"]{--n-surface:#c9c1b5}
+.wayline-3d-demo[data-design="design-3"][data-design3-surface="slate"]{--n-surface:#777c78}
+.wayline-3d-demo[data-design="design-3"][data-design3-surface="graphite"]{--n-surface:#44484a}
