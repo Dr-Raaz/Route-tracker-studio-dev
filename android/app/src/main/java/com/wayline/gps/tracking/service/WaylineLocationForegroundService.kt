@@ -141,7 +141,9 @@ class WaylineLocationForegroundService : Service() {
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        if (!promoteToForegroundOrFail(sessionName = "Live location sharing", startId = startId, stopSelfImmediately = false)) {
+        if (!controller.hasAnyLocationOwner() &&
+            !promoteToForegroundOrFail(sessionName = "Live location sharing", startId = startId, stopSelfImmediately = false)
+        ) {
             return START_NOT_STICKY
         }
 
