@@ -347,17 +347,6 @@ class WaylineLocationForegroundService : Service() {
 
     private fun handleStickyRestart(startId: Int): Int {
         val savedShare = NativeLiveShareCredentialStore.load(applicationContext)
-        if (savedShare != null && savedShare.sessionIds.isNotEmpty()) {
-            val restartIntent = Intent(this, WaylineLocationForegroundService::class.java).apply {
-                action = ACTION_START_LIVE_SHARING
-                putExtra(EXTRA_SUPABASE_URL, savedShare.supabaseUrl)
-                putExtra(EXTRA_SUPABASE_PUBLISHABLE_KEY, savedShare.publishableKey)
-                putExtra(EXTRA_SUPABASE_ACCESS_TOKEN, savedShare.accessToken)
-                putExtra(EXTRA_SUPABASE_REFRESH_TOKEN, savedShare.refreshToken)
-                putStringArrayListExtra(EXTRA_SHARE_SESSION_IDS, ArrayList(savedShare.sessionIds))
-            }
-            return handleStartLiveSharing(restartIntent, startId)
-        }
         if (!permissionChecker.hasLocationPermission()) {
             val error = TrackingServiceError.PermissionMissing(
                 "Skipping sticky restart recovery because location permission is not granted."
@@ -366,6 +355,7 @@ class WaylineLocationForegroundService : Service() {
             TrackingServiceStateRegistry.update {
                 it.copy(phase = TrackingServicePhase.ERROR, lastError = error)
             }
+            if (savedShare != null) NativeLiveShareCredentialStore.clear(applicationContext)
             markUnrecoverableStickySessionsInterruptedAndStop(startId)
             return START_NOT_STICKY
         }
@@ -379,22 +369,53 @@ class WaylineLocationForegroundService : Service() {
         val stickyToken = TrackingLifecycleCoordinator.shared.registerPendingStickyRecovery()
         val stickyJob = serviceScope.launch {
             try {
-                val outcome = controller.recoverUnfinishedRecordingSession()
-                if (outcome !is SessionStartOutcome.Started) {
-                    if (outcome is SessionStartOutcome.Failed || outcome is SessionStartOutcome.InvalidRequest) {
-                        controller.markUnrecoverableNativeSessionsInterrupted()
+                val routeOutcome = controller.recoverUnfinishedRecordingSession()
+                if (
+                    routeOutcome is SessionStartOutcome.Failed ||
+                    routeOutcome is SessionStartOutcome.InvalidRequest
+                ) {
+                    controller.markUnrecoverableNativeSessionsInterrupted()
+                }
+
+                var shareStarted = false
+                if (savedShare != null && savedShare.sessionIds.isNotEmpty()) {
+                    val publisher = NativeLiveLocationPublisher(
+                        savedShare.supabaseUrl,
+                        savedShare.publishableKey,
+                        savedShare.accessToken,
+                        savedShare.refreshToken,
+                        savedShare.sessionIds,
+                        serviceScope
+                    ) { rotatedAccess, rotatedRefresh ->
+                        NativeLiveShareCredentialStore.updateTokens(
+                            applicationContext, rotatedAccess, rotatedRefresh
+                        )
                     }
-                    runOnMainThread {
-                        if (commandCoordinator.shouldDetachAfterStartFailure(startSeq, isControllerActive())) {
-                            ServiceCompat.stopForeground(
-                                this@WaylineLocationForegroundService,
-                                ServiceCompat.STOP_FOREGROUND_REMOVE
-                            )
-                            stopSelfResult(startId)
+                    when (val shareResult = controller.startSharedLocation(publisher)) {
+                        is com.wayline.gps.tracking.location.LocationEngineStartResult.Started -> {
+                            liveLocationPublisher?.close()
+                            liveLocationPublisher = publisher
+                            shareStarted = true
+                            Log.i(TAG, "Recovered native live sharing for ${savedShare.sessionIds.size} session(s).")
+                        }
+                        is com.wayline.gps.tracking.location.LocationEngineStartResult.Rejected -> {
+                            publisher.close()
+                            Log.w(TAG, "Live-share recovery failed: ${shareResult.error.message}")
+                            NativeLiveShareCredentialStore.clear(applicationContext)
                         }
                     }
-                } else {
-                    commandCoordinator.markStartCommandFinished(startSeq)
+                }
+
+                val routeStarted = routeOutcome is SessionStartOutcome.Started ||
+                    routeOutcome is SessionStartOutcome.AlreadyActiveSameSession
+                if (!routeStarted && !shareStarted && !controller.hasAnyLocationOwner()) {
+                    runOnMainThread {
+                        ServiceCompat.stopForeground(
+                            this@WaylineLocationForegroundService,
+                            ServiceCompat.STOP_FOREGROUND_REMOVE
+                        )
+                        stopSelfResult(startId)
+                    }
                 }
             } finally {
                 TrackingLifecycleCoordinator.shared.clearPendingStickyRecovery(stickyToken)
