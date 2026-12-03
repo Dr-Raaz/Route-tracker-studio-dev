@@ -313,7 +313,7 @@ test('ConfirmDialog renders accessible modal markup only when open', () => {
 test('MyProfileScreen reflects opt-in friend location sharing truthfully instead of outdated unavailable copy', () => {
   const profileMarkup = renderToStaticMarkup(
     React.createElement(MyProfileScreen, {
-      settings: { unit: 'km', theme: 'light', appearance: { material: 'neumorphism', shape: 'rounded', light: { background: 'porcelain', foreground: 'ivory' }, dark: { background: 'charcoal', foreground: 'slate' } }, devTestMode: false, muteNotificationSounds: false },
+      settings: { unit: 'km', theme: 'light', devTestMode: false, muteNotificationSounds: false },
       journeyCount: 2,
       tracking: {
         phase: 'idle',
