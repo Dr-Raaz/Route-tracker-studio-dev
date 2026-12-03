@@ -15,7 +15,10 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.time.Instant
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Publishes the newest fused GPS fix for active share sessions from the foreground service.
@@ -54,7 +57,7 @@ internal class NativeLiveLocationPublisher(
     override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {
         val ageMs = System.currentTimeMillis() - measurement.capturedAtMs
         if (closed || measurement.isMock ||
-            measurement.accuracyMeters < 0.0 ||
+            !measurement.accuracyMeters.isFinite() || measurement.accuracyMeters < 0.0 ||
             ageMs > MAX_SAMPLE_AGE_MS || ageMs < -MAX_FUTURE_TOLERANCE_MS ||
             !measurement.latitude.isFinite() || !measurement.longitude.isFinite() ||
             measurement.latitude !in -90.0..90.0 || measurement.longitude !in -180.0..180.0 ||
@@ -71,18 +74,27 @@ internal class NativeLiveLocationPublisher(
 
     private suspend fun drainLatestFixes() {
         var processedSequence = -1L
-        publishMutex.withLock {
-            while (!closed) {
-                val snapshot = synchronized(lock) {
-                    Triple(latestSequence, latestMeasurement, sessionIdsValue)
-                }
-                val (sequence, measurement, sessions) = snapshot
-                if (sequence == processedSequence || measurement == null || sessions.isEmpty()) break
-                processedSequence = sequence
+        try {
+            publishMutex.withLock {
+                while (!closed) {
+                    val snapshot = synchronized(lock) {
+                        Triple(latestSequence, latestMeasurement, sessionIdsValue)
+                    }
+                    val (sequence, measurement, sessions) = snapshot
+                    if (sequence == processedSequence || measurement == null || sessions.isEmpty()) break
+                    processedSequence = sequence
 
-                for (sessionId in sessions) {
-                    if (closed || !isSequenceCurrent(sequence)) break
-                    publishWithRetry(sessionId, measurement, sequence)
+                    for (sessionId in sessions) {
+                        if (closed || !isSequenceCurrent(sequence)) break
+                        publishWithRetry(sessionId, measurement, sequence)
+                    }
+                }
+            }
+        } finally {
+            synchronized(lock) {
+                worker = null
+                if (!closed && latestSequence != processedSequence && latestMeasurement != null && sessionIdsValue.isNotEmpty()) {
+                    worker = scope.launch(Dispatchers.IO) { drainLatestFixes() }
                 }
             }
         }
@@ -135,7 +147,7 @@ internal class NativeLiveLocationPublisher(
             .put("accuracy_m", measurement.accuracyMeters.takeIf { it.isFinite() } ?: JSONObject.NULL)
             .put("heading", measurement.bearingDegrees?.takeIf { it.isFinite() } ?: JSONObject.NULL)
             .put("speed", measurement.speedMps?.takeIf { it.isFinite() } ?: JSONObject.NULL)
-            .put("captured_at", Instant.ofEpochMilli(measurement.capturedAtMs).toString())
+            .put("captured_at", formatCapturedAt(measurement.capturedAtMs))
         val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10_000
@@ -191,6 +203,11 @@ internal class NativeLiveLocationPublisher(
             connection.disconnect()
         }
     }
+
+    private fun formatCapturedAt(timestampMs: Long): String =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }.format(Date(timestampMs))
 
     private fun currentAccessToken(): String = synchronized(lock) { accessTokenValue }
 
