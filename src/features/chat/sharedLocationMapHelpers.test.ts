@@ -108,3 +108,9 @@ test('hasSharedMarkerCoordinateChanged skips equal values and detects coordinate
   assert.equal(hasSharedMarkerCoordinateChanged(undefined, previous), true);
   assert.equal(hasSharedMarkerCoordinateChanged(previous, undefined), true);
 });
+
+test('hasSharedMarkerOffsetChanged skips unchanged offsets and detects either axis changing', () => {
+  assert.equal(hasSharedMarkerOffsetChanged({ x: -22, y: 0 }, [-22, 0]), false);
+  assert.equal(hasSharedMarkerOffsetChanged({ x: -22, y: 0 }, [22, 0]), true);
+  assert.equal(hasSharedMarkerOffsetChanged({ x: 0, y: 0 }, [0, 4]), true);
+});
