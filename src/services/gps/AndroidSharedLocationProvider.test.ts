@@ -37,6 +37,15 @@ function createPermissionOnlyPlugin(
   let startCalls = 0;
 
   const plugin: WaylineTrackingPluginInterface = {
+    async startLiveSharing() {
+      return { started: false };
+    },
+    async stopLiveSharing() {
+      return { stopped: true };
+    },
+    async getLiveSharingCredentials() {
+      return { available: false };
+    },
     async checkPermissions() {
       return { ...currentStatus };
     },

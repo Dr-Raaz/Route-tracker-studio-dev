@@ -213,6 +213,18 @@ class FakeRecoveryPlugin implements WaylineTrackingPluginInterface {
     this.samplesBySession.set(sessionId, existing);
   }
 
+  async startLiveSharing() {
+    return { started: false };
+  }
+
+  async stopLiveSharing() {
+    return { stopped: true };
+  }
+
+  async getLiveSharingCredentials() {
+    return { available: false };
+  }
+
   async checkPermissions(): Promise<WaylinePermissionStatus> {
     return { ...this.permissionStatus };
   }

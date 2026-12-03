@@ -10,6 +10,18 @@ import type {
 
 const EARTH_RADIUS_METERS = 6371008.8;
 
+/**
+ * Compares WGS84 coordinate values rather than object identity.
+ * Two absent coordinates are equal; a missing/present transition is a change.
+ */
+export function areGeoCoordinatesEqual(
+  a: Pick<GeoCoordinate, 'latitude' | 'longitude'> | null | undefined,
+  b: Pick<GeoCoordinate, 'latitude' | 'longitude'> | null | undefined
+): boolean {
+  if (!a || !b) return !a && !b;
+  return a.latitude === b.latitude && a.longitude === b.longitude;
+}
+
 function toRadians(deg: number): number {
   return (deg * Math.PI) / 180;
 }

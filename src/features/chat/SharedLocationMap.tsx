@@ -27,7 +27,9 @@ import {
   decideSharedMapAutoFit,
   distanceBetweenCoordsMeters,
   isValidCoordinatePair,
+  hasSharedMarkerOffsetChanged,
 } from './sharedLocationMapHelpers';
+import { areGeoCoordinatesEqual } from '../../utils/geo';
 
 setWorkerUrl(maplibreWorkerUrl);
 
@@ -378,8 +380,17 @@ export function SharedLocationMap({
         if (labelEl && labelEl.textContent !== labelText) {
           labelEl.textContent = labelText;
         }
-        marker.setOffset(offset);
-        marker.setLngLat([location.longitude, location.latitude]);
+        const markerCoordinate = marker.getLngLat();
+        if (!areGeoCoordinatesEqual(
+          { latitude: markerCoordinate.lat, longitude: markerCoordinate.lng },
+          location
+        )) {
+          marker.setLngLat([location.longitude, location.latitude]);
+        }
+        const markerOffset = marker.getOffset();
+        if (hasSharedMarkerOffsetChanged(markerOffset, offset)) {
+          marker.setOffset(offset);
+        }
       }
     });
 

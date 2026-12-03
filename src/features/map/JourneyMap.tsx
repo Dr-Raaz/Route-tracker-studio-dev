@@ -138,6 +138,7 @@ function createAccuracyPolygon(
 }
 
 const DEFAULT_CENTER: [number, number] = [-122.444, 37.805];
+const EMPTY_ROUTE_COORDINATES: [number, number][] = [];
 
 export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
   function JourneyMap(
@@ -145,7 +146,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       theme,
       mode,
       routeCoordinates,
-      progressiveCoordinates = [],
+      progressiveCoordinates = EMPTY_ROUTE_COORDINATES,
       startCoordinate,
       finishCoordinate,
       currentCoordinate,
@@ -555,21 +556,14 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       }
     }, [theme]);
 
-    // Update route & marker GeoJSON sources when props change
+    // Route geometry changes independently from live GPS marker updates.
     useEffect(() => {
       const map = mapRef.current;
       if (!map) return;
-
-      const applyUpdates = () => {
+      const applyRouteUpdates = () => {
         if (!mapLoadedRef.current) return;
-
         const refSrc = map.getSource('reference-route') as GeoJSONSource | undefined;
         const activeSrc = map.getSource('active-route') as GeoJSONSource | undefined;
-        const startSrc = map.getSource('start-point') as GeoJSONSource | undefined;
-        const finishSrc = map.getSource('finish-point') as GeoJSONSource | undefined;
-        const currentSrc = map.getSource('current-point') as GeoJSONSource | undefined;
-        const accSrc = map.getSource('accuracy-circle') as GeoJSONSource | undefined;
-        const inspectedSrc = map.getSource('inspected-point') as GeoJSONSource | undefined;
 
         if (mode === 'live') {
           refSrc?.setData(createGeoJsonLine([]));
@@ -581,7 +575,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
             map.setPaintProperty('reference-route-line', 'line-opacity', 0.92);
             map.setPaintProperty('reference-route-line', 'line-width', 4.5);
           }
-        } else if (mode === 'playback') {
+        } else {
           refSrc?.setData(createGeoJsonLine(routeCoordinates));
           activeSrc?.setData(createGeoJsonLine(progressiveCoordinates));
           if (map.getLayer('reference-route-line')) {
@@ -589,14 +583,63 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
             map.setPaintProperty('reference-route-line', 'line-width', 3.5);
           }
         }
+      };
 
+      if (mapLoadedRef.current) {
+        applyRouteUpdates();
+        return;
+      }
+      let waitingForLoad = true;
+      const handleLoad = () => {
+        waitingForLoad = false;
+        applyRouteUpdates();
+      };
+      map.once('load', handleLoad);
+      return () => {
+        if (waitingForLoad) map.off('load', handleLoad);
+      };
+    }, [mode, routeCoordinates, mode === 'playback' ? progressiveCoordinates : EMPTY_ROUTE_COORDINATES]);
+
+    // Static route markers do not need to be rewritten for every GPS fix.
+    useEffect(() => {
+      const map = mapRef.current;
+      if (!map) return;
+      const applyStaticPointUpdates = () => {
+        if (!mapLoadedRef.current) return;
+        const startSrc = map.getSource('start-point') as GeoJSONSource | undefined;
+        const finishSrc = map.getSource('finish-point') as GeoJSONSource | undefined;
+        const inspectedSrc = map.getSource('inspected-point') as GeoJSONSource | undefined;
         startSrc?.setData(createGeoJsonPoint(startCoordinate));
         finishSrc?.setData(createGeoJsonPoint(finishCoordinate));
+        inspectedSrc?.setData(createGeoJsonPoint(inspectedCoordinate));
+      };
+
+      if (mapLoadedRef.current) {
+        applyStaticPointUpdates();
+        return;
+      }
+      let waitingForLoad = true;
+      const handleLoad = () => {
+        waitingForLoad = false;
+        applyStaticPointUpdates();
+      };
+      map.once('load', handleLoad);
+      return () => {
+        if (waitingForLoad) map.off('load', handleLoad);
+      };
+    }, [startCoordinate, finishCoordinate, inspectedCoordinate]);
+
+    // Live position and accuracy are the only map sources updated by GPS fixes.
+    useEffect(() => {
+      const map = mapRef.current;
+      if (!map) return;
+      const applyLivePositionUpdates = () => {
+        if (!mapLoadedRef.current) return;
+        const currentSrc = map.getSource('current-point') as GeoJSONSource | undefined;
+        const accSrc = map.getSource('accuracy-circle') as GeoJSONSource | undefined;
         currentSrc?.setData(createGeoJsonPoint(currentCoordinate));
         accSrc?.setData(createAccuracyPolygon(currentCoordinate, currentAccuracyMeters));
-        inspectedSrc?.setData(createGeoJsonPoint(inspectedCoordinate));
 
-        // Follow current coordinate smoothly during live tracking
         if (mode === 'live' && followCurrentPosition && currentCoordinate) {
           if (!hasAutoCenteredRef.current) {
             hasAutoCenteredRef.current = true;
@@ -614,22 +657,19 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       };
 
       if (mapLoadedRef.current) {
-        applyUpdates();
-      } else {
-        map.once('load', applyUpdates);
+        applyLivePositionUpdates();
+        return;
       }
-    }, [
-      mode,
-      routeCoordinates,
-      progressiveCoordinates,
-      startCoordinate,
-      finishCoordinate,
-      currentCoordinate,
-      currentAccuracyMeters,
-      inspectedCoordinate,
-      followCurrentPosition,
-      theme,
-    ]);
+      let waitingForLoad = true;
+      const handleLoad = () => {
+        waitingForLoad = false;
+        applyLivePositionUpdates();
+      };
+      map.once('load', handleLoad);
+      return () => {
+        if (waitingForLoad) map.off('load', handleLoad);
+      };
+    }, [mode, currentCoordinate, currentAccuracyMeters, followCurrentPosition]);
 
     // Auto-fit bounds when entering details mode with a route
     useEffect(() => {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   computeOverlappingMarkerOffsets,
+  hasSharedMarkerOffsetChanged,
   computeSharedMapBounds,
   decideSharedMapAutoFit,
 } from './sharedLocationMapHelpers';
@@ -96,4 +97,12 @@ test('computeOverlappingMarkerOffsets separates pins horizontally only when co-l
     ),
     { own: [0, 0], peer: [0, 0] }
   );
+});
+
+
+
+test('hasSharedMarkerOffsetChanged skips unchanged offsets and detects either axis changing', () => {
+  assert.equal(hasSharedMarkerOffsetChanged({ x: -22, y: 0 }, [-22, 0]), false);
+  assert.equal(hasSharedMarkerOffsetChanged({ x: -22, y: 0 }, [22, 0]), true);
+  assert.equal(hasSharedMarkerOffsetChanged({ x: 0, y: 0 }, [0, 4]), true);
 });

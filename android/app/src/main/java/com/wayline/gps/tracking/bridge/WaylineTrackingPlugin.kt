@@ -24,6 +24,7 @@ import com.wayline.gps.tracking.service.TrackingConfigStore
 import com.wayline.gps.tracking.service.TrackingLifecycleCoordinator
 import com.wayline.gps.tracking.service.TrackingServiceLauncher
 import com.wayline.gps.tracking.service.TrackingServiceStateRegistry
+import com.wayline.gps.tracking.service.NativeLiveShareCredentialStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -268,6 +269,83 @@ open class WaylineTrackingPlugin : Plugin() {
                 failure.message ?: "Failed to launch Android runtime permission prompt.",
                 WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE
             )
+        }
+    }
+
+    @PluginMethod
+    fun startLiveSharing(call: PluginCall) {
+        if (isPluginDestroyed) {
+            call.reject("WaylineTracking plugin is no longer active.", WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE)
+            return
+        }
+        val url = call.getString("supabaseUrl")?.trim().orEmpty()
+        val key = call.getString("publishableKey")?.trim().orEmpty()
+        val accessToken = call.getString("accessToken")?.trim().orEmpty()
+        val refreshToken = call.getString("refreshToken")?.trim().orEmpty()
+        val sessionsArray = call.getArray("sessionIds")
+        val sessionIds = buildSet {
+            if (sessionsArray != null) {
+                for (index in 0 until sessionsArray.length()) {
+                    val sessionId = sessionsArray.optString(index).trim()
+                    if (sessionId.isNotEmpty()) add(sessionId)
+                }
+            }
+        }
+        if (url.isBlank() || key.isBlank() || accessToken.isBlank() || refreshToken.isBlank() || sessionIds.isEmpty()) {
+            call.reject("Supabase session and at least one active share session are required.", "INVALID_LIVE_SHARE_REQUEST")
+            return
+        }
+        if (!AndroidLocationSettingsInspector(context.applicationContext).isLocationEnabled()) {
+            call.reject("Device location services are turned off. Enable Location in system settings.", "LOCATION_SERVICES_DISABLED")
+            return
+        }
+        val appContext = context.applicationContext
+        if (!com.wayline.gps.tracking.location.AndroidLocationPermissionChecker(appContext).hasLocationPermission()) {
+            call.reject("Location permission is required for background sharing.", WaylineTrackingBridgeMapper.ERROR_PERMISSION_MISSING)
+            return
+        }
+        try {
+            NativeLiveShareCredentialStore.save(
+                appContext,
+                NativeLiveShareCredentialStore.Credentials(url, key, accessToken, refreshToken, sessionIds)
+            )
+            val serviceIntent = android.content.Intent(appContext, com.wayline.gps.tracking.service.WaylineLocationForegroundService::class.java).apply {
+                action = com.wayline.gps.tracking.service.WaylineLocationForegroundService.ACTION_START_LIVE_SHARING
+            }
+            ContextCompat.startForegroundService(appContext, serviceIntent)
+            call.resolve(JSObject().put("started", true).put("sessionCount", sessionIds.size))
+        } catch (failure: Throwable) {
+            NativeLiveShareCredentialStore.clear(appContext)
+            call.reject(failure.message ?: "Could not start native background location sharing.", "LIVE_SHARE_START_FAILED")
+        }
+    }
+
+    @PluginMethod
+    fun getLiveSharingCredentials(call: PluginCall) {
+        val credentials = NativeLiveShareCredentialStore.load(context.applicationContext)
+        if (credentials == null) {
+            call.resolve(JSObject().put("available", false))
+            return
+        }
+        call.resolve(
+            JSObject()
+                .put("available", true)
+                .put("accessToken", credentials.accessToken)
+                .put("refreshToken", credentials.refreshToken)
+        )
+    }
+
+    @PluginMethod
+    fun stopLiveSharing(call: PluginCall) {
+        val appContext = context.applicationContext
+        try {
+            val serviceIntent = android.content.Intent(appContext, com.wayline.gps.tracking.service.WaylineLocationForegroundService::class.java).apply {
+                action = com.wayline.gps.tracking.service.WaylineLocationForegroundService.ACTION_STOP_LIVE_SHARING
+            }
+            appContext.startService(serviceIntent)
+            call.resolve(JSObject().put("stopped", true))
+        } catch (failure: Throwable) {
+            call.reject(failure.message ?: "Could not stop native background location sharing.", "LIVE_SHARE_STOP_FAILED")
         }
     }
 
