@@ -145,11 +145,13 @@ class WaylineLocationForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        val url = intent.getStringExtra(EXTRA_SUPABASE_URL)?.trim().orEmpty()
-        val key = intent.getStringExtra(EXTRA_SUPABASE_PUBLISHABLE_KEY)?.trim().orEmpty()
-        val accessToken = intent.getStringExtra(EXTRA_SUPABASE_ACCESS_TOKEN)?.trim().orEmpty()
-        val refreshToken = intent.getStringExtra(EXTRA_SUPABASE_REFRESH_TOKEN)?.trim().orEmpty()
-        val sessionIds = intent.getStringArrayListExtra(EXTRA_SHARE_SESSION_IDS)?.filter(String::isNotBlank)?.toSet().orEmpty()
+        val savedCredentials = NativeLiveShareCredentialStore.load(applicationContext)
+        val url = intent.getStringExtra(EXTRA_SUPABASE_URL)?.trim()?.takeIf { it.isNotBlank() } ?: savedCredentials?.supabaseUrl.orEmpty()
+        val key = intent.getStringExtra(EXTRA_SUPABASE_PUBLISHABLE_KEY)?.trim()?.takeIf { it.isNotBlank() } ?: savedCredentials?.publishableKey.orEmpty()
+        val accessToken = intent.getStringExtra(EXTRA_SUPABASE_ACCESS_TOKEN)?.trim()?.takeIf { it.isNotBlank() } ?: savedCredentials?.accessToken.orEmpty()
+        val refreshToken = intent.getStringExtra(EXTRA_SUPABASE_REFRESH_TOKEN)?.trim()?.takeIf { it.isNotBlank() } ?: savedCredentials?.refreshToken.orEmpty()
+        val sessionIds = intent.getStringArrayListExtra(EXTRA_SHARE_SESSION_IDS)?.filter(String::isNotBlank)?.toSet()
+            ?: savedCredentials?.sessionIds.orEmpty()
         if (url.isBlank() || key.isBlank() || accessToken.isBlank() || refreshToken.isBlank() || sessionIds.isEmpty()) {
             Log.w(TAG, "Rejected live-sharing start because required configuration was missing.")
             if (!controller.hasAnyLocationOwner()) {
