@@ -177,7 +177,9 @@ export function useSharedLocation(
         if (!active) return;
         setPermissionStatus(permission);
         let auth = initialAuth.session;
-        const nativeCredentials = await WaylineTracking.getLiveSharingCredentials().catch(() => ({ available: false }));
+        const nativeCredentials = await WaylineTracking.getLiveSharingCredentials().catch(
+          (): Awaited<ReturnType<typeof WaylineTracking.getLiveSharingCredentials>> => ({ available: false })
+        );
         if (
           nativeCredentials.available &&
           nativeCredentials.accessToken &&
