@@ -80,6 +80,7 @@ export const NavShell: React.FC<NavShellProps> = ({
     : { ivory: '#f8f6f0', mist: '#e8e5de', taupe: '#c9c1b5', slate: '#777c78', graphite: '#44484a' };
   const appearanceStyle = {
     '--wa-bg': backgroundColors[activePalette.background],
+    '--wa-accent': '#718b89',
     '--wa-surface': foregroundColors[activePalette.foreground],
     '--wa-text': theme === 'dark' ? '#f1eee8' : ({ porcelain: '#4b4a46', oat: '#49443d', sage: '#35443d', stone: '#f5f2ea', charcoal: '#f1eee8' } as const)[activePalette.background],
     '--wa-muted': theme === 'dark' ? '#c6c3bc' : ({ porcelain: '#77756f', oat: '#71695e', sage: '#53655a', stone: '#e0ddd4', charcoal: '#c6c3bc' } as const)[activePalette.background],
@@ -169,7 +170,7 @@ export const NavShell: React.FC<NavShellProps> = ({
       </header>
 
       <main className="flex-1 min-h-0 relative overflow-hidden pb-0">
-        {appearanceEnabled ? <div className="wayline-appearance-content">{children}</div> : children}
+        {appearanceEnabled ? <div className="wayline-appearance-content h-full min-h-0 overflow-hidden">{children}</div> : children}
         {/* Fixed glass fade: scrolling content moves underneath and blends through it. */}
         <div
           aria-hidden="true"
