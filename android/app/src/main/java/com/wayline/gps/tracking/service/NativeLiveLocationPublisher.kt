@@ -178,6 +178,7 @@ internal class NativeLiveLocationPublisher(
                 accessTokenValue = newAccessToken
                 refreshTokenValue = newRefreshToken
             }
+            onTokensRotated(newAccessToken, newRefreshToken)
             true
         } catch (failure: Exception) {
             Log.w(TAG, "Supabase token refresh failed: ${failure.javaClass.simpleName}")
