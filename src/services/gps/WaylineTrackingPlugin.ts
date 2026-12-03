@@ -210,8 +210,24 @@ export interface WaylineTrackingErrorEvent {
   activeSessionId: string | null;
 }
 
+export interface WaylineLiveSharingOptions {
+  supabaseUrl: string;
+  publishableKey: string;
+  accessToken: string;
+  refreshToken: string;
+  sessionIds: string[];
+}
+
+export interface WaylineLiveSharingResult {
+  started?: boolean;
+  stopped?: boolean;
+  sessionCount?: number;
+}
+
 export interface WaylineTrackingPluginInterface {
   checkPermissions(): Promise<WaylinePermissionStatus>;
+  startLiveSharing(options: WaylineLiveSharingOptions): Promise<WaylineLiveSharingResult>;
+  stopLiveSharing(): Promise<WaylineLiveSharingResult>;
   requestPermissions(options?: {
     permissions?: WaylinePermissionAlias[];
   }): Promise<WaylinePermissionStatus>;
