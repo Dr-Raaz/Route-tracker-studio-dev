@@ -584,8 +584,19 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
         }
       };
 
-      if (mapLoadedRef.current) applyRouteUpdates();
-      else map.once('load', applyRouteUpdates);
+      if (mapLoadedRef.current) {
+        applyRouteUpdates();
+        return;
+      }
+      let waitingForLoad = true;
+      const handleLoad = () => {
+        waitingForLoad = false;
+        applyRouteUpdates();
+      };
+      map.once('load', handleLoad);
+      return () => {
+        if (waitingForLoad) map.off('load', handleLoad);
+      };
     }, [mode, routeCoordinates, progressiveCoordinates]);
 
     // Static route markers do not need to be rewritten for every GPS fix.
@@ -602,8 +613,19 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
         inspectedSrc?.setData(createGeoJsonPoint(inspectedCoordinate));
       };
 
-      if (mapLoadedRef.current) applyStaticPointUpdates();
-      else map.once('load', applyStaticPointUpdates);
+      if (mapLoadedRef.current) {
+        applyStaticPointUpdates();
+        return;
+      }
+      let waitingForLoad = true;
+      const handleLoad = () => {
+        waitingForLoad = false;
+        applyStaticPointUpdates();
+      };
+      map.once('load', handleLoad);
+      return () => {
+        if (waitingForLoad) map.off('load', handleLoad);
+      };
     }, [startCoordinate, finishCoordinate, inspectedCoordinate]);
 
     // Live position and accuracy are the only map sources updated by GPS fixes.
@@ -633,8 +655,19 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
         }
       };
 
-      if (mapLoadedRef.current) applyLivePositionUpdates();
-      else map.once('load', applyLivePositionUpdates);
+      if (mapLoadedRef.current) {
+        applyLivePositionUpdates();
+        return;
+      }
+      let waitingForLoad = true;
+      const handleLoad = () => {
+        waitingForLoad = false;
+        applyLivePositionUpdates();
+      };
+      map.once('load', handleLoad);
+      return () => {
+        if (waitingForLoad) map.off('load', handleLoad);
+      };
     }, [mode, currentCoordinate, currentAccuracyMeters, followCurrentPosition]);
 
     // Auto-fit bounds when entering details mode with a route
