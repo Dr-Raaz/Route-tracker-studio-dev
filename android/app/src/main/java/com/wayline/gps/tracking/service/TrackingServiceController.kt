@@ -174,6 +174,16 @@ class TrackingServiceController(
         if (shouldStop) locationEngine.stop()
     }
 
+    fun hasSharedLocationOwner(): Boolean = synchronized(stateLock) {
+        sharedLocationObserver != null
+    }
+
+    fun hasAnyLocationOwner(): Boolean = synchronized(stateLock) {
+        sharedLocationObserver != null ||
+            phase == TrackingServicePhase.STARTING ||
+            phase == TrackingServicePhase.RECORDING
+    }
+
     fun getPhase(): TrackingServicePhase {
         synchronized(stateLock) {
             return phase
