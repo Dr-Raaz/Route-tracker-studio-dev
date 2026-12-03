@@ -134,7 +134,7 @@ class TrackingServiceController(
                         minUpdateIntervalMillis = 2_000L,
                         minUpdateDistanceMeters = 0f
                     ),
-                    locationServicesEnabled = true
+                    locationServicesEnabled = locationEngine.areLocationServicesEnabled()
                 )
             }
             when (val result = locationEngine.start(
@@ -403,7 +403,7 @@ class TrackingServiceController(
 
             // Keep phase == STARTING and acceptingSamplesForSessionId == null until engine confirms Started.
             when (val engineResult = if (locationEngine.isActive()) {
-                LocationEngineStartResult.Started(validRequest.locationConfig, locationServicesEnabled = true)
+                LocationEngineStartResult.Started(validRequest.locationConfig, locationServicesEnabled = locationEngine.areLocationServicesEnabled())
             } else locationEngine.start(validRequest.locationConfig)) {
                 is LocationEngineStartResult.Rejected -> {
                     synchronized(stateLock) {
