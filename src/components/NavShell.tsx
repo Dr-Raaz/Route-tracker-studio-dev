@@ -9,7 +9,7 @@ import {
   UserRound,
   UsersRound,
 } from 'lucide-react';
-import type { ThemeMode } from '../types/settings';
+import type { AppAppearance, ThemeMode } from '../types/settings';
 
 export type AppRoute =
   | 'live'
@@ -31,6 +31,7 @@ interface NavShellProps {
   pendingLocationRequestCount?: number;
   hasActiveLocationSharing?: boolean;
   theme: ThemeMode;
+  appearance: AppAppearance;
   onNavigate: (route: MainRoute) => void;
   onToggleTheme: () => void;
   children: React.ReactNode;
@@ -58,6 +59,7 @@ export const NavShell: React.FC<NavShellProps> = ({
   pendingLocationRequestCount = 0,
   hasActiveLocationSharing = false,
   theme,
+  appearance,
   onNavigate,
   onToggleTheme,
   children,
@@ -68,6 +70,20 @@ export const NavShell: React.FC<NavShellProps> = ({
       ? 'chat'
       : activeRoute;
   const mobileSelectedIndex = mobileNavItems.findIndex(({ route }) => route === selectedRoute);
+  const appearanceEnabled = activeRoute !== 'live' && activeRoute !== 'details';
+  const activePalette = appearance[theme];
+  const backgroundColors = theme === 'dark'
+    ? { porcelain: '#55534e', oat: '#514a40', sage: '#35443d', stone: '#77746e', charcoal: '#343638' }
+    : { porcelain: '#e9e7e1', oat: '#d8d2c8', sage: '#b8c2b3', stone: '#77746e', charcoal: '#343638' };
+  const foregroundColors = theme === 'dark'
+    ? { ivory: '#55534e', mist: '#4b4d4b', taupe: '#625b51', slate: '#777c78', graphite: '#44484a' }
+    : { ivory: '#f8f6f0', mist: '#e8e5de', taupe: '#c9c1b5', slate: '#777c78', graphite: '#44484a' };
+  const appearanceStyle = {
+    '--wa-bg': backgroundColors[activePalette.background],
+    '--wa-surface': foregroundColors[activePalette.foreground],
+    '--wa-text': theme === 'dark' ? '#f1eee8' : ({ porcelain: '#4b4a46', oat: '#49443d', sage: '#35443d', stone: '#f5f2ea', charcoal: '#f1eee8' } as const)[activePalette.background],
+    '--wa-muted': theme === 'dark' ? '#c6c3bc' : ({ porcelain: '#77756f', oat: '#71695e', sage: '#53655a', stone: '#e0ddd4', charcoal: '#c6c3bc' } as const)[activePalette.background],
+  } as React.CSSProperties;
   const navButtonClass = (route: MainRoute, isSelected = selectedRoute === route) =>
     `relative min-h-[40px] px-1 text-xs lg:text-sm font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
       isSelected
@@ -76,7 +92,7 @@ export const NavShell: React.FC<NavShellProps> = ({
     }`;
 
   return (
-    <div className="h-dvh w-full flex flex-col bg-slate-200 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden">
+    <div className={`h-dvh w-full flex flex-col bg-slate-200 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden ${appearanceEnabled ? 'wayline-appearance-shell' : ''}`} style={appearanceEnabled ? appearanceStyle : undefined} data-wa-material={appearanceEnabled ? appearance.material : undefined} data-wa-shape={appearanceEnabled ? appearance.shape : undefined} data-wa-bg={appearanceEnabled ? activePalette.background : undefined} data-wa-fg={appearanceEnabled ? activePalette.foreground : undefined}>
       {/* Desktop Top Bar */}
       <header className="hidden md:flex items-center justify-between gap-3 lg:gap-8 h-14 px-4 lg:px-6 bg-white/75 dark:bg-slate-900/95 backdrop-blur-xl border-b border-white/80 dark:border-slate-800 shadow-[0_4px_18px_rgba(15,23,42,0.04)] shrink-0 z-30">
         <a
@@ -153,7 +169,7 @@ export const NavShell: React.FC<NavShellProps> = ({
       </header>
 
       <main className="flex-1 min-h-0 relative overflow-hidden pb-0">
-        {children}
+        {appearanceEnabled ? <div className="wayline-appearance-content">{children}</div> : children}
         {/* Fixed glass fade: scrolling content moves underneath and blends through it. */}
         <div
           aria-hidden="true"
@@ -164,7 +180,7 @@ export const NavShell: React.FC<NavShellProps> = ({
       {/* Floating glass navigation pill; safe-area spacing keeps it above Android system navigation. */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 isolate h-[66px] w-[calc(100%-28px)] max-w-[390px] rounded-full border border-white/70 dark:border-white/10 bg-white/62 dark:bg-slate-900/62 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-5 items-center px-1.5"
+        className={`md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 isolate h-[66px] w-[calc(100%-28px)] max-w-[390px] rounded-full border border-white/70 dark:border-white/10 bg-white/62 dark:bg-slate-900/62 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-5 items-center px-1.5 ${appearanceEnabled ? "wayline-appearance-nav" : ""}`}
       >
         <span
           aria-hidden="true"
