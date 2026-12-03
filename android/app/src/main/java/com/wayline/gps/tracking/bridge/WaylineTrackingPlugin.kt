@@ -321,6 +321,21 @@ open class WaylineTrackingPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun getLiveSharingCredentials(call: PluginCall) {
+        val credentials = NativeLiveShareCredentialStore.load(context.applicationContext)
+        if (credentials == null) {
+            call.resolve(JSObject().put("available", false))
+            return
+        }
+        call.resolve(
+            JSObject()
+                .put("available", true)
+                .put("accessToken", credentials.accessToken)
+                .put("refreshToken", credentials.refreshToken)
+        )
+    }
+
+    @PluginMethod
     fun stopLiveSharing(call: PluginCall) {
         val appContext = context.applicationContext
         try {
