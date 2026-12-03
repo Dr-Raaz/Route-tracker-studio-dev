@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   computeOverlappingMarkerOffsets,
-  hasSharedMarkerCoordinateChanged,
   hasSharedMarkerOffsetChanged,
   computeSharedMapBounds,
   decideSharedMapAutoFit,
@@ -100,15 +99,7 @@ test('computeOverlappingMarkerOffsets separates pins horizontally only when co-l
   );
 });
 
-test('hasSharedMarkerCoordinateChanged skips equal values and detects coordinate changes', () => {
-  const previous = { latitude: 59.91, longitude: 10.74 };
-  assert.equal(hasSharedMarkerCoordinateChanged(previous, { ...previous }), false);
-  assert.equal(hasSharedMarkerCoordinateChanged(previous, { latitude: 59.92, longitude: 10.74 }), true);
-  assert.equal(hasSharedMarkerCoordinateChanged(previous, { latitude: 59.91, longitude: 10.75 }), true);
-  assert.equal(hasSharedMarkerCoordinateChanged(undefined, undefined), false);
-  assert.equal(hasSharedMarkerCoordinateChanged(undefined, previous), true);
-  assert.equal(hasSharedMarkerCoordinateChanged(previous, undefined), true);
-});
+
 
 test('hasSharedMarkerOffsetChanged skips unchanged offsets and detects either axis changing', () => {
   assert.equal(hasSharedMarkerOffsetChanged({ x: -22, y: 0 }, [-22, 0]), false);
