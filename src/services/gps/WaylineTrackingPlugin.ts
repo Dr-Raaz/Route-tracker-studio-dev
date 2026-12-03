@@ -228,6 +228,7 @@ export interface WaylineTrackingPluginInterface {
   checkPermissions(): Promise<WaylinePermissionStatus>;
   startLiveSharing(options: WaylineLiveSharingOptions): Promise<WaylineLiveSharingResult>;
   stopLiveSharing(): Promise<WaylineLiveSharingResult>;
+  getLiveSharingCredentials(): Promise<{ available: boolean; accessToken?: string; refreshToken?: string }>;
   requestPermissions(options?: {
     permissions?: WaylinePermissionAlias[];
   }): Promise<WaylinePermissionStatus>;
