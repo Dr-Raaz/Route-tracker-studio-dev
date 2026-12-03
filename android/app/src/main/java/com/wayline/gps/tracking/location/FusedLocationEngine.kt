@@ -36,12 +36,33 @@ class FusedLocationEngine(
     private var generation: Long = 0L
 
     @GuardedBy("lock")
-    private var listener: LocationEngineListener? = null
+    private var primaryListener: LocationEngineListener? = null
 
+    @GuardedBy("lock")
+    private val additionalListeners = linkedSetOf<LocationEngineListener>()
+
+    /** Replaces the legacy listener without affecting independently registered observers. */
     fun setListener(listener: LocationEngineListener?) {
         synchronized(lock) {
-            this.listener = listener
+            primaryListener = listener
         }
+    }
+
+    /** Adds an observer without replacing the route controller's primary listener. */
+    fun addListener(listener: LocationEngineListener): AutoCloseable {
+        synchronized(lock) {
+            additionalListeners.add(listener)
+        }
+        return AutoCloseable {
+            synchronized(lock) {
+                additionalListeners.remove(listener)
+            }
+        }
+    }
+
+    private fun listenersSnapshotLocked(): List<LocationEngineListener> = buildList {
+        primaryListener?.let(::add)
+        addAll(additionalListeners)
     }
 
     fun getState(): LocationEngineState {
@@ -55,6 +76,8 @@ class FusedLocationEngine(
             return state == LocationEngineState.ACTIVE || state == LocationEngineState.STARTING
         }
     }
+
+    fun areLocationServicesEnabled(): Boolean = settingsInspector.isLocationEnabled()
 
     suspend fun start(config: LocationEngineConfig = LocationEngineConfig()): LocationEngineStartResult {
         val validatedConfig = try {
@@ -72,10 +95,10 @@ class FusedLocationEngine(
         var earlyRejectionError: LocationEngineError? = null
         var transitionedToError = false
         var transitionedToStarting = false
-        val listenerSnapshot: LocationEngineListener?
+        val listenerSnapshot: List<LocationEngineListener>
 
         synchronized(lock) {
-            listenerSnapshot = listener
+            listenerSnapshot = listenersSnapshotLocked()
             when {
                 state == LocationEngineState.STARTING || state == LocationEngineState.ACTIVE -> {
                     earlyRejectionError = LocationEngineError.AlreadyRunning(
@@ -100,30 +123,36 @@ class FusedLocationEngine(
 
         if (earlyRejectionError != null) {
             if (transitionedToError) {
-                listenerSnapshot?.onStateChanged(LocationEngineState.ERROR)
+                listenerSnapshot.forEach { it.onStateChanged(LocationEngineState.ERROR) }
             }
-            listenerSnapshot?.onError(earlyRejectionError!!)
+            listenerSnapshot.forEach { it.onError(earlyRejectionError!!) }
             return LocationEngineStartResult.Rejected(earlyRejectionError!!)
         }
 
         if (transitionedToStarting) {
-            listenerSnapshot?.onStateChanged(LocationEngineState.STARTING)
+            listenerSnapshot.forEach { it.onStateChanged(LocationEngineState.STARTING) }
         }
 
         val locationEnabled = settingsInspector.isLocationEnabled()
         if (!locationEnabled) {
             val observedAt = clockMs()
-            val availabilityListener = synchronized(lock) {
-                if (generation == currentGeneration && state == LocationEngineState.STARTING) listener else null
+            val availabilityListeners = synchronized(lock) {
+                if (generation == currentGeneration && state == LocationEngineState.STARTING) {
+                    listenersSnapshotLocked()
+                } else {
+                    emptyList()
+                }
             }
-            availabilityListener?.onAvailabilityChanged(
-                LocationAvailabilityStatus(isLocationAvailable = false, observedAtMs = observedAt)
-            )
-            availabilityListener?.onError(
-                LocationEngineError.LocationServicesDisabled(
-                    "Device location services are currently disabled."
+            availabilityListeners.forEach {
+                it.onAvailabilityChanged(
+                    LocationAvailabilityStatus(isLocationAvailable = false, observedAtMs = observedAt)
                 )
-            )
+                it.onError(
+                    LocationEngineError.LocationServicesDisabled(
+                        "Device location services are currently disabled."
+                    )
+                )
+            }
         }
 
         val registrationResult = try {
@@ -161,31 +190,31 @@ class FusedLocationEngine(
                 )
             }
             var errorStateChanged = false
-            var currentListener: LocationEngineListener? = null
+            var currentListeners: List<LocationEngineListener> = emptyList()
             synchronized(lock) {
                 if (generation == currentGeneration) {
                     activeSubscription = null
                     errorStateChanged = setStateLocked(LocationEngineState.ERROR)
-                    currentListener = listener
+                    currentListeners = listenersSnapshotLocked()
                 }
             }
             if (errorStateChanged) {
-                currentListener?.onStateChanged(LocationEngineState.ERROR)
+                currentListeners.forEach { it.onStateChanged(LocationEngineState.ERROR) }
             }
-            currentListener?.onError(error)
+            currentListeners.forEach { it.onError(error) }
             return LocationEngineStartResult.Rejected(error)
         }
 
         var stoppedDuringRegistration = false
         var activeStateChanged = false
-        var activeListener: LocationEngineListener? = null
+        var activeListeners: List<LocationEngineListener> = emptyList()
         synchronized(lock) {
             if (generation != currentGeneration || state != LocationEngineState.STARTING) {
                 stoppedDuringRegistration = true
             } else {
                 activeSubscription = subscription
                 activeStateChanged = setStateLocked(LocationEngineState.ACTIVE)
-                activeListener = listener
+                activeListeners = listenersSnapshotLocked()
             }
         }
 
@@ -197,7 +226,7 @@ class FusedLocationEngine(
         }
 
         if (activeStateChanged) {
-            activeListener?.onStateChanged(LocationEngineState.ACTIVE)
+            activeListeners.forEach { it.onStateChanged(LocationEngineState.ACTIVE) }
         }
         return LocationEngineStartResult.Started(
             config = validatedConfig,
@@ -208,7 +237,7 @@ class FusedLocationEngine(
     fun stop() {
         val subscriptionToRemove: LocationClientSubscription?
         val stoppedStateChanged: Boolean
-        val currentListener: LocationEngineListener?
+        val currentListeners: List<LocationEngineListener>
         synchronized(lock) {
             generation += 1L
             subscriptionToRemove = activeSubscription
@@ -218,58 +247,69 @@ class FusedLocationEngine(
             } else {
                 false
             }
-            currentListener = listener
+            currentListeners = listenersSnapshotLocked()
         }
         subscriptionToRemove?.unregister()
         if (stoppedStateChanged) {
-            currentListener?.onStateChanged(LocationEngineState.STOPPED)
+            currentListeners.forEach { it.onStateChanged(LocationEngineState.STOPPED) }
         }
     }
 
     private fun handleLocations(callbackGeneration: Long, measurements: List<NativeLocationMeasurement>) {
-        val currentListener = synchronized(lock) {
+        val currentListeners = synchronized(lock) {
             if (generation != callbackGeneration || state != LocationEngineState.ACTIVE) {
                 return
             }
-            listener
-        } ?: return
+            listenersSnapshotLocked()
+        }
+        if (currentListeners.isEmpty()) return
 
         for (measurement in measurements) {
-            // Re-check generation before dispatching each item in case stop() happens mid-batch.
-            val stillActive = synchronized(lock) {
-                generation == callbackGeneration && state == LocationEngineState.ACTIVE
+            for (currentListener in currentListeners) {
+                // A re-entrant stop() prevents subsequent observers and later measurements.
+                val stillActive = synchronized(lock) {
+                    generation == callbackGeneration && state == LocationEngineState.ACTIVE
+                }
+                if (!stillActive) return
+                currentListener.onLocationMeasurement(measurement)
             }
-            if (!stillActive) return
-            currentListener.onLocationMeasurement(measurement)
         }
     }
 
     private fun handleAvailability(callbackGeneration: Long, isAvailable: Boolean) {
         val observedAt = clockMs()
-        val currentListener = synchronized(lock) {
+        val currentListeners = synchronized(lock) {
             if (generation != callbackGeneration || state != LocationEngineState.ACTIVE) {
                 return
             }
-            listener
+            listenersSnapshotLocked()
         }
-        currentListener?.onAvailabilityChanged(
-            LocationAvailabilityStatus(isLocationAvailable = isAvailable, observedAtMs = observedAt)
-        )
-        if (!isAvailable && !settingsInspector.isLocationEnabled()) {
-            val errorListener = synchronized(lock) {
-                if (generation == callbackGeneration && state == LocationEngineState.ACTIVE) listener else null
-            }
-            errorListener?.onError(
-                LocationEngineError.LocationServicesDisabled(
-                    "Device location services were disabled while tracking."
-                )
+        currentListeners.forEach {
+            it.onAvailabilityChanged(
+                LocationAvailabilityStatus(isLocationAvailable = isAvailable, observedAtMs = observedAt)
             )
+        }
+        if (!isAvailable && !settingsInspector.isLocationEnabled()) {
+            val errorListeners = synchronized(lock) {
+                if (generation == callbackGeneration && state == LocationEngineState.ACTIVE) {
+                    listenersSnapshotLocked()
+                } else {
+                    emptyList()
+                }
+            }
+            errorListeners.forEach {
+                it.onError(
+                    LocationEngineError.LocationServicesDisabled(
+                        "Device location services were disabled while tracking."
+                    )
+                )
+            }
         }
     }
 
     private fun handleAsyncFailure(callbackGeneration: Long, failure: Throwable) {
         val subscriptionToRemove: LocationClientSubscription?
-        val currentListener: LocationEngineListener?
+        val currentListeners: List<LocationEngineListener>
         val errorStateChanged: Boolean
         synchronized(lock) {
             if (generation != callbackGeneration) {
@@ -279,7 +319,7 @@ class FusedLocationEngine(
             subscriptionToRemove = activeSubscription
             activeSubscription = null
             errorStateChanged = setStateLocked(LocationEngineState.ERROR)
-            currentListener = listener
+            currentListeners = listenersSnapshotLocked()
         }
         subscriptionToRemove?.unregister()
 
@@ -295,14 +335,14 @@ class FusedLocationEngine(
             )
         }
         if (errorStateChanged) {
-            currentListener?.onStateChanged(LocationEngineState.ERROR)
+            currentListeners.forEach { it.onStateChanged(LocationEngineState.ERROR) }
         }
-        currentListener?.onError(error)
+        currentListeners.forEach { it.onError(error) }
     }
 
     private fun emitError(error: LocationEngineError) {
-        val currentListener = synchronized(lock) { listener }
-        currentListener?.onError(error)
+        val currentListeners = synchronized(lock) { listenersSnapshotLocked() }
+        currentListeners.forEach { it.onError(error) }
     }
 
     @GuardedBy("lock")

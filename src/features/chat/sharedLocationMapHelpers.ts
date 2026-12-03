@@ -131,3 +131,11 @@ export function computeOverlappingMarkerOffsets(
   }
   return { own: [0, 0], peer: [0, 0] };
 }
+
+/** Compares a MapLibre marker's current pixel offset with the next offset. */
+export function hasSharedMarkerOffsetChanged(
+  previous: { x: number; y: number },
+  next: readonly [number, number]
+): boolean {
+  return previous.x !== next[0] || previous.y !== next[1];
+}

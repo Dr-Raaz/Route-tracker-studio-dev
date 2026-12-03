@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - android-apk-test-v2
+      - feat/native-background-live-sharing
+      - feat/map-performance-optimization
       - feature/fcm-push-notifications
       - feature/push-notification-privacy-icon
   workflow_dispatch:
@@ -58,6 +60,12 @@ jobs:
 
       - name: Sync Capacitor Android project
         run: npx cap sync android
+
+      - name: Run TypeScript test suite
+        run: npm test
+
+      - name: Run TypeScript type check
+        run: npm run lint
 
       - name: Run Android JVM unit tests
         run: |

@@ -285,6 +285,41 @@ class FusedLocationEngineTest {
         assertTrue(asyncErrors.single() is LocationEngineError.ProviderFailure)
     }
 
+    @Test
+    fun additionalObserverReceivesFixesWithoutReplacingPrimaryAndCanUnregister() = runTest {
+        val gateway = FakeLocationClientGateway()
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = FixedPermissionChecker(granted = true),
+            settingsInspector = FixedSettingsInspector(enabled = true)
+        )
+        val primarySamples = mutableListOf<NativeLocationMeasurement>()
+        val observerSamples = mutableListOf<NativeLocationMeasurement>()
+        engine.setListener(object : LocationEngineListener {
+            override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {
+                primarySamples.add(measurement)
+            }
+        })
+        val observer = engine.addListener(object : LocationEngineListener {
+            override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {
+                observerSamples.add(measurement)
+            }
+        })
+
+        assertTrue(engine.start() is LocationEngineStartResult.Started)
+        val first = sampleMeasurement(37.8049, -122.4440, 1_000L)
+        gateway.emitLocation(first)
+        assertEquals(listOf(first), primarySamples)
+        assertEquals(listOf(first), observerSamples)
+
+        observer.close()
+        val second = sampleMeasurement(37.8050, -122.4441, 2_000L)
+        gateway.emitLocation(second)
+        assertEquals(listOf(first, second), primarySamples)
+        assertEquals(listOf(first), observerSamples)
+        assertEquals(1, gateway.registerCount)
+    }
+
     private class FixedPermissionChecker(var granted: Boolean) : LocationPermissionChecker {
         override fun hasLocationPermission(): Boolean = granted
     }
