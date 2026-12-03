@@ -75,6 +75,7 @@ export const NavShell: React.FC<NavShellProps> = ({
       : activeRoute;
   const mobileSelectedIndex = mobileNavItems.findIndex(({ route }) => route === selectedRoute);
   const use3DTheme = visualTheme === '3d' && activeRoute !== 'live' && activeRoute !== 'details';
+  const use3DMapTheme = visualTheme === '3d';
   const navButtonClass = (route: MainRoute, isSelected = selectedRoute === route) =>
     `relative min-h-[40px] px-1 text-xs lg:text-sm font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
       isSelected
@@ -83,7 +84,7 @@ export const NavShell: React.FC<NavShellProps> = ({
     }`;
 
   return (
-    <div className={`h-dvh w-full flex flex-col bg-slate-200 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden ${use3DTheme ? 'wayline-3d-production-shell wayline-3d-production' : ''}`} data-design3-background={use3DTheme ? design3Background : undefined} data-design3-surface={use3DTheme ? design3Surface : undefined}>
+    <div className={`h-dvh w-full flex flex-col bg-slate-200 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden ${use3DTheme ? 'wayline-3d-production-shell wayline-3d-production' : ''}`} data-design3-background={use3DMapTheme ? design3Background : undefined} data-design3-surface={use3DMapTheme ? design3Surface : undefined}>
       {/* Desktop Top Bar */}
       <header className="hidden md:flex items-center justify-between gap-3 lg:gap-8 h-14 px-4 lg:px-6 bg-white/75 dark:bg-slate-900/95 backdrop-blur-xl border-b border-white/80 dark:border-slate-800 shadow-[0_4px_18px_rgba(15,23,42,0.04)] shrink-0 z-30">
         <a
