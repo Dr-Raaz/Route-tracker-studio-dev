@@ -112,3 +112,34 @@
 .wayline-3d-demo[data-design="design-3"] .wayline-3d-mini-note{border:0;background:var(--n-bg);color:var(--n-muted);box-shadow:inset 3px 3px 6px #00000016,inset -3px -3px 6px #ffffff99}
 .wayline-3d-demo[data-design="design-3"] .wayline-3d-stat span{color:var(--n-text)}
 .wayline-3d-demo[data-design="design-3"] .wayline-3d-stat small{color:var(--n-muted)}
+
+/* Keep foreground text readable independently of the selected surface tone. */
+.wayline-3d-demo[data-design="design-3"][data-design3-surface="ivory"],
+.wayline-3d-demo[data-design="design-3"][data-design3-surface="mist"]{--n-card-text:#484640;--n-card-muted:#716f68}
+.wayline-3d-demo[data-design="design-3"][data-design3-surface="taupe"]{--n-card-text:#403a33;--n-card-muted:#62594f}
+.wayline-3d-demo[data-design="design-3"][data-design3-surface="slate"]{--n-card-text:#f7f5ef;--n-card-muted:#e0ded7}
+.wayline-3d-demo[data-design="design-3"][data-design3-surface="graphite"]{--n-card-text:#f5f2eb;--n-card-muted:#d4d1c9}
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-panel,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-chat-window,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-friend-card,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-profile-hero{color:var(--n-card-text)}
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-panel h2,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-panel h3,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-chat-window h2,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-friend-card h3,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-profile-hero h2,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-stat span{color:var(--n-card-text)!important}
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-panel .text-slate-300,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-panel .text-slate-400,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-panel .text-slate-500,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-chat-window .text-slate-300,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-chat-window .text-slate-400,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-chat-window .text-slate-500,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-friend-card .text-slate-300,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-friend-card .text-slate-400,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-friend-card .text-slate-500,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-profile-hero .text-slate-300,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-profile-hero .text-slate-400,
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-profile-hero .text-slate-500{color:var(--n-card-muted)!important}
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-stat{color:var(--n-card-text)}
+.wayline-3d-demo[data-design="design-3"] .wayline-3d-stat small{color:var(--n-card-muted)}
