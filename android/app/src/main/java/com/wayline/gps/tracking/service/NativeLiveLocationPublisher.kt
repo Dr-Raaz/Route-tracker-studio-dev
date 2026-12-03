@@ -30,7 +30,8 @@ internal class NativeLiveLocationPublisher(
     accessToken: String,
     refreshToken: String,
     sessionIds: Set<String>,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val onTokensRotated: (String, String) -> Unit = { _, _ -> }
 ) : LocationEngineListener, AutoCloseable {
 
     private val lock = Any()
