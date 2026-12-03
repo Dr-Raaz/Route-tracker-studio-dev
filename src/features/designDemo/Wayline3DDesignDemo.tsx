@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 
 type DemoTab = 'chat' | 'friends' | 'profile';
+type DemoDesign = 'design-1' | 'design-2';
 
 const conversations = [
   { id: 'maya', name: 'Maya Chen', initials: 'MC', color: 'violet', message: 'That sunset route was unreal ✨', time: '2m', unread: 2, online: true },
@@ -29,13 +30,14 @@ const Avatar: React.FC<{ initials: string; color: string; size?: 'sm' | 'md' | '
 
 export const Wayline3DDesignDemo: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [tab, setTab] = useState<DemoTab>('chat');
+  const [design, setDesign] = useState<DemoDesign>('design-1');
   const [selectedChat, setSelectedChat] = useState('maya');
   const [message, setMessage] = useState('');
   const [liked, setLiked] = useState(false);
   const activeConversation = conversations.find((item) => item.id === selectedChat) ?? conversations[0];
 
   return (
-    <div className="wayline-3d-demo fixed inset-0 z-[100] overflow-y-auto" data-testid="wayline-3d-design-demo">
+    <div className="wayline-3d-demo fixed inset-0 z-[100] overflow-y-auto" data-design={design} data-testid="wayline-3d-design-demo">
       <div className="wayline-3d-noise" aria-hidden="true" />
       <div className="relative mx-auto min-h-dvh w-full max-w-6xl px-4 pb-8 pt-4 sm:px-6 lg:px-8">
         <header className="relative z-10 flex items-center justify-between gap-3">
@@ -50,6 +52,16 @@ export const Wayline3DDesignDemo: React.FC<{ onClose: () => void }> = ({ onClose
           <div className="wayline-3d-eyebrow"><Sparkles size={12} /> A NEW DIMENSION OF CONNECTION</div>
           <h1 className="mt-3 text-3xl font-semibold tracking-[-0.045em] text-white sm:text-5xl">Your people. <span className="wayline-3d-gradient-text">Your journeys.</span></h1>
           <p className="mx-auto mt-3 max-w-xl text-sm leading-6 text-slate-400 sm:text-base">Explore a spatial visual direction for the social side of Wayline GPS.</p>
+        </section>
+
+        <section className="wayline-3d-design-picker relative z-10 mx-auto mt-6 flex max-w-md flex-wrap items-center justify-center gap-2" aria-label="Design collection">
+          <span className="wayline-3d-picker-label">DESIGN COLLECTION</span>
+          <button type="button" onClick={() => setDesign('design-1')} aria-pressed={design === 'design-1'} className={`wayline-3d-design-option ${design === 'design-1' ? 'is-active' : ''}`}>
+            <span className="wayline-3d-design-swatch wayline-3d-design-swatch--one" />Design-1 <small>Midnight</small>
+          </button>
+          <button type="button" onClick={() => setDesign('design-2')} aria-pressed={design === 'design-2'} className={`wayline-3d-design-option ${design === 'design-2' ? 'is-active' : ''}`}>
+            <span className="wayline-3d-design-swatch wayline-3d-design-swatch--two" />Design-2 <small>Sand &amp; cocoa</small>
+          </button>
         </section>
 
         <nav className="wayline-3d-tabs relative z-10 mx-auto mt-7 flex max-w-md gap-1 rounded-2xl p-1" aria-label="Demo sections">
