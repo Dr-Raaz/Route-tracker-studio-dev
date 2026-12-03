@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   computeOverlappingMarkerOffsets,
   hasSharedMarkerCoordinateChanged,
+  hasSharedMarkerOffsetChanged,
   computeSharedMapBounds,
   decideSharedMapAutoFit,
 } from './sharedLocationMapHelpers';
