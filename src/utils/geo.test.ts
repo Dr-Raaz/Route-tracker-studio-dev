@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { GpsSample } from '../types/gps';
 import {
+  areGeoCoordinatesEqual,
   buildFilteredRoutePoints,
   haversineDistanceMeters,
   inspectRouteAtCoordinate,
@@ -178,4 +179,23 @@ test('getPlaybackFrameAtElapsed interpolates position based on actual timestamps
   assert.ok(f2 !== null);
   assert.ok(Math.abs(f2.latitude - 37.8015) < 1e-6);
   assert.equal(f2.progressiveCoordinates.length, 3);
+});
+
+test('areGeoCoordinatesEqual compares coordinate values and handles missing values', () => {
+  assert.equal(
+    areGeoCoordinatesEqual({ latitude: 59.91, longitude: 10.74 }, { latitude: 59.91, longitude: 10.74 }),
+    true
+  );
+  assert.equal(
+    areGeoCoordinatesEqual({ latitude: 59.91, longitude: 10.74 }, { latitude: 59.92, longitude: 10.74 }),
+    false
+  );
+  assert.equal(
+    areGeoCoordinatesEqual({ latitude: 59.91, longitude: 10.74 }, { latitude: 59.91, longitude: 10.75 }),
+    false
+  );
+  assert.equal(areGeoCoordinatesEqual(null, undefined), true);
+  assert.equal(areGeoCoordinatesEqual(undefined, undefined), true);
+  assert.equal(areGeoCoordinatesEqual(null, { latitude: 59.91, longitude: 10.74 }), false);
+  assert.equal(areGeoCoordinatesEqual({ latitude: 59.91, longitude: 10.74 }, null), false);
 });
