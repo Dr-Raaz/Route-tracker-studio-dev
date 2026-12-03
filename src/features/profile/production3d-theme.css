@@ -1,0 +1,152 @@
+/* Production 3D theme. The declarations below are copied from the approved Design-3 demo. */
+.wayline-3d-production{--n-bg:#e9e7e1;--n-surface:#f8f6f0;--n-text:#4b4a46;--n-muted:#77756f;--n-accent:#718b89;background:var(--n-bg);color:var(--n-text)}
+/* Design-3: tactile soft-neumorphic surfaces with independently selectable tones. */
+.wayline-3d-design-swatch--three{background:linear-gradient(135deg,#e9e7e1 0 48%,#77746e 50% 100%)}
+.wayline-3d-production{--n-bg:#e9e7e1;--n-surface:#f8f6f0;--n-text:#4b4a46;--n-muted:#77756f;--n-accent:#718b89;background:var(--n-bg);color:var(--n-text)}
+.wayline-3d-production[data-design3-background="porcelain"]{--n-bg:#e9e7e1;--n-text:#4b4a46;--n-muted:#77756f}
+.wayline-3d-production[data-design3-background="oat"]{--n-bg:#d8d2c8;--n-text:#49443d;--n-muted:#71695e}
+.wayline-3d-production[data-design3-background="sage"]{--n-bg:#b8c2b3;--n-text:#35443d;--n-muted:#53655a}
+.wayline-3d-production[data-design3-background="stone"]{--n-bg:#77746e;--n-text:#f5f2ea;--n-muted:#e0ddd4}
+.wayline-3d-production[data-design3-background="charcoal"]{--n-bg:#343638;--n-text:#f1eee8;--n-muted:#c6c3bc}
+.wayline-3d-production[data-design3-surface="ivory"]{--n-surface:#f8f6f0}
+.wayline-3d-production[data-design3-surface="mist"]{--n-surface:#e8e5de}
+.wayline-3d-production[data-design3-surface="taupe"]{--n-surface:#c9c1b5}
+.wayline-3d-production[data-design3-surface="slate"]{--n-surface:#777c78}
+.wayline-3d-production[data-design3-surface="graphite"]{--n-surface:#44484a}
+.wayline-3d-production .wayline-3d-brand,
+.wayline-3d-production h1,
+.wayline-3d-production h2,
+.wayline-3d-production h3,
+.wayline-3d-production .text-white{color:var(--n-text)!important}
+.wayline-3d-production .wayline-3d-brand-mark,
+.wayline-3d-production .wayline-3d-lab-tag{border-color:color-mix(in srgb,var(--n-text) 20%,transparent);color:var(--n-text);background:var(--n-surface)}
+.wayline-3d-production .wayline-3d-eyebrow,
+.wayline-3d-production .wayline-3d-gradient-text{color:var(--n-text);background:none;-webkit-text-fill-color:currentColor}
+.wayline-3d-production .wayline-3d-panel,
+.wayline-3d-production .wayline-3d-chat-window,
+.wayline-3d-production .wayline-3d-friend-card,
+.wayline-3d-production .wayline-3d-profile-hero{border:0;background:var(--n-surface);color:var(--n-text);box-shadow:9px 9px 18px color-mix(in srgb,var(--n-bg) 76%,#000 24%),-9px -9px 18px color-mix(in srgb,var(--n-bg) 65%,#fff 35%)}
+.wayline-3d-production .wayline-3d-tabs{border:0;background:var(--n-bg);box-shadow:6px 6px 12px color-mix(in srgb,var(--n-bg) 70%,#000 30%),-6px -6px 12px color-mix(in srgb,var(--n-bg) 65%,#fff 35%)}
+.wayline-3d-production .wayline-3d-tab{color:var(--n-muted)}
+.wayline-3d-production .wayline-3d-tab.is-active{background:var(--n-surface);color:var(--n-text);box-shadow:inset 3px 3px 7px #00000018,inset -3px -3px 7px #ffffff99;border:0}
+.wayline-3d-production .wayline-3d-quiet-button,
+.wayline-3d-production .wayline-3d-icon-button,
+.wayline-3d-production .wayline-3d-design-option,
+.wayline-3d-production .wayline-3d-tone-group,
+.wayline-3d-production .wayline-3d-stat,
+.wayline-3d-production .wayline-3d-chip,
+.wayline-3d-production .wayline-3d-secondary-button{border:0;background:var(--n-surface);color:var(--n-text);box-shadow:4px 4px 8px #00000017,-4px -4px 8px #ffffff9c}
+.wayline-3d-production .wayline-3d-design-option.is-active,
+.wayline-3d-production .wayline-3d-tone-swatch.is-active{outline:2px solid var(--n-text);outline-offset:2px}
+.wayline-3d-production .wayline-3d-search,
+.wayline-3d-production .wayline-3d-composer,
+.wayline-3d-production .wayline-3d-bubble--received{border:0;background:var(--n-bg);color:var(--n-text);box-shadow:inset 4px 4px 8px #00000018,inset -4px -4px 8px #ffffffa6}
+.wayline-3d-production .wayline-3d-search input,
+.wayline-3d-production .wayline-3d-composer input,
+.wayline-3d-production .wayline-3d-bubble p{color:var(--n-text)}
+.wayline-3d-production .wayline-3d-search input::placeholder,
+.wayline-3d-production .wayline-3d-composer input::placeholder{color:var(--n-muted)}
+.wayline-3d-production .wayline-3d-bubble--sent,
+.wayline-3d-production .wayline-3d-primary-button,
+.wayline-3d-production .wayline-3d-send-button,
+.wayline-3d-production .wayline-3d-round-action{border:0;background:var(--n-accent);color:white;box-shadow:4px 4px 8px #00000024,-3px -3px 7px #ffffff66}
+.wayline-3d-production .wayline-3d-bubble--sent p,
+.wayline-3d-production .wayline-3d-bubble--sent span{color:#fff}
+.wayline-3d-production .wayline-3d-message-area .text-slate-500,
+.wayline-3d-production .text-slate-400,
+.wayline-3d-production .text-slate-300,
+.wayline-3d-production .text-slate-600{color:var(--n-muted)!important}
+.wayline-3d-production .wayline-3d-location-card,
+.wayline-3d-production .wayline-3d-activity-art{border:0;background:var(--n-bg);box-shadow:inset 4px 4px 8px #00000016,inset -4px -4px 8px #ffffff88}
+.wayline-3d-production .wayline-3d-map-art{background:linear-gradient(135deg,#b7c2b7,#8d9c91)}
+.wayline-3d-production .wayline-3d-map-path,
+.wayline-3d-production .wayline-3d-activity-route{border-top-color:#f8f6f0;border-bottom-color:#f8f6f0;border-left-color:#f8f6f0}
+.wayline-3d-production .wayline-3d-map-pin,
+.wayline-3d-production .wayline-3d-activity-pin{background:#718b89;color:white}
+.wayline-3d-production .wayline-3d-profile-ring{border:0;background:var(--n-surface);box-shadow:7px 7px 14px #00000020,-7px -7px 14px #ffffffaa}
+.wayline-3d-production .wayline-3d-profile-avatar{border-color:var(--n-surface);background:linear-gradient(145deg,#a9b7ad,#718b89);color:white}
+.wayline-3d-production .wayline-3d-profile-glow{display:none}
+.wayline-3d-production .wayline-3d-tone-group{display:flex;align-items:center;gap:8px;border-radius:15px;padding:9px 11px}
+.wayline-3d-production .wayline-3d-tone-label{margin-right:3px;color:var(--n-muted);font-size:8px;font-weight:800;letter-spacing:.12em}
+.wayline-3d-production .wayline-3d-tone-swatch{width:21px;height:21px;border:2px solid #ffffffaa;border-radius:50%;box-shadow:2px 2px 4px #00000030,-2px -2px 4px #ffffffaa;cursor:pointer}
+.wayline-3d-production .wayline-3d-tone-swatch:focus-visible{outline:2px solid var(--n-text);outline-offset:3px}
+.wayline-3d-production .wayline-3d-mini-note{border:0;background:var(--n-bg);color:var(--n-muted);box-shadow:inset 3px 3px 6px #00000016,inset -3px -3px 6px #ffffff99}
+.wayline-3d-production .wayline-3d-stat span{color:var(--n-text)}
+.wayline-3d-production .wayline-3d-stat small{color:var(--n-muted)}
+
+/* Keep foreground text readable independently of the selected surface tone. */
+.wayline-3d-production[data-design3-surface="ivory"],
+.wayline-3d-production[data-design3-surface="mist"]{--n-card-text:#484640;--n-card-muted:#716f68}
+.wayline-3d-production[data-design3-surface="taupe"]{--n-card-text:#403a33;--n-card-muted:#62594f}
+.wayline-3d-production[data-design3-surface="slate"]{--n-card-text:#f7f5ef;--n-card-muted:#e0ded7}
+.wayline-3d-production[data-design3-surface="graphite"]{--n-card-text:#f5f2eb;--n-card-muted:#d4d1c9}
+.wayline-3d-production .wayline-3d-panel,
+.wayline-3d-production .wayline-3d-chat-window,
+.wayline-3d-production .wayline-3d-friend-card,
+.wayline-3d-production .wayline-3d-profile-hero{color:var(--n-card-text)}
+.wayline-3d-production .wayline-3d-panel h2,
+.wayline-3d-production .wayline-3d-panel h3,
+.wayline-3d-production .wayline-3d-chat-window h2,
+.wayline-3d-production .wayline-3d-friend-card h3,
+.wayline-3d-production .wayline-3d-profile-hero h2,
+.wayline-3d-production .wayline-3d-stat span{color:var(--n-card-text)!important}
+.wayline-3d-production .wayline-3d-panel .text-slate-300,
+.wayline-3d-production .wayline-3d-panel .text-slate-400,
+.wayline-3d-production .wayline-3d-panel .text-slate-500,
+.wayline-3d-production .wayline-3d-chat-window .text-slate-300,
+.wayline-3d-production .wayline-3d-chat-window .text-slate-400,
+.wayline-3d-production .wayline-3d-chat-window .text-slate-500,
+.wayline-3d-production .wayline-3d-friend-card .text-slate-300,
+.wayline-3d-production .wayline-3d-friend-card .text-slate-400,
+.wayline-3d-production .wayline-3d-friend-card .text-slate-500,
+.wayline-3d-production .wayline-3d-profile-hero .text-slate-300,
+.wayline-3d-production .wayline-3d-profile-hero .text-slate-400,
+.wayline-3d-production .wayline-3d-profile-hero .text-slate-500{color:var(--n-card-muted)!important}
+.wayline-3d-production .wayline-3d-stat{color:var(--n-card-text)}
+.wayline-3d-production .wayline-3d-stat small{color:var(--n-card-muted)}
+
+.wayline-3d-production[data-design3-surface="ivory"]{--n-surface:#f8f6f0}
+.wayline-3d-production[data-design3-surface="mist"]{--n-surface:#e8e5de}
+.wayline-3d-production[data-design3-surface="taupe"]{--n-surface:#c9c1b5}
+.wayline-3d-production[data-design3-surface="slate"]{--n-surface:#777c78}
+.wayline-3d-production[data-design3-surface="graphite"]{--n-surface:#44484a}
+
+
+/* Apply the same demo materials to existing app surfaces, without altering layout or behavior. */
+.wayline-3d-production-shell{background:var(--n-bg)!important;color:var(--n-text)!important}
+.wayline-3d-production-shell>header{background:var(--n-surface)!important;color:var(--n-text)!important;border-color:color-mix(in srgb,var(--n-text) 16%,transparent)!important;box-shadow:6px 6px 12px color-mix(in srgb,var(--n-bg) 70%,#000 30%),-6px -6px 12px color-mix(in srgb,var(--n-bg) 65%,#fff 35%)!important}
+.wayline-3d-production-shell>main{background:var(--n-bg)!important;color:var(--n-text)!important}
+.wayline-3d-production-shell .wayline-3d-production-content{background:var(--n-bg)!important;color:var(--n-text)!important}
+.wayline-3d-production-shell .wayline-3d-production-content [class*="rounded-"][class*="bg-white"],
+.wayline-3d-production-shell .wayline-3d-production-content [class*="rounded-"][class*="bg-slate-"],
+.wayline-3d-production-shell .wayline-3d-production-content [class*="rounded-"][class*="bg-blue-50"]{
+  background:var(--n-surface)!important;color:var(--n-card-text,var(--n-text))!important;border-color:transparent!important;
+  box-shadow:9px 9px 18px color-mix(in srgb,var(--n-bg) 76%,#000 24%),-9px -9px 18px color-mix(in srgb,var(--n-bg) 65%,#fff 35%)!important;
+}
+.wayline-3d-production-shell .wayline-3d-production-content input,
+.wayline-3d-production-shell .wayline-3d-production-content textarea,
+.wayline-3d-production-shell .wayline-3d-production-content select{
+  background:var(--n-bg)!important;color:var(--n-text)!important;border-color:transparent!important;
+  box-shadow:inset 4px 4px 8px #00000018,inset -4px -4px 8px #ffffffa6!important;
+}
+.wayline-3d-production-shell .wayline-3d-production-content button[class*="bg-blue-"],
+.wayline-3d-production-shell .wayline-3d-production-content button[class*="bg-indigo-"]{
+  background:var(--n-accent)!important;color:#fff!important;border:0!important;
+  box-shadow:4px 4px 8px #00000024,-3px -3px 7px #ffffff66!important;
+}
+.wayline-3d-production-shell .wayline-3d-production-content [class*="text-slate-900"],
+.wayline-3d-production-shell .wayline-3d-production-content [class*="text-slate-800"],
+.wayline-3d-production-shell .wayline-3d-production-content [class*="text-slate-700"],
+.wayline-3d-production-shell .wayline-3d-production-content [class*="text-white"]{color:var(--n-card-text,var(--n-text))!important}
+.wayline-3d-production-shell .wayline-3d-production-content [class*="text-slate-600"],
+.wayline-3d-production-shell .wayline-3d-production-content [class*="text-slate-500"],
+.wayline-3d-production-shell .wayline-3d-production-content [class*="text-slate-400"],
+.wayline-3d-production-shell .wayline-3d-production-content [class*="text-slate-300"]{color:var(--n-card-muted,var(--n-muted))!important}
+.wayline-3d-production-shell .wayline-3d-production-content [class*="border-slate-"],
+.wayline-3d-production-shell .wayline-3d-production-content [class*="border-white/"]{border-color:color-mix(in srgb,var(--n-text) 14%,transparent)!important}
+.wayline-3d-production-shell .wayline-3d-production-content .wayline-3d-production-inset{background:var(--n-bg)!important;box-shadow:inset 4px 4px 8px #00000018,inset -4px -4px 8px #ffffffa6!important}
+.wayline-3d-production-shell .wayline-3d-production-nav{background:var(--n-bg)!important;border:0!important;box-shadow:6px 6px 12px color-mix(in srgb,var(--n-bg) 70%,#000 30%),-6px -6px 12px color-mix(in srgb,var(--n-bg) 65%,#fff 35%)!important}
+.wayline-3d-production-shell .wayline-3d-production-nav [aria-current="page"]{background:var(--n-surface)!important;color:var(--n-text)!important;box-shadow:inset 3px 3px 7px #00000018,inset -3px -3px 7px #ffffff99!important}
+.wayline-3d-production-shell .wayline-3d-production-content [class*="bg-rose-"],
+.wayline-3d-production-shell .wayline-3d-production-content [class*="bg-emerald-"]{color:inherit}
+@media(prefers-reduced-motion:reduce){.wayline-3d-production-shell *{transition-duration:.01ms!important;animation-duration:.01ms!important}}
