@@ -261,7 +261,7 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
                 <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
                 <p className="leading-relaxed">{isGpsTimeout ? 'GPS signal unavailable. Retrying…' : tracking.error.message}</p>
               </div>
-              {!isGpsTimeout && !devTestMode && !isRecording && (
+              {!isGpsTimeout && tracking.error.code !== 'POSITION_UNAVAILABLE' && !devTestMode && !isRecording && (
                 <button
                   type="button"
                   onClick={onEnableDevTestMode}
