@@ -51,7 +51,10 @@ internal class NativeLiveLocationPublisher(
     }
 
     override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {
+        val ageMs = System.currentTimeMillis() - measurement.capturedAtMs
         if (closed || measurement.isMock ||
+            measurement.accuracyMeters < 0.0 ||
+            ageMs > MAX_SAMPLE_AGE_MS || ageMs < -MAX_FUTURE_TOLERANCE_MS ||
             !measurement.latitude.isFinite() || !measurement.longitude.isFinite() ||
             measurement.latitude !in -90.0..90.0 || measurement.longitude !in -180.0..180.0 ||
             measurement.timestampMs <= 0L
@@ -206,5 +209,7 @@ internal class NativeLiveLocationPublisher(
 
     companion object {
         private const val TAG = "WaylineLiveShare"
+        private const val MAX_SAMPLE_AGE_MS = 120_000L
+        private const val MAX_FUTURE_TOLERANCE_MS = 30_000L
     }
 }
