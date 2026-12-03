@@ -9,7 +9,7 @@ import {
   UserRound,
   UsersRound,
 } from 'lucide-react';
-import type { ThemeMode } from '../types/settings';
+import type { Design3Background, Design3Surface, ThemeMode, VisualTheme } from '../types/settings';
 
 export type AppRoute =
   | 'live'
@@ -31,6 +31,9 @@ interface NavShellProps {
   pendingLocationRequestCount?: number;
   hasActiveLocationSharing?: boolean;
   theme: ThemeMode;
+  visualTheme?: VisualTheme;
+  design3Background?: Design3Background;
+  design3Surface?: Design3Surface;
   onNavigate: (route: MainRoute) => void;
   onToggleTheme: () => void;
   children: React.ReactNode;
@@ -58,6 +61,9 @@ export const NavShell: React.FC<NavShellProps> = ({
   pendingLocationRequestCount = 0,
   hasActiveLocationSharing = false,
   theme,
+  visualTheme = 'liquid-glass',
+  design3Background = 'porcelain',
+  design3Surface = 'ivory',
   onNavigate,
   onToggleTheme,
   children,
@@ -68,6 +74,7 @@ export const NavShell: React.FC<NavShellProps> = ({
       ? 'chat'
       : activeRoute;
   const mobileSelectedIndex = mobileNavItems.findIndex(({ route }) => route === selectedRoute);
+  const use3DTheme = visualTheme === '3d' && activeRoute !== 'live' && activeRoute !== 'details';
   const navButtonClass = (route: MainRoute, isSelected = selectedRoute === route) =>
     `relative min-h-[40px] px-1 text-xs lg:text-sm font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
       isSelected
@@ -76,7 +83,7 @@ export const NavShell: React.FC<NavShellProps> = ({
     }`;
 
   return (
-    <div className="h-dvh w-full flex flex-col bg-slate-200 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden">
+    <div className={`h-dvh w-full flex flex-col bg-slate-200 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden ${use3DTheme ? 'wayline-3d-production-shell' : ''}`} data-design3-background={use3DTheme ? design3Background : undefined} data-design3-surface={use3DTheme ? design3Surface : undefined}>
       {/* Desktop Top Bar */}
       <header className="hidden md:flex items-center justify-between gap-3 lg:gap-8 h-14 px-4 lg:px-6 bg-white/75 dark:bg-slate-900/95 backdrop-blur-xl border-b border-white/80 dark:border-slate-800 shadow-[0_4px_18px_rgba(15,23,42,0.04)] shrink-0 z-30">
         <a
@@ -153,7 +160,7 @@ export const NavShell: React.FC<NavShellProps> = ({
       </header>
 
       <main className="flex-1 min-h-0 relative overflow-hidden pb-0">
-        {children}
+        {use3DTheme ? <div className="wayline-3d-production-content h-full min-h-0 overflow-hidden">{children}</div> : children}
         {/* Fixed glass fade: scrolling content moves underneath and blends through it. */}
         <div
           aria-hidden="true"
@@ -164,7 +171,7 @@ export const NavShell: React.FC<NavShellProps> = ({
       {/* Floating glass navigation pill; safe-area spacing keeps it above Android system navigation. */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 isolate h-[66px] w-[calc(100%-28px)] max-w-[390px] rounded-full border border-white/70 dark:border-white/10 bg-white/62 dark:bg-slate-900/62 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-5 items-center px-1.5"
+        className={`md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 isolate h-[66px] w-[calc(100%-28px)] max-w-[390px] rounded-full border border-white/70 dark:border-white/10 bg-white/62 dark:bg-slate-900/62 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-5 items-center px-1.5 ${use3DTheme ? 'wayline-3d-production-nav' : ''}`}
       >
         <span
           aria-hidden="true"
