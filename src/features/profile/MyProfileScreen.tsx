@@ -63,7 +63,7 @@ const PreferenceRow: React.FC<{
 );
 
 function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpdateSettings }: {
-  section: Exclude<ProfileSection, 'overview' | 'settings'>;
+  section: Exclude<ProfileSection, 'overview' | 'settings' | 'theme'>;
   onBack: () => void;
   permissionStatus: GpsPermissionStatus;
   settings: AppSettings;
