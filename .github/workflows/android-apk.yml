@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - android-apk-test-v2
+      - feat/native-background-live-sharing
       - feature/fcm-push-notifications
       - feature/push-notification-privacy-icon
   workflow_dispatch:
