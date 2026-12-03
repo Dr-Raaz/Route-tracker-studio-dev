@@ -6,6 +6,7 @@ interface WaylinePushPlugin {
   requestPermission(): Promise<{ granted: boolean }>;
   getToken(): Promise<{ token: string }>;
   getLaunchNotification(): Promise<{ type?: string; conversationId?: string; sessionId?: string }>;
+  addListener(eventName: 'notificationTap', listenerFunc: (payload: { type?: string; conversationId?: string; sessionId?: string }) => void): Promise<{ remove: () => Promise<void> }>;
   setActiveConversation(options: { conversationId: string | null }): Promise<void>;
 }
 
@@ -77,4 +78,11 @@ export async function setActiveAndroidChatConversation(conversationId: string | 
   } catch {
     // Notification state is an enhancement; it must not affect chat navigation.
   }
+}
+
+/** Listen for notification taps received while the Android app is already running. */
+export async function addAndroidPushNotificationTapListener(
+  listener: (payload: { type?: string; conversationId?: string; sessionId?: string }) => void
+): Promise<{ remove: () => Promise<void> }> {
+  return WaylinePush.addListener('notificationTap', listener);
 }

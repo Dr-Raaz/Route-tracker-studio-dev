@@ -15,6 +15,7 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.google.firebase.messaging.FirebaseMessaging
+import android.content.Intent
 
 @CapacitorPlugin(
     name = "WaylinePush",
@@ -90,20 +91,31 @@ class WaylinePushPlugin : Plugin() {
         call.resolve()
     }
 
+    override fun handleOnNewIntent(intent: Intent) {
+        super.handleOnNewIntent(intent)
+        val payload = notificationPayload(intent) ?: return
+        notifyListeners("notificationTap", payload, true)
+    }
+
     @PluginMethod
     fun getLaunchNotification(call: PluginCall) {
         val intent = activity.intent
-        val extras = intent?.extras
+        val payload = intent?.let { notificationPayload(it) } ?: JSObject()
+        call.resolve(payload)
+    }
+
+    private fun notificationPayload(intent: Intent): JSObject? {
+        val extras = intent.extras ?: return null
         val result = JSObject()
-        if (extras != null) {
-            extras.getString("wayline_notification_type")?.let { result.put("type", it) }
-            extras.getString("wayline_conversation_id")?.let { result.put("conversationId", it) }
-            extras.getString("wayline_location_session_id")?.let { result.put("sessionId", it) }
-            intent.removeExtra("wayline_notification_type")
-            intent.removeExtra("wayline_conversation_id")
-            intent.removeExtra("wayline_location_session_id")
-        }
-        call.resolve(result)
+        extras.getString("wayline_notification_type")?.let { result.put("type", it) }
+        extras.getString("wayline_conversation_id")?.let { result.put("conversationId", it) }
+        extras.getString("wayline_location_session_id")?.let { result.put("sessionId", it) }
+        if (!result.has("type")) return null
+
+        intent.removeExtra("wayline_notification_type")
+        intent.removeExtra("wayline_conversation_id")
+        intent.removeExtra("wayline_location_session_id")
+        return result
     }
 
     @PluginMethod

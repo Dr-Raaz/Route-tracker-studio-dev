@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { getAndroidPushNotificationDestination } from './notificationNavigation';
+
+test('friend request notifications open Friends', () => {
+  assert.equal(getAndroidPushNotificationDestination({ type: 'friend_request' }), 'friends');
+});
+
+test('chat message notifications open Chat', () => {
+  assert.equal(getAndroidPushNotificationDestination({ type: 'chat_message', conversationId: 'conversation-1' }), 'chat');
+});
+
+test('location request notifications open Chat', () => {
+  assert.equal(getAndroidPushNotificationDestination({ type: 'location_request', sessionId: 'session-1' }), 'chat');
+});
+
+test('other location-sharing notifications also open Chat', () => {
+  assert.equal(getAndroidPushNotificationDestination({ type: 'location_update' }), 'chat');
+  assert.equal(getAndroidPushNotificationDestination({ type: 'location_ended' }), 'chat');
+});
+
+test('unknown or empty notification payloads are ignored', () => {
+  assert.equal(getAndroidPushNotificationDestination({ type: 'unknown' }), null);
+  assert.equal(getAndroidPushNotificationDestination({}), null);
+});
