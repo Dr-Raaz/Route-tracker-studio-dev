@@ -53,6 +53,7 @@ export interface SharedLocationMapProps {
   currentConversationId: string;
   onBack: () => void;
   renderChatContent?: (onClose: () => void) => ReactNode;
+  onChatPopupOpenChange?: (open: boolean) => void;
 }
 
 
@@ -148,6 +149,7 @@ export function SharedLocationMap({
   currentConversationId,
   onBack,
   renderChatContent,
+  onChatPopupOpenChange,
 }: SharedLocationMapProps) {
   const mapElementRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -234,6 +236,14 @@ export function SharedLocationMap({
     if (!chatOpen || !chatListRef.current) return;
     chatListRef.current.scrollTo({ top: chatListRef.current.scrollHeight, behavior: 'smooth' });
   }, [chatOpen, conversationMessages.length]);
+
+  useEffect(() => {
+    onChatPopupOpenChange?.(chatOpen);
+  }, [chatOpen, onChatPopupOpenChange]);
+
+  useEffect(() => () => {
+    onChatPopupOpenChange?.(false);
+  }, [onChatPopupOpenChange]);
 
   const openMapChat = () => {
     conversationMessages.forEach((message) => seenChatMessageIdsRef.current.add(message.id));
@@ -677,13 +687,13 @@ export function SharedLocationMap({
       </footer>
       <div
         aria-hidden={!chatOpen}
-        className={`fixed inset-0 z-[140] bg-slate-950/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-2 transition-opacity duration-300 ease-out ${chatOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+        className={`fixed inset-0 z-[140] bg-slate-950/10 flex items-end justify-center p-2 transition-opacity duration-300 ease-out ${chatOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
         onMouseDown={(event) => {
           if (event.target === event.currentTarget) setChatOpen(false);
         }}
       >
         <section
-          className={`relative w-full max-w-4xl h-[min(88dvh,760px)] rounded-3xl overflow-hidden bg-slate-200 dark:bg-slate-950 border border-slate-200 dark:border-white/10 shadow-2xl origin-bottom sm:origin-center transition-[opacity,transform] duration-300 ease-out ${chatOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-5 scale-[0.97]'}`}
+          className={`relative w-full max-w-4xl h-[min(62dvh,520px)] min-h-[320px] rounded-3xl overflow-hidden bg-white/80 dark:bg-slate-950/80 border border-white/70 dark:border-white/10 shadow-2xl origin-bottom transition-[opacity,transform] duration-300 ease-out ${chatOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-5 scale-[0.97]'}`}
           data-testid="shared-map-chat-popup"
         >
           {renderChatContent

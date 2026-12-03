@@ -59,6 +59,7 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
   const isRequesting = tracking.phase === 'requesting-permission';
   const isSaving = tracking.phase === 'stopping';
   const isNativeAndroid = isNativeAndroidApp();
+  const isGpsTimeout = tracking.error?.code === 'TIMEOUT';
 
   const routeCoordinates = useMemo<[number, number][]>(
     () =>
@@ -258,9 +259,9 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
             >
               <div className="flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
-                <p className="leading-relaxed">{tracking.error.message}</p>
+                <p className="leading-relaxed">{isGpsTimeout ? 'GPS signal unavailable. Retrying…' : tracking.error.message}</p>
               </div>
-              {!devTestMode && !isRecording && (
+              {!isGpsTimeout && tracking.error.code !== 'POSITION_UNAVAILABLE' && !devTestMode && !isRecording && (
                 <button
                   type="button"
                   onClick={onEnableDevTestMode}
