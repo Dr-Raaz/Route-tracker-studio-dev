@@ -77,6 +77,8 @@ class FusedLocationEngine(
         }
     }
 
+    fun areLocationServicesEnabled(): Boolean = settingsInspector.isLocationEnabled()
+
     suspend fun start(config: LocationEngineConfig = LocationEngineConfig()): LocationEngineStartResult {
         val validatedConfig = try {
             config.validate()
