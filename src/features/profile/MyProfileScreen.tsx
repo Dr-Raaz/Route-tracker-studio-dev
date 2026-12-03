@@ -7,12 +7,10 @@ import {
   LogOut,
   MapPin,
   Pencil,
-  Palette,
   Settings as SettingsIcon,
   ShieldCheck,
 } from 'lucide-react';
 import { SettingsScreen } from '../settings/SettingsScreen';
-import { AppearanceScreen } from '../appearance/AppearanceScreen';
 import { ProfileAuthCard } from './ProfileAuthCard';
 import { ProfileEditor } from './ProfileEditor';
 import type { UsernameAvailabilityResult } from '../../services/auth/authService';
@@ -23,7 +21,7 @@ import type { AppSettings } from '../../types/settings';
 import { formatDateShort } from '../../utils/format';
 import { isNativeAndroidApp } from '../../utils/platform';
 
-type ProfileSection = 'overview' | 'settings' | 'appearance' | 'privacy' | 'sharing' | 'notifications';
+type ProfileSection = 'overview' | 'settings' | 'privacy' | 'sharing' | 'notifications';
 
 interface MyProfileScreenProps {
   settings: AppSettings;
@@ -63,7 +61,7 @@ const PreferenceRow: React.FC<{
 );
 
 function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpdateSettings }: {
-  section: Exclude<ProfileSection, 'overview' | 'settings' | 'appearance'>;
+  section: Exclude<ProfileSection, 'overview' | 'settings'>;
   onBack: () => void;
   permissionStatus: GpsPermissionStatus;
   settings: AppSettings;
@@ -178,10 +176,6 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
 }) => {
   const [section, setSection] = useState<ProfileSection>('overview');
   const [isEditingProfile, setIsEditingProfile] = useState(false);
-
-  if (section === 'appearance') {
-    return <AppearanceScreen settings={settings} onUpdateSettings={onUpdateSettings} onBack={() => setSection('overview')} />;
-  }
 
   if (section === 'settings') {
     return (
@@ -314,7 +308,6 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
         )}
 
         <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden" aria-label="Profile and application settings">
-          <PreferenceRow icon={Palette} title="Theme" description="Materials, shapes, and separate light / dark colours" onClick={() => setSection('appearance')} />
           <PreferenceRow icon={SettingsIcon} title="Settings" description="Map theme, units, local journeys, and GPX data" onClick={() => setSection('settings')} />
           <PreferenceRow icon={ShieldCheck} title="Privacy & Permissions" description="Device location permission and privacy information" onClick={() => setSection('privacy')} />
           <PreferenceRow icon={MapPin} title="Location Sharing Settings" description="Opt-in friend chat sharing and local route privacy" onClick={() => setSection('sharing')} />
