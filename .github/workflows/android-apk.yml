@@ -61,6 +61,12 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
+      - name: Run TypeScript test suite
+        run: npm test
+
+      - name: Run TypeScript type check
+        run: npm run lint
+
       - name: Run Android JVM unit tests
         run: |
           chmod +x android/gradlew
