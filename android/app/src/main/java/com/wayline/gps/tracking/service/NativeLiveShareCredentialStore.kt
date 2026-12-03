@@ -72,6 +72,9 @@ internal object NativeLiveShareCredentialStore {
     }
 
     @Synchronized
+    fun loadAccessToken(context: Context): String? = load(context)?.accessToken
+
+    @Synchronized
     fun updateTokens(context: Context, accessToken: String, refreshToken: String) {
         val current = load(context) ?: return
         save(context, current.copy(accessToken = accessToken, refreshToken = refreshToken))
