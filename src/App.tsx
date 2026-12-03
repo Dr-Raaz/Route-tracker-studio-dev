@@ -21,7 +21,6 @@ import { useSettings } from './hooks/useSettings';
 import { useTracking } from './hooks/useTracking';
 import { useSharedLocation } from './hooks/useSharedLocation';
 import { Wayline3DDesignDemo } from './features/designDemo/Wayline3DDesignDemo';
-import './features/appearance/appearance.css';
 import './features/designDemo/wayline3d-demo.css';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
@@ -252,7 +251,6 @@ export default function App() {
       pendingLocationRequestCount={notifications.pendingLocationRequestCount}
       hasActiveLocationSharing={notifications.hasActiveLocationSharing}
       theme={settings.theme}
-      appearance={settings.appearance}
       onNavigate={handleNavigate}
       onToggleTheme={handleToggleTheme}
     >
