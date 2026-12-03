@@ -118,7 +118,7 @@ function mapGeolocationError(err: GeolocationPositionError): GpsError {
       break;
     case err.TIMEOUT:
       code = 'TIMEOUT';
-      message = 'Waiting for GPS satellite fix timed out. Retrying automatically.';
+      message = 'GPS signal unavailable. Retrying…';
       break;
   }
 
@@ -244,7 +244,7 @@ function nativeError(error: unknown): GpsError {
       : /disabled|unavailable|location services/.test(normalized)
         ? 'POSITION_UNAVAILABLE'
         : 'UNKNOWN';
-  return { code, message, timestamp: Date.now() };
+  return { code, message: code === 'TIMEOUT' ? 'GPS signal unavailable. Retrying…' : message, timestamp: Date.now() };
 }
 
 /**

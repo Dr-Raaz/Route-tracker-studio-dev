@@ -102,6 +102,23 @@ Deno.serve(async (req) => {
 
   if (!recipientId || !eventId || !eventType) return json({ error: "Notification recipient could not be resolved" }, 400);
 
+  // Check the recipient's per-conversation mute preference before claiming or
+  // sending a delivery. This covers Android while the app is backgrounded or closed.
+  if (eventType === "chat_message" && recipientId) {
+    const { data: muteState, error: muteLookupError } = await admin.from("conversation_user_state")
+      .select("muted_until")
+      .eq("conversation_id", data.conversationId)
+      .eq("user_id", recipientId)
+      .maybeSingle();
+    if (muteLookupError) {
+      console.error("Push mute preference lookup failed:", muteLookupError.message);
+      return json({ error: "Could not verify chat notification preferences" }, 500);
+    }
+    if (muteState?.muted_until && new Date(muteState.muted_until).getTime() > Date.now()) {
+      return json({ sent: 0, reason: "conversation_muted" });
+    }
+  }
+
   // Resolve the sender name from the profile, then authenticated account metadata.
   const { data: senderProfile, error: senderProfileError } = await admin.from("profiles")
     .select("display_name, username")

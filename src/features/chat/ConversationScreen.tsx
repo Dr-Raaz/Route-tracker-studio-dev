@@ -133,6 +133,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const [draft, setDraft] = useState('');
   const [isSharePopupOpen, setIsSharePopupOpen] = useState(false);
   const [isSharedMapOpen, setIsSharedMapOpen] = useState(false);
+  const [isMapChatPopupOpen, setIsMapChatPopupOpen] = useState(false);
   const [earthOrigin, setEarthOrigin] = useState({ x: 0, y: 0 });
   const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
@@ -273,13 +274,13 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     const appendedNewTail =
       tailMessageId !== null && lastTailMessageIdRef.current !== tailMessageId;
 
-    if (switchedConversation || appendedNewTail) {
+    if (switchedConversation || appendedNewTail || isMapChatPopupOpen) {
       container.scrollTop = container.scrollHeight;
     }
 
     lastConversationIdRef.current = conversationId;
     lastTailMessageIdRef.current = tailMessageId;
-  }, [conversationId, tailMessageId, messages.length]);
+  }, [conversationId, tailMessageId, messages.length, isMapChatPopupOpen]);
 
   const canCompose =
     Boolean(conversation) && Boolean(conversation?.isFriend) && !isOpeningConversation && Boolean(onSendMessage);
@@ -467,7 +468,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
   const renderConversationPanel = (isMapPopup = false, onMapPopupClose?: () => void) => (
     <section
-      className="relative min-h-[360px] h-full rounded-3xl bg-transparent overflow-hidden"
+      className={`relative ${isMapPopup ? 'min-h-0' : 'min-h-[360px]'} h-full rounded-3xl bg-transparent overflow-hidden`}
       aria-label="Conversation"
       data-testid="conversation-panel"
     >
@@ -544,7 +545,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         </div>}
       </div>
 
-      {(conversation && (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing' || shareView.kind === 'active')) && (
+      {(conversation && (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing' || (!isMapPopup && shareView.kind === 'active'))) && (
         <div
           className="absolute top-[76px] sm:top-[84px] left-0 right-0 z-20 px-3 sm:px-4 pointer-events-none"
           data-testid="location-share-fixed-banner"
@@ -616,7 +617,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                     </div>
                   )}
           </div>
-      {conversation && shareView.kind === 'active' && (
+      {!isMapPopup && conversation && shareView.kind === 'active' && (
         <div
           role="region"
           aria-label="Active location sharing"
@@ -641,7 +642,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
       <div
         ref={scrollContainerRef}
-        className={`absolute inset-0 min-h-0 overflow-y-auto overscroll-contain px-3 ${(shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : shareView.kind === 'active' ? 'pt-[156px] sm:pt-[164px]' : 'pt-[76px] sm:pt-[84px]'} pb-[144px] sm:px-4 sm:pb-[148px] flex flex-col gap-2.5`}
+        className={`absolute inset-0 min-h-0 overflow-y-auto overscroll-contain px-3 ${isMapPopup ? ((shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : 'pt-[76px] sm:pt-[84px]') : (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : shareView.kind === 'active' ? 'pt-[156px] sm:pt-[164px]' : 'pt-[76px] sm:pt-[84px]'} pb-[144px] sm:px-4 sm:pb-[148px] flex flex-col gap-2.5`}
         data-testid="conversation-messages-scroll"
         onPointerDown={(event) => {
           if (event.target === event.currentTarget) messageInputRef.current?.blur();
@@ -1076,7 +1077,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             aria-label="Send message"
             className="w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-100 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
           >
-            {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+            <Send className="w-4 h-4" />
           </button>
           </div>
         </form>
@@ -1088,6 +1089,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     <Suspense fallback={null}>
       <SharedLocationMap
         renderChatContent={(onClose) => renderConversationPanel(true, onClose)}
+        onChatPopupOpenChange={setIsMapChatPopupOpen}
         theme={theme}
         currentUserId={currentUserId ?? ''}
         session={activeLocationSession}
