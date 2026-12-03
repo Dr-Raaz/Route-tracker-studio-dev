@@ -7,7 +7,8 @@ import {
 } from 'lucide-react';
 
 type DemoTab = 'chat' | 'friends' | 'profile';
-type DemoDesign = 'design-1' | 'design-2';
+type DemoDesign = 'design-1' | 'design-2' | 'design-3';
+import { design3BackgroundOptions, design3SurfaceOptions } from './design3Theme';
 
 const conversations = [
   { id: 'maya', name: 'Maya Chen', initials: 'MC', color: 'violet', message: 'That sunset route was unreal ✨', time: '2m', unread: 2, online: true },
@@ -31,13 +32,15 @@ const Avatar: React.FC<{ initials: string; color: string; size?: 'sm' | 'md' | '
 export const Wayline3DDesignDemo: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [tab, setTab] = useState<DemoTab>('chat');
   const [design, setDesign] = useState<DemoDesign>('design-1');
+  const [design3Background, setDesign3Background] = useState('porcelain');
+  const [design3Surface, setDesign3Surface] = useState('ivory');
   const [selectedChat, setSelectedChat] = useState('maya');
   const [message, setMessage] = useState('');
   const [liked, setLiked] = useState(false);
   const activeConversation = conversations.find((item) => item.id === selectedChat) ?? conversations[0];
 
   return (
-    <div className="wayline-3d-demo fixed inset-0 z-[100] overflow-y-auto" data-design={design} data-testid="wayline-3d-design-demo">
+    <div className="wayline-3d-demo fixed inset-0 z-[100] overflow-y-auto" data-design={design} data-design3-background={design3Background} data-design3-surface={design3Surface} data-testid="wayline-3d-design-demo">
       <div className="wayline-3d-noise" aria-hidden="true" />
       <div className="relative mx-auto min-h-dvh w-full max-w-6xl px-4 pb-8 pt-4 sm:px-6 lg:px-8">
         <header className="relative z-10 flex items-center justify-between gap-3">
@@ -62,7 +65,27 @@ export const Wayline3DDesignDemo: React.FC<{ onClose: () => void }> = ({ onClose
           <button type="button" onClick={() => setDesign('design-2')} aria-pressed={design === 'design-2'} className={`wayline-3d-design-option ${design === 'design-2' ? 'is-active' : ''}`}>
             <span className="wayline-3d-design-swatch wayline-3d-design-swatch--two" />Design-2 <small>Sand &amp; cocoa</small>
           </button>
+          <button type="button" onClick={() => setDesign('design-3')} aria-pressed={design === 'design-3'} className={`wayline-3d-design-option ${design === 'design-3' ? 'is-active' : ''}`}>
+            <span className="wayline-3d-design-swatch wayline-3d-design-swatch--three" />Design-3 <small>Soft neumorphism</small>
+          </button>
         </section>
+
+        {design === 'design-3' && (
+          <section className="wayline-3d-theme-controls relative z-10 mx-auto mt-4 flex max-w-2xl flex-wrap items-center justify-center gap-3" aria-label="Design-3 theme colours">
+            <div className="wayline-3d-tone-group">
+              <span className="wayline-3d-tone-label">BACKGROUND</span>
+              {design3BackgroundOptions.map((option) => (
+                <button key={option.id} type="button" title={option.label} aria-label={`Background ${option.label}`} aria-pressed={design3Background === option.id} onClick={() => setDesign3Background(option.id)} className={`wayline-3d-tone-swatch ${design3Background === option.id ? 'is-active' : ''}`} style={{ backgroundColor: option.swatch }} />
+              ))}
+            </div>
+            <div className="wayline-3d-tone-group">
+              <span className="wayline-3d-tone-label">FOREGROUND</span>
+              {design3SurfaceOptions.map((option) => (
+                <button key={option.id} type="button" title={option.label} aria-label={`Foreground ${option.label}`} aria-pressed={design3Surface === option.id} onClick={() => setDesign3Surface(option.id)} className={`wayline-3d-tone-swatch ${design3Surface === option.id ? 'is-active' : ''}`} style={{ backgroundColor: option.swatch }} />
+              ))}
+            </div>
+          </section>
+        )}
 
         <nav className="wayline-3d-tabs relative z-10 mx-auto mt-7 flex max-w-md gap-1 rounded-2xl p-1" aria-label="Demo sections">
           {([
