@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import {
   BACKGROUND_TONES,
   SURFACE_TONES,
+  deriveNeumorphicShadowPalette,
+  getContrastRatio,
   getHexContrastRatio,
+  getRelativeLuminance,
+  hexToRgb,
   pickBestTextColor,
   resolve3DThemeTokens,
 } from './themeTokens';
@@ -162,14 +166,21 @@ test('WCAG AA contrast & structural validation across all 25 background & surfac
         '--w3d-inset-muted',
         '--w3d-accent',
         '--w3d-accent-text',
+        '--w3d-accent-border',
         '--w3d-accent-on-surface',
         '--w3d-accent-on-inset',
         '--w3d-accent-on-bg',
         '--w3d-nav-active-bg',
         '--w3d-nav-active-text',
         '--w3d-shadow-raised',
+        '--w3d-shadow-surface-raised',
         '--w3d-shadow-inset',
+        '--w3d-shadow-button',
+        '--w3d-shadow-button-active',
+        '--w3d-shadow-modal',
+        '--w3d-shadow-popover',
         '--w3d-card-border',
+        '--w3d-border',
         '--w3d-focus-ring',
       ]) {
         assert.ok(tokens.cssVariables[key], `Missing CSS variable ${key} for ${combo}`);
@@ -187,4 +198,77 @@ test('Low-separation pairs reinforce card edge definition with stronger border &
 
   const highSep = resolve3DThemeTokens('charcoal', 'ivory');
   assert.doesNotMatch(highSep.cssVariables['--w3d-shadow-raised'], /^0 0 0 1px /);
+});
+
+test('Palette-aware shadows never use pure-white rgba(255, 255, 255, ...) across all 25 tone pairs', () => {
+  const shadowAndBorderKeys = [
+    '--w3d-shadow-raised',
+    '--w3d-shadow-surface-raised',
+    '--w3d-shadow-inset',
+    '--w3d-shadow-button',
+    '--w3d-shadow-button-active',
+    '--w3d-shadow-modal',
+    '--w3d-shadow-popover',
+    '--w3d-border',
+    '--w3d-card-border',
+    '--w3d-pill-active-border',
+  ];
+
+  for (const bg of BACKGROUND_KEYS) {
+    for (const surface of SURFACE_KEYS) {
+      const tokens = resolve3DThemeTokens(bg, surface);
+      for (const key of shadowAndBorderKeys) {
+        const val = tokens.cssVariables[key];
+        assert.doesNotMatch(
+          val,
+          /255\s*,\s*255\s*,\s*255/,
+          `Found pure-white highlight/border in ${key} for bg=${bg}, surface=${surface}: ${val}`
+        );
+      }
+    }
+  }
+});
+
+test('Neumorphic shadow calibration maintains balanced contrast and prevents bright halos on colored & dark tones', () => {
+  for (const tone of [...Object.values(BACKGROUND_TONES), ...Object.values(SURFACE_TONES)]) {
+    const baseRgb = hexToRgb(tone.renderedHex);
+    const baseLum = getRelativeLuminance(baseRgb);
+    const pal = deriveNeumorphicShadowPalette(tone.renderedHex);
+
+    // Highlight RGB must remain tinted toward base palette (never pure 255,255,255)
+    assert.ok(
+      pal.lightRgb.r < 255 || pal.lightRgb.g < 255 || pal.lightRgb.b < 255,
+      `Expected palette-tinted highlight RGB for ${tone.id}`
+    );
+
+    // Verify blended peak highlight luminance contrast vs base tone stays soft (<= 1.32:1)
+    const peakRgb = {
+      r: Math.round(baseRgb.r + (pal.lightRgb.r - baseRgb.r) * pal.lightAlpha),
+      g: Math.round(baseRgb.g + (pal.lightRgb.g - baseRgb.g) * pal.lightAlpha),
+      b: Math.round(baseRgb.b + (pal.lightRgb.b - baseRgb.b) * pal.lightAlpha),
+    };
+    const peakLum = getRelativeLuminance(peakRgb);
+    const highlightContrast = getContrastRatio(peakLum, baseLum);
+
+    const minExpected = baseLum > 0.85 ? 1.025 : 1.06;
+    assert.ok(
+      highlightContrast >= minExpected && highlightContrast <= 1.32,
+      `Expected balanced highlight contrast in [${minExpected}, 1.32] for ${tone.id}, got ${highlightContrast.toFixed(3)}`
+    );
+
+    // Inset highlights must remain strictly softer than or equal to raised highlights
+    assert.ok(
+      pal.insetLightAlpha <= pal.lightAlpha,
+      `Expected insetLightAlpha <= lightAlpha for ${tone.id}`
+    );
+
+    // Colored mid-tones and dark tones must cap highlight alpha appropriately
+    if (baseLum < 0.72 && baseLum >= 0.35) {
+      assert.ok(pal.lightAlpha <= 0.60, `Expected restrained alpha on colored tone ${tone.id}, got ${pal.lightAlpha}`);
+    }
+    if (baseLum < 0.35) {
+      assert.ok(pal.lightAlpha <= 0.40, `Expected subtle highlight alpha on dark tone ${tone.id}, got ${pal.lightAlpha}`);
+      assert.ok(pal.darkAlpha >= pal.lightAlpha, `Expected deeper dark shadow on dark tone ${tone.id}`);
+    }
+  }
 });

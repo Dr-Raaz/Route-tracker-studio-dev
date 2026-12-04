@@ -231,6 +231,102 @@ function resolveSemanticPalette(
   }
 }
 
+export interface NeumorphicShadowPalette {
+  lightRgb: ColorRgb;
+  darkRgb: ColorRgb;
+  lightAlpha: number;
+  insetLightAlpha: number;
+  darkAlpha: number;
+  lightColor: string;
+  insetLightColor: string;
+  darkColor: string;
+  borderColor: string;
+  cardBorderColor: string;
+  lowSepBorderColor: string;
+}
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+function formatRgba(rgb: ColorRgb, alpha: number): string {
+  const roundedAlpha = Math.round(alpha * 1000) / 1000;
+  return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${roundedAlpha})`;
+}
+
+/**
+ * Derives palette-aware soft neumorphism highlight, shadow, and bevel border
+ * colors from the actual rendered canvas or surface hex rather than hardcoded
+ * pure white, preventing harsh white halos on colored, mid-tone, and dark tones.
+ */
+export function deriveNeumorphicShadowPalette(baseHex: string): NeumorphicShadowPalette {
+  const lum = getRelativeLuminance(hexToRgb(baseHex));
+
+  let lightMix: number;
+  let lightAlpha: number;
+  let insetLightAlpha: number;
+  let darkMix: number;
+  let darkAlpha: number;
+
+  if (lum >= 0.72) {
+    // Very light neutral surfaces (mist, porcelain, ivory)
+    const t = clamp01((lum - 0.72) / 0.25);
+    lightMix = 0.56 + 0.14 * t;
+    lightAlpha = 0.64 + 0.08 * t;
+    insetLightAlpha = 0.56 + 0.06 * t;
+    darkMix = 0.72;
+    darkAlpha = 0.24 - 0.03 * t;
+  } else if (lum >= 0.35) {
+    // Medium-light & colored tones (sage, taupe, oat):
+    // Keep highlights strictly palette-tinted and restrained so no white halo appears.
+    const t = clamp01((lum - 0.35) / 0.37);
+    lightMix = 0.32 + 0.22 * t;
+    lightAlpha = 0.44 + 0.15 * t;
+    insetLightAlpha = 0.38 + 0.12 * t;
+    darkMix = 0.72;
+    darkAlpha = 0.29 - 0.04 * t;
+  } else {
+    // Mid-dark & dark tones (charcoal, graphite, stone, slate)
+    const t = clamp01(lum / 0.35);
+    lightMix = 0.18 + 0.13 * t;
+    lightAlpha = 0.24 + 0.14 * t;
+    insetLightAlpha = 0.20 + 0.12 * t;
+    darkMix = 0.85;
+    darkAlpha = 0.58 - 0.22 * t;
+  }
+
+  const lightTintHex = mixHex(baseHex, '#ffffff', lightMix);
+  const darkTintHex = mixHex(baseHex, lum >= 0.35 ? '#0e1012' : '#050608', darkMix);
+
+  const lightRgb = hexToRgb(lightTintHex);
+  const darkRgb = hexToRgb(darkTintHex);
+
+  const isLightBase = lum >= 0.35;
+  const borderColor = isLightBase
+    ? formatRgba(darkRgb, 0.16)
+    : formatRgba(lightRgb, 0.22);
+  const cardBorderColor = isLightBase
+    ? formatRgba(darkRgb, 0.11)
+    : formatRgba(lightRgb, 0.14);
+  const lowSepBorderColor = isLightBase
+    ? formatRgba(darkRgb, 0.24)
+    : formatRgba(lightRgb, 0.26);
+
+  return {
+    lightRgb,
+    darkRgb,
+    lightAlpha,
+    insetLightAlpha,
+    darkAlpha,
+    lightColor: formatRgba(lightRgb, lightAlpha),
+    insetLightColor: formatRgba(lightRgb, insetLightAlpha),
+    darkColor: formatRgba(darkRgb, darkAlpha),
+    borderColor,
+    cardBorderColor,
+    lowSepBorderColor,
+  };
+}
+
 /**
  * Resolves semantic design tokens and CSS variables dynamically,
  * guaranteed to meet WCAG AA contrast across all 25 background/surface tone pairs.
@@ -253,23 +349,16 @@ export function resolve3DThemeTokens(
   const isDarkBackground = !bgTextInitial.isDarkText;
   const isDarkSurface = !surfTextInitial.isDarkText;
 
-  // Secondary & recessed inset surfaces derived cleanly from surface tone
-  let surfaceSecondaryHex: string;
-  let surfaceInsetHex: string;
-  let surfDarkShadow: string;
-  let surfLightShadow: string;
+  const bgShadows = deriveNeumorphicShadowPalette(backgroundHex);
+  const surfShadows = deriveNeumorphicShadowPalette(surfaceHex);
 
-  if (!isDarkSurface) {
-    surfaceSecondaryHex = mixHex(surfaceHex, '#000000', 0.035);
-    surfaceInsetHex = mixHex(surfaceHex, '#000000', 0.085);
-    surfDarkShadow = 'rgba(22, 24, 26, 0.16)';
-    surfLightShadow = 'rgba(255, 255, 255, 0.90)';
-  } else {
-    surfaceSecondaryHex = mixHex(surfaceHex, '#000000', 0.08);
-    surfaceInsetHex = mixHex(surfaceHex, '#000000', 0.18);
-    surfDarkShadow = 'rgba(0, 0, 0, 0.48)';
-    surfLightShadow = 'rgba(255, 255, 255, 0.11)';
-  }
+  // Secondary & recessed inset surfaces derived cleanly from surface tone
+  const surfaceSecondaryHex = !isDarkSurface
+    ? mixHex(surfaceHex, '#000000', 0.035)
+    : mixHex(surfaceHex, '#000000', 0.08);
+  const surfaceInsetHex = !isDarkSurface
+    ? mixHex(surfaceHex, '#000000', 0.085)
+    : mixHex(surfaceHex, '#000000', 0.18);
 
   // Verify text contrast simultaneously against primary AND secondary surface
   const surfText = pickContrastPair([surfaceHex, surfaceSecondaryHex], 4.5, 4.5);
@@ -284,17 +373,12 @@ export function resolve3DThemeTokens(
   const bgPrimaryTextHex = bgTextInitial.primaryHex;
   const bgMutedTextHex = bgTextInitial.mutedHex;
 
-  const bgDarkShadow = !isDarkBackground
-    ? 'rgba(24, 26, 28, 0.18)'
-    : 'rgba(0, 0, 0, 0.56)';
-  const bgLightShadow = !isDarkBackground
-    ? 'rgba(255, 255, 255, 0.85)'
-    : 'rgba(255, 255, 255, 0.13)';
-
   // Tactile Design-3 sage-teal accent, calibrated per surface/background luminance
   const accentHex = !isDarkSurface ? '#385e5b' : '#2a6b66';
   const accentHoverHex = !isDarkSurface ? '#2d4d4a' : '#225955';
   const accentTextHex = '#ffffff';
+  const accentBorderHex = 'rgba(18, 38, 36, 0.22)';
+  const accentActiveBorderHex = !isDarkSurface ? '#385e5b' : '#5e9e98';
 
   const accentOnLightSurfaceCandidates = ['#244744', '#2e5754', '#38625e'];
   const accentOnDarkSurfaceCandidates = ['#a4dbd6', '#92d0ca', '#7fc4bd'];
@@ -329,19 +413,20 @@ export function resolve3DThemeTokens(
   const statusDanger = resolveSemanticPalette('danger', isDarkSurface);
   const statusInfo = resolveSemanticPalette('info', isDarkSurface);
 
-  // Borders: strengthen bevel when background & surface luminance are close
+  // Borders: strengthen bevel subtly when background & surface luminance are close
   const lowSeparation = Math.abs(bgLum - surfLum) < 0.14;
-  const borderHex = !isDarkSurface
-    ? 'rgba(18, 19, 20, 0.14)'
-    : 'rgba(255, 255, 255, 0.18)';
+  const borderHex = surfShadows.borderColor;
   const cardBorderHex = lowSeparation
-    ? (!isDarkSurface ? 'rgba(18, 19, 20, 0.24)' : 'rgba(255, 255, 255, 0.28)')
-    : (!isDarkSurface ? 'rgba(18, 19, 20, 0.10)' : 'rgba(255, 255, 255, 0.12)');
+    ? surfShadows.lowSepBorderColor
+    : surfShadows.cardBorderColor;
   const focusRingHex = !isDarkSurface ? '#1d4ed8' : '#93c5fd';
 
   const raisedAmbient = lowSeparation
-    ? `0 0 0 1px ${cardBorderHex}, 8px 8px 18px ${bgDarkShadow}, -8px -8px 18px ${bgLightShadow}`
-    : `8px 8px 18px ${bgDarkShadow}, -8px -8px 18px ${bgLightShadow}`;
+    ? `0 0 0 1px ${cardBorderHex}, 8px 8px 18px ${bgShadows.darkColor}, -8px -8px 18px ${bgShadows.lightColor}`
+    : `8px 8px 18px ${bgShadows.darkColor}, -8px -8px 18px ${bgShadows.lightColor}`;
+
+  const modalShadow = `0 22px 46px rgba(0, 0, 0, 0.30), 0 0 0 1px ${cardBorderHex}, inset 1px 1px 0 ${formatRgba(surfShadows.lightRgb, Math.min(0.45, surfShadows.insetLightAlpha))}`;
+  const popoverShadow = `0 14px 30px rgba(0, 0, 0, 0.20), 0 0 0 1px ${cardBorderHex}, inset 1px 1px 0 ${formatRgba(surfShadows.lightRgb, Math.min(0.42, surfShadows.insetLightAlpha))}`;
 
   const cssVariables: Record<string, string> = {
     '--w3d-bg': backgroundHex,
@@ -358,6 +443,8 @@ export function resolve3DThemeTokens(
     '--w3d-accent': accentHex,
     '--w3d-accent-hover': accentHoverHex,
     '--w3d-accent-text': accentTextHex,
+    '--w3d-accent-border': accentBorderHex,
+    '--w3d-accent-active-border': accentActiveBorderHex,
     '--w3d-accent-on-surface': accentOnSurfaceHex,
     '--w3d-accent-on-inset': accentOnInsetHex,
     '--w3d-accent-on-bg': accentOnBgHex,
@@ -370,13 +457,15 @@ export function resolve3DThemeTokens(
     '--w3d-card-border': cardBorderHex,
     '--w3d-focus-ring': focusRingHex,
     '--w3d-shadow-raised': raisedAmbient,
-    '--w3d-shadow-surface-raised': `4px 4px 10px ${surfDarkShadow}, -4px -4px 10px ${surfLightShadow}`,
-    '--w3d-shadow-inset': `inset 3px 3px 7px ${surfDarkShadow}, inset -3px -3px 7px ${surfLightShadow}`,
-    '--w3d-shadow-button': `3px 3px 8px ${surfDarkShadow}, -3px -3px 8px ${surfLightShadow}`,
-    '--w3d-shadow-button-active': `inset 2px 2px 5px ${surfDarkShadow}, inset -2px -2px 5px ${surfLightShadow}`,
+    '--w3d-shadow-surface-raised': `4px 4px 10px ${surfShadows.darkColor}, -4px -4px 10px ${surfShadows.lightColor}`,
+    '--w3d-shadow-inset': `inset 3px 3px 7px ${surfShadows.darkColor}, inset -3px -3px 7px ${surfShadows.insetLightColor}`,
+    '--w3d-shadow-button': `3px 3px 8px ${surfShadows.darkColor}, -3px -3px 8px ${surfShadows.lightColor}`,
+    '--w3d-shadow-button-active': `inset 2px 2px 5px ${surfShadows.darkColor}, inset -2px -2px 5px ${surfShadows.insetLightColor}`,
+    '--w3d-shadow-modal': modalShadow,
+    '--w3d-shadow-popover': popoverShadow,
     '--w3d-pill-bg': surfaceHex,
     '--w3d-pill-active-bg': accentHex,
-    '--w3d-pill-active-border': cardBorderHex,
+    '--w3d-pill-active-border': accentBorderHex,
     '--w3d-danger-btn-bg': dangerBtnBgHex,
     '--w3d-danger-btn-text': dangerBtnTextHex,
     '--w3d-success-bg': statusSuccess.bg,

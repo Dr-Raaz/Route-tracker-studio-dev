@@ -66,7 +66,7 @@ html[data-theme-system="3d"] body,
 [data-theme-system="3d"] .w3d-popover {
   border-width: 1px !important;
   border-style: solid !important;
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.2), var(--w3d-shadow-surface-raised) !important;
+  box-shadow: var(--w3d-shadow-popover) !important;
 }
 
 [data-theme-system="3d"] .w3d-surface-secondary,
@@ -88,7 +88,7 @@ html[data-theme-system="3d"] body,
   background-color: var(--w3d-accent-soft-bg) !important;
   background-image: none !important;
   color: var(--w3d-accent-soft-text) !important;
-  border-color: var(--w3d-accent-on-surface) !important;
+  border-color: var(--w3d-accent-active-border) !important;
   box-shadow: var(--w3d-shadow-inset) !important;
 }
 
@@ -112,6 +112,7 @@ html[data-theme-system="3d"] body,
   [data-theme-system="3d"] .w3d-card-desktop h3,
   [data-theme-system="3d"] .w3d-card-desktop [class*="text-slate-9"],
   [data-theme-system="3d"] .w3d-card-desktop [class*="text-slate-8"],
+  [data-theme-system="3d"] .w3d-card-desktop [class*="text-slate-7"],
   [data-theme-system="3d"] .w3d-card-desktop [class*="dark:text-white"],
   [data-theme-system="3d"] .w3d-card-desktop [class*="dark:text-slate-1"] {
     color: var(--w3d-text) !important;
@@ -157,22 +158,28 @@ html[data-theme-system="3d"] body,
 /* Override Tailwind neutral & dark utilities on migrated cards/screens */
 [data-theme-system="3d"] .w3d-card [class*="text-slate-9"],
 [data-theme-system="3d"] .w3d-card [class*="text-slate-8"],
+[data-theme-system="3d"] .w3d-card [class*="text-slate-7"],
 [data-theme-system="3d"] .w3d-card [class*="dark:text-white"],
 [data-theme-system="3d"] .w3d-card [class*="dark:text-slate-1"],
 [data-theme-system="3d"] .w3d-topbar [class*="text-slate-9"],
 [data-theme-system="3d"] .w3d-topbar [class*="text-slate-8"],
+[data-theme-system="3d"] .w3d-topbar [class*="text-slate-7"],
 [data-theme-system="3d"] .w3d-topbar [class*="dark:text-white"],
 [data-theme-system="3d"] .w3d-topbar [class*="dark:text-slate-1"],
 [data-theme-system="3d"] .w3d-surface-secondary [class*="text-slate-9"],
 [data-theme-system="3d"] .w3d-surface-secondary [class*="text-slate-8"],
+[data-theme-system="3d"] .w3d-surface-secondary [class*="text-slate-7"],
 [data-theme-system="3d"] .w3d-surface-secondary [class*="dark:text-white"],
 [data-theme-system="3d"] .w3d-surface-secondary [class*="dark:text-slate-1"],
 [data-theme-system="3d"] .w3d-row-card [class*="text-slate-9"],
 [data-theme-system="3d"] .w3d-row-card [class*="text-slate-8"],
+[data-theme-system="3d"] .w3d-row-card [class*="text-slate-7"],
 [data-theme-system="3d"] .w3d-row-card [class*="dark:text-white"],
 [data-theme-system="3d"] .w3d-popover [class*="text-slate-9"],
+[data-theme-system="3d"] .w3d-popover [class*="text-slate-7"],
 [data-theme-system="3d"] .w3d-popover [class*="dark:text-slate-1"],
 [data-theme-system="3d"] .w3d-list-row [class*="text-slate-9"],
+[data-theme-system="3d"] .w3d-list-row [class*="text-slate-7"],
 [data-theme-system="3d"] .w3d-list-row [class*="dark:text-slate-1"] {
   color: var(--w3d-text) !important;
 }
@@ -322,7 +329,7 @@ html[data-theme-system="3d"] body,
   background-color: var(--w3d-accent) !important;
   background-image: none !important;
   color: var(--w3d-accent-text) !important;
-  border: 1px solid var(--w3d-border) !important;
+  border: 1px solid var(--w3d-accent-border) !important;
   box-shadow: var(--w3d-shadow-button) !important;
 }
 
@@ -488,9 +495,9 @@ html[data-theme-system="3d"] body,
   background-color: var(--w3d-accent-soft-bg) !important;
   background-image: none !important;
   color: var(--w3d-accent-soft-text) !important;
-  border-color: var(--w3d-accent-on-surface) !important;
+  border-color: var(--w3d-accent-active-border) !important;
   box-shadow: var(--w3d-shadow-inset) !important;
-  --tw-ring-color: var(--w3d-accent-on-surface) !important;
+  --tw-ring-color: var(--w3d-accent-active-border) !important;
 }
 
 [data-theme-system="3d"] .w3d-choice-active *,
@@ -704,7 +711,7 @@ html[data-theme-system="3d"] body,
 [data-theme-system="3d"] .w3d-chat-bubble-sent {
   background-color: var(--w3d-accent) !important;
   color: var(--w3d-accent-text) !important;
-  border: 1px solid var(--w3d-border) !important;
+  border: 1px solid var(--w3d-accent-border) !important;
   box-shadow: var(--w3d-shadow-button) !important;
 }
 
@@ -758,7 +765,7 @@ html[data-theme-system="3d"] body,
 }
 
 [data-theme-system="3d"] .confirm-dialog-content {
-  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.35), var(--w3d-shadow-raised) !important;
+  box-shadow: var(--w3d-shadow-modal) !important;
 }
 
 [data-theme-system="3d"] button:focus-visible,
