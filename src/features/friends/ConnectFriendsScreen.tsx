@@ -548,7 +548,7 @@ export const ConnectFriendsScreen: React.FC<ConnectFriendsScreenProps> = ({
         title={friendToRemove ? `Remove @${friendToRemove.username}?` : 'Remove friend?'}
         description={
           friendToRemove
-            ? `Removing @${friendToRemove.username} ends your friendship on Route Tracker. Any existing conversations and messages will remain intact, and you can send a new friend request later.`
+            ? `Removing @${friendToRemove.username} ends your friendship on ChaTrack. Any existing conversations and messages will remain intact, and you can send a new friend request later.`
             : ''
         }
         confirmLabel="Remove Friend"

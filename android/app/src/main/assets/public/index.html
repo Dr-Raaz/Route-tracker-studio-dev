@@ -3,17 +3,49 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Wayline GPS — Privacy-First Journey Tracker</title>
-    <meta name="description" content="Local-first GPS journey recorder with continuous route mapping, timestamped route inspection, real-time playback, and GPX import/export." />
-    <meta property="og:title" content="Wayline GPS — Privacy-First Journey Tracker" />
-    <meta property="og:description" content="Local-first GPS journey recorder with continuous route mapping, timestamped route inspection, real-time playback, and GPX import/export." />
+    <title>ChaTrack — Connect &amp; Track</title>
+    <meta name="description" content="ChaTrack — Connect & Track. Privacy-first GPS journey recorder with continuous route mapping, real-time playback, and friend live location sharing." />
+    <meta property="og:title" content="ChaTrack — Connect &amp; Track" />
+    <meta property="og:description" content="ChaTrack — Connect & Track. Privacy-first GPS journey recorder with continuous route mapping, real-time playback, and friend live location sharing." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0A172A" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="ChaTrack" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
-    <script type="module" crossorigin src="/assets/index-CnbYUZmb.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-CtXs3xMt.css">
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('wayline.theme.snapshot.v1');
+          var parsed = raw ? JSON.parse(raw) : null;
+          var root = document.documentElement;
+          var theme = parsed && parsed.theme === 'dark' ? 'dark' : 'light';
+          var sys = parsed && parsed.visualTheme === '3d' ? '3d' : 'liquid-glass';
+          root.classList.toggle('dark', theme === 'dark');
+          root.setAttribute('data-theme-system', sys);
+          if (sys === '3d') {
+            var bgMap = { porcelain: '#e9e7e1', oat: '#d8d2c8', sage: '#b8c2b3', stone: '#6b6862', charcoal: '#343638' };
+            var bgKey = parsed && typeof parsed.design3Background === 'string' && bgMap[parsed.design3Background] ? parsed.design3Background : 'porcelain';
+            var bgHex = bgMap[bgKey];
+            var isDarkBg = bgKey === 'stone' || bgKey === 'charcoal';
+            root.style.setProperty('--w3d-bg', bgHex);
+            root.style.setProperty('--w3d-text', isDarkBg ? '#faf9f6' : '#121314');
+            root.style.backgroundColor = bgHex;
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <script type="module" crossorigin src="/assets/index-D11l_Ntb.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-B2nr2EkN.css">
   </head>
   <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-blue-600/20">
     <div id="root"></div>

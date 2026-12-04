@@ -141,7 +141,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
         {/* Recovery Notice */}
         {anotherContextOwnsRecording && (
           <div role="status" className="w3d-status-info px-3 py-2.5 rounded-2xl bg-blue-50/75 dark:bg-blue-950/55 backdrop-blur-xl border border-blue-200/70 dark:border-blue-800/60 text-sm text-blue-950 dark:text-blue-100">
-            Another Route Tracker tab currently owns GPS recording. This tab will not recover or interrupt that journey.
+            Another ChaTrack tab currently owns GPS recording. This tab will not recover or interrupt that journey.
           </div>
         )}
 

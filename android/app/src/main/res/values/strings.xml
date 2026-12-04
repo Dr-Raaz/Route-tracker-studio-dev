@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Wayline GPS</string>
-    <string name="title_activity_main">Wayline GPS</string>
+    <string name="app_name">ChaTrack</string>
+    <string name="title_activity_main">ChaTrack</string>
     <string name="package_name">com.wayline.gps</string>
     <string name="custom_url_scheme">com.wayline.gps</string>
 
     <!-- Foreground / Background Location Notification Resources (Stage 1 Prep) -->
     <string name="capacitor_background_geolocation_notification_icon">drawable/ic_stat_wayline_gps</string>
     <string name="capacitor_background_geolocation_notification_color">#2563EB</string>
-    <string name="capacitor_background_geolocation_notification_channel_name">Wayline GPS Tracking</string>
-    <string name="wayline_tracking_channel_name">Wayline GPS Tracking</string>
-    <string name="wayline_tracking_channel_description">Persistent notification shown while Wayline GPS records or shares your live route.</string>
-    <string name="wayline_tracking_notification_title">Wayline GPS is recording</string>
+    <string name="capacitor_background_geolocation_notification_channel_name">ChaTrack Tracking</string>
+    <string name="wayline_tracking_channel_name">ChaTrack Tracking</string>
+    <string name="wayline_tracking_channel_description">Persistent notification shown while ChaTrack records or shares your live route.</string>
+    <string name="wayline_tracking_notification_title">ChaTrack is recording</string>
     <string name="wayline_tracking_notification_text_waiting">Acquiring GPS location…</string>
     <string name="wayline_tracking_notification_text_recording">Recording active route (%1$d samples)</string>
     <string name="wayline_tracking_notification_text_paused">Location services unavailable</string>

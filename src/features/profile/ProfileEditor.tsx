@@ -3,6 +3,7 @@ import { CheckCircle2, UserRound } from 'lucide-react';
 import type { UsernameAvailabilityResult } from '../../services/auth/authService';
 import type { ProfileRow } from '../../services/supabase/database.types';
 import { validateUsername } from '../../utils/username';
+import { ChaTrackHorizontalLogo } from '../../components/ChaTrackBrand';
 
 interface ProfileEditorProps {
   profile?: ProfileRow | null;
@@ -132,6 +133,11 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
 
   return (
     <section className="w3d-card rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 sm:p-4 space-y-3" data-testid="profile-editor">
+      {!profile && (
+        <div className="flex justify-center sm:justify-start pb-1">
+          <ChaTrackHorizontalLogo className="h-[78px] w-[188px] sm:h-[84px] sm:w-[202px] rounded-2xl" />
+        </div>
+      )}
       <div className="flex items-start gap-3">
         <span className="w3d-icon-badge w-9 h-9 rounded-xl bg-blue-50/80 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
           <UserRound className="w-5 h-5" />

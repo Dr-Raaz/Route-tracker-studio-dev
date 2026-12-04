@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { Design3Background, Design3Surface, ThemeMode, VisualThemeSystem } from '../types/settings';
 import { resolve3DThemeTokens } from '../services/theme/themeTokens';
+import { ChaTrackEmblem, ChaTrackHorizontalLogo } from './ChaTrackBrand';
 
 export type AppRoute =
   | 'live'
@@ -101,9 +102,16 @@ export const NavShell: React.FC<NavShellProps> = ({
             e.preventDefault();
             onNavigate('live');
           }}
-          className="w3d-topbar-brand font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+          aria-label="ChaTrack"
+          className="w3d-topbar-brand inline-flex items-center shrink-0 rounded-xl focus-visible:outline-2 focus-visible:outline-blue-600"
+          data-testid="topbar-brand-logo"
         >
-          Wayline
+          <span className="inline-flex lg:hidden">
+            <ChaTrackEmblem className="w-9 h-9 rounded-xl" alt="ChaTrack" />
+          </span>
+          <span className="hidden lg:inline-flex">
+            <ChaTrackHorizontalLogo className="h-11 w-[104px] rounded-xl" alt="ChaTrack" />
+          </span>
         </a>
 
         <nav aria-label="Primary navigation" className="flex flex-1 justify-center items-center gap-2 lg:gap-7 min-w-0">

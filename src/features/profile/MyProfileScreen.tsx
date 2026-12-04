@@ -22,6 +22,7 @@ import type { GpsPermissionStatus } from '../../types/gps';
 import type { AppSettings } from '../../types/settings';
 import { formatDateShort } from '../../utils/format';
 import { isNativeAndroidApp } from '../../utils/platform';
+import { ChaTrackEmblem } from '../../components/ChaTrackBrand';
 
 type ProfileSection = 'overview' | 'settings' | 'theme' | 'privacy' | 'sharing' | 'notifications';
 
@@ -112,7 +113,7 @@ function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpda
                 <span className="w3d-muted text-xs text-slate-600 dark:text-slate-400">Device location permission</span>
                 <span className="text-xs font-medium capitalize text-slate-800 dark:text-slate-100">{permissionStatus}</span>
               </div>
-              <p className="w3d-muted text-xs leading-relaxed text-slate-500 dark:text-slate-400">Wayline GPS requests location only when you tap locate, start recording a journey, or participate in an accepted live location-sharing session. Browser or Android permission controls are managed by your device settings.</p>
+              <p className="w3d-muted text-xs leading-relaxed text-slate-500 dark:text-slate-400">ChaTrack requests location only when you tap locate, start recording a journey, or participate in an accepted live location-sharing session. Browser or Android permission controls are managed by your device settings.</p>
             </>
           )}
           {section === 'sharing' && (
@@ -233,9 +234,12 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
   return (
     <div className="w3d-screen h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950" data-testid="my-profile-screen">
       <div className="max-w-3xl mx-auto px-3 sm:px-6 pt-[10mm] pb-4 md:py-7 space-y-4">
-        <div>
-          <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">My Profile</h1>
-          <p className="w3d-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">Your account and app preferences.</p>
+        <div className="flex items-center gap-3">
+          <ChaTrackEmblem className="w-10 h-10 rounded-xl" />
+          <div>
+            <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">My Profile</h1>
+            <p className="w3d-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">Your ChaTrack account and app preferences.</p>
+          </div>
         </div>
 
         {auth.phase === 'configuration-error' && (
@@ -345,7 +349,7 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
             <LogOut className="w3d-muted w-4 h-4 text-slate-500 dark:text-slate-400" />
             <div>
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">Log Out</p>
-              <p className="w3d-muted mt-0.5 text-xs text-slate-500 dark:text-slate-400">{auth.userId ? 'Sign out of this Route Tracker account.' : 'No account is signed in on this device.'}</p>
+              <p className="w3d-muted mt-0.5 text-xs text-slate-500 dark:text-slate-400">{auth.userId ? 'Sign out of this ChaTrack account.' : 'No account is signed in on this device.'}</p>
             </div>
           </div>
           <button type="button" disabled={!auth.userId || authBusy || auth.phase === 'configuration-error'} onClick={() => void onSignOut()} className="w3d-btn-secondary min-h-[40px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors">{authBusy ? 'Working…' : auth.userId ? 'Log Out' : 'Unavailable'}</button>

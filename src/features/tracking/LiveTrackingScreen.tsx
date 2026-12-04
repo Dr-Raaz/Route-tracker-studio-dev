@@ -218,7 +218,7 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
             >
               <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <span>
-                Approximate location is enabled. Wayline can still track, but your position may be less precise. Enable Precise location in Android app permissions for better accuracy.
+                Approximate location is enabled. ChaTrack can still track, but your position may be less precise. Enable Precise location in Android app permissions for better accuracy.
               </span>
             </div>
           )}
