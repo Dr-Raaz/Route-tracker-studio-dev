@@ -22,7 +22,6 @@ import { useTracking } from './hooks/useTracking';
 import { useSharedLocation } from './hooks/useSharedLocation';
 import { Wayline3DDesignDemo } from './features/designDemo/Wayline3DDesignDemo';
 import './features/designDemo/wayline3d-demo.css';
-import './features/profile/production3d-theme.css';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { addAndroidPushNotificationTapListener, consumeAndroidPushLaunchNotification } from './services/notifications/androidPushRegistration';
@@ -252,9 +251,6 @@ export default function App() {
       pendingLocationRequestCount={notifications.pendingLocationRequestCount}
       hasActiveLocationSharing={notifications.hasActiveLocationSharing}
       theme={settings.theme}
-      visualTheme={settings.visualTheme ?? 'liquid-glass'}
-      design3Background={settings.design3Background ?? 'porcelain'}
-      design3Surface={settings.design3Surface ?? 'ivory'}
       onNavigate={handleNavigate}
       onToggleTheme={handleToggleTheme}
     >
