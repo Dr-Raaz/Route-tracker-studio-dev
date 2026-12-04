@@ -20,8 +20,6 @@ import { useNotifications } from './hooks/useNotifications';
 import { useSettings } from './hooks/useSettings';
 import { useTracking } from './hooks/useTracking';
 import { useSharedLocation } from './hooks/useSharedLocation';
-import { Wayline3DDesignDemo } from './features/designDemo/Wayline3DDesignDemo';
-import './features/designDemo/wayline3d-demo.css';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { addAndroidPushNotificationTapListener, consumeAndroidPushLaunchNotification } from './services/notifications/androidPushRegistration';
@@ -52,7 +50,6 @@ export default function App() {
   );
 
   const [activeRoute, setActiveRoute] = useState<AppRoute>('live');
-  const [is3DDesignDemoOpen, setIs3DDesignDemoOpen] = useState(false);
   const [pendingPushNotification, setPendingPushNotification] = useState<AndroidPushNotificationPayload | null>(null);
   const activeRouteRef = useRef<AppRoute>(activeRoute);
   activeRouteRef.current = activeRoute;
@@ -257,19 +254,6 @@ export default function App() {
       onNavigate={handleNavigate}
       onToggleTheme={handleToggleTheme}
     >
-      {import.meta.env.DEV && !is3DDesignDemoOpen && (
-        <button
-          type="button"
-          onClick={() => setIs3DDesignDemoOpen(true)}
-          className="fixed right-3 top-[calc(env(safe-area-inset-top,0px)+14px)] z-[60] inline-flex min-h-9 items-center gap-1.5 rounded-full border border-cyan-300/35 bg-slate-950/85 px-3 text-[10px] font-semibold tracking-wide text-cyan-100 shadow-lg shadow-cyan-950/30 backdrop-blur-xl transition hover:border-cyan-200/60 hover:bg-slate-900"
-          data-testid="open-wayline-3d-demo"
-        >
-          <span aria-hidden="true">✦</span> 3D LAB
-        </button>
-      )}
-      {import.meta.env.DEV && is3DDesignDemoOpen && (
-        <Wayline3DDesignDemo onClose={() => setIs3DDesignDemoOpen(false)} />
-      )}
       {activeRoute === 'live' && (
         <LiveTrackingScreen
           tracking={tracking}
