@@ -708,7 +708,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
 
     return (
       <div
-        className={`relative w-full h-full overflow-hidden bg-slate-100 dark:bg-slate-900 ${className}`}
+        className={`w3d-map-well relative w-full h-full overflow-hidden bg-slate-100 dark:bg-slate-900 ${className}`}
         data-testid="journey-map-container"
       >
         {/* Subtle coordinate grid visible when basemap tiles cannot load */}
@@ -727,7 +727,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
         {tilesUnavailable && (
           <div
             role="status"
-            className="absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-md w-[calc(100%-2rem)] px-3.5 py-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-300 dark:border-amber-700/70 text-amber-900 dark:text-amber-100 shadow-sm flex items-center gap-2.5 text-xs"
+            className="w3d-status-warning absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-md w-[calc(100%-2rem)] px-3.5 py-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-300 dark:border-amber-700/70 text-amber-900 dark:text-amber-100 shadow-sm flex items-center gap-2.5 text-xs"
           >
             <WifiOff className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
@@ -738,12 +738,12 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
 
         {/* Map Zoom & Recenter Controls */}
         <div className="absolute right-3 top-1/2 -translate-y-1/2 z-10 flex flex-col gap-1.5">
-          <div className="flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+          <div className="w3d-map-group flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
             <button
               type="button"
               onClick={handleZoomIn}
               aria-label="Zoom in map"
-              className="w-11 h-11 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors border-b border-slate-200 dark:border-slate-800 focus-visible:outline-2 focus-visible:outline-blue-600"
+              className="w3d-map-group-btn w-11 h-11 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors border-b border-slate-200 dark:border-slate-800 focus-visible:outline-2 focus-visible:outline-blue-600"
             >
               <Plus className="w-4 h-4" />
             </button>
@@ -751,7 +751,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
               type="button"
               onClick={handleZoomOut}
               aria-label="Zoom out map"
-              className="w-11 h-11 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-2 focus-visible:outline-blue-600"
+              className="w3d-map-group-btn w-11 h-11 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-2 focus-visible:outline-blue-600"
             >
               <Minus className="w-4 h-4" />
             </button>
@@ -761,12 +761,12 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
             type="button"
             onClick={handleRecenter}
             aria-label={mode === 'live' ? 'Recenter on current location' : 'Fit entire route'}
-            className="w-11 h-11 rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-2 focus-visible:outline-blue-600"
+            className="w3d-map-btn w-11 h-11 rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-2 focus-visible:outline-blue-600"
           >
             {mode === 'live' ? (
-              <Crosshair className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <Crosshair className="w3d-accent-icon w-4 h-4 text-blue-600 dark:text-blue-400" />
             ) : (
-              <Maximize2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <Maximize2 className="w3d-accent-icon w-4 h-4 text-blue-600 dark:text-blue-400" />
             )}
           </button>
         </div>

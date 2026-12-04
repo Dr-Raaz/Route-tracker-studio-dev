@@ -1,6 +1,7 @@
 import type { GpsSample, NativeSampleIdentity } from '../../types/gps';
 import type { Journey, JourneyMetadata } from '../../types/journey';
 import { DEFAULT_SETTINGS, type AppSettings } from '../../types/settings';
+import { normalizeAppSettings } from '../theme/themePersistence';
 import { recordingOwnership } from '../gps/RecordingOwnership';
 import {
   applyJourneyStatistics,
@@ -1542,7 +1543,10 @@ export class IndexedDbService {
       return await new Promise((resolve) => {
         const tx = db.transaction(STORE_SETTINGS, 'readonly');
         const req = tx.objectStore(STORE_SETTINGS).get(SETTINGS_KEY);
-        req.onsuccess = () => resolve({ ...DEFAULT_SETTINGS, ...(req.result as Partial<AppSettings> | undefined) });
+        req.onsuccess = () => {
+          const raw = req.result as Partial<AppSettings> | undefined;
+          resolve(normalizeAppSettings(raw));
+        };
         req.onerror = () => resolve(DEFAULT_SETTINGS);
       });
     } catch {

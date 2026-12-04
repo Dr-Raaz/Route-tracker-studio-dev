@@ -3,6 +3,7 @@ import { CheckCircle2, UserRound } from 'lucide-react';
 import type { UsernameAvailabilityResult } from '../../services/auth/authService';
 import type { ProfileRow } from '../../services/supabase/database.types';
 import { validateUsername } from '../../utils/username';
+import { ChaTrackHorizontalLogo } from '../../components/ChaTrackBrand';
 
 interface ProfileEditorProps {
   profile?: ProfileRow | null;
@@ -131,19 +132,24 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
   );
 
   return (
-    <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 sm:p-4 space-y-3" data-testid="profile-editor">
+    <section className="w3d-card rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 sm:p-4 space-y-3" data-testid="profile-editor">
+      {!profile && (
+        <div className="flex justify-center sm:justify-start pb-1">
+          <ChaTrackHorizontalLogo className="h-[78px] w-[188px] sm:h-[84px] sm:w-[202px] rounded-2xl" />
+        </div>
+      )}
       <div className="flex items-start gap-3">
-        <span className="w-9 h-9 rounded-xl bg-blue-50/80 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+        <span className="w3d-icon-badge w-9 h-9 rounded-xl bg-blue-50/80 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
           <UserRound className="w-5 h-5" />
         </span>
         <div>
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{profile ? 'Edit your profile' : 'Choose your username'}</h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Your email has been verified. Your username will be unique and shown to people you connect with.</p>
+          <p className="w3d-muted mt-1 text-xs text-slate-500 dark:text-slate-400">Your email has been verified. Your username will be unique and shown to people you connect with.</p>
         </div>
       </div>
 
       {(error || validationError) && (
-        <div role="alert" className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100">
+        <div role="alert" className="w3d-status-danger p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100">
           {validationError ?? error}
         </div>
       )}
@@ -162,28 +168,28 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
             disabled={working}
             placeholder="trail_rider"
             aria-invalid={Boolean((usernameValidation && !usernameValidation.valid) || isTaken)}
-            className="w-full min-h-[42px] px-3 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur-xl border border-white/70 dark:border-white/10 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+            className="w3d-input w-full min-h-[42px] px-3 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur-xl border border-white/70 dark:border-white/10 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
           />
-          <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">3–24 ASCII letters, numbers, or underscores. Stored in lowercase.</span>
+          <span className="w3d-muted mt-1 block text-[11px] text-slate-500 dark:text-slate-400">3–24 ASCII letters, numbers, or underscores. Stored in lowercase.</span>
           {usernameValidation?.valid && username !== usernameValidation.normalized && (
-            <span className="mt-1 block text-[11px] text-blue-700 dark:text-blue-300">Your username will be saved as <strong>{usernameValidation.normalized}</strong>.</span>
+            <span className="w3d-accent-text mt-1 block text-[11px] text-blue-700 dark:text-blue-300">Your username will be saved as <strong>{usernameValidation.normalized}</strong>.</span>
           )}
           {normalizedCandidate && !isCurrentUsername && availability.normalized === normalizedCandidate && availability.status === 'checking' && (
-            <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">Checking username availability…</span>
+            <span className="w3d-muted mt-1 block text-[11px] text-slate-500 dark:text-slate-400">Checking username availability…</span>
           )}
           {normalizedCandidate && !isCurrentUsername && availability.normalized === normalizedCandidate && availability.status === 'available' && (
-            <span className="mt-1 block text-[11px] text-emerald-700 dark:text-emerald-400">@{normalizedCandidate} is available.</span>
+            <span className="w3d-success-text mt-1 block text-[11px] text-emerald-700 dark:text-emerald-400">@{normalizedCandidate} is available.</span>
           )}
           {isTaken && (
-            <span className="mt-1 block text-[11px] text-rose-700 dark:text-rose-400">@{normalizedCandidate} is already in use. Choose another one.</span>
+            <span className="w3d-danger-text mt-1 block text-[11px] text-rose-700 dark:text-rose-400">@{normalizedCandidate} is already in use. Choose another one.</span>
           )}
           {normalizedCandidate && !isCurrentUsername && availability.normalized === normalizedCandidate && availability.status === 'error' && (
-            <span className="mt-1 block text-[11px] text-amber-700 dark:text-amber-400">Could not verify availability right now. Saving will still check uniqueness.</span>
+            <span className="w3d-warning-text mt-1 block text-[11px] text-amber-700 dark:text-amber-400">Could not verify availability right now. Saving will still check uniqueness.</span>
           )}
         </label>
 
         <label className="block">
-          <span className="block mb-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">Display name <span className="font-normal text-slate-400">(optional)</span></span>
+          <span className="block mb-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">Display name <span className="w3d-muted font-normal text-slate-400">(optional)</span></span>
           <input
             type="text"
             autoComplete="name"
@@ -192,22 +198,22 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
             onChange={(event) => { setDisplayName(event.target.value); setValidationError(null); }}
             disabled={working}
             placeholder="How friends will see you"
-            className="w-full min-h-[42px] px-3 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur-xl border border-white/70 dark:border-white/10 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+            className="w3d-input w-full min-h-[42px] px-3 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur-xl border border-white/70 dark:border-white/10 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
           />
         </label>
 
         {email && (
           <div className="py-2 border-t border-slate-100 dark:border-slate-800">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Verified email</p>
+            <p className="w3d-muted text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Verified email</p>
             <p className="mt-1 text-sm text-slate-700 dark:text-slate-200">{email}</p>
           </div>
         )}
 
         <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
           {onCancel && (
-            <button type="button" disabled={working} onClick={onCancel} className="min-h-[42px] px-4 rounded-2xl bg-white/60 dark:bg-slate-800/70 border border-white/60 dark:border-white/10 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors">Cancel</button>
+            <button type="button" disabled={working} onClick={onCancel} className="w3d-btn-secondary min-h-[42px] px-4 rounded-2xl bg-white/60 dark:bg-slate-800/70 border border-white/60 dark:border-white/10 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors">Cancel</button>
           )}
-          <button type="submit" disabled={working || isTaken} className="min-h-[42px] px-5 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors">
+          <button type="submit" disabled={working || isTaken} className="w3d-btn-primary min-h-[42px] px-5 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors">
             <CheckCircle2 className="w-4 h-4" />
             {working ? 'Saving profile…' : profile ? 'Save Profile' : 'Create Profile'}
           </button>

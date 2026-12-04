@@ -43,7 +43,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-xs"
+      className="w3d-modal-backdrop fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
@@ -55,7 +55,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         }
       }}
     >
-      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-6">
+      <div className="confirm-dialog-content w3d-card w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-6">
         <h2
           id={titleId}
           className="text-lg font-semibold text-slate-900 dark:text-slate-100"
@@ -64,7 +64,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         </h2>
         <p
           id={descriptionId}
-          className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed"
+          className="w3d-muted mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed"
         >
           {description}
         </p>
@@ -74,7 +74,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             type="button"
             onClick={onCancel}
             data-testid="confirm-dialog-cancel"
-            className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+            className="w3d-btn-secondary min-h-[44px] px-4 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
           >
             {cancelLabel}
           </button>
@@ -84,8 +84,8 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             data-testid="confirm-dialog-confirm"
             className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-medium text-white transition-colors whitespace-nowrap shrink-0 ${
               destructive
-                ? 'bg-rose-600 hover:bg-rose-700'
-                : 'bg-blue-600 hover:bg-blue-700'
+                ? 'w3d-btn-danger bg-rose-600 hover:bg-rose-700'
+                : 'w3d-btn-primary bg-blue-600 hover:bg-blue-700'
             }`}
           >
             {confirmLabel}

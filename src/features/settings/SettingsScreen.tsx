@@ -2,7 +2,6 @@ import React, { useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
-  FlaskConical,
   HardDrive,
   ShieldCheck,
   Smartphone,
@@ -12,6 +11,7 @@ import {
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import type { AppSettings, DistanceUnit, ThemeMode } from '../../types/settings';
 import { isNativeAndroidApp } from '../../utils/platform';
+import { AppearanceThemeSettings } from './AppearanceThemeSettings';
 
 interface SettingsScreenProps {
   settings: AppSettings;
@@ -57,13 +57,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   return (
     <div
-      className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950"
+      className="w3d-screen h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950"
       data-testid="settings-screen"
     >
       <div className="max-w-3xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4">
         <div>
           {onBack && (
-            <button type="button" onClick={onBack} className="mb-2 min-h-[36px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors">
+            <button type="button" onClick={onBack} className="w3d-btn-ghost mb-2 min-h-[36px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors">
               <ArrowLeft className="w-4 h-4" />
               <span>Back to My Profile</span>
             </button>
@@ -71,7 +71,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
             Settings &amp; Local Storage
           </h1>
-          <p className="mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+          <p className="w3d-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
             Privacy-first configuration. All journey data remains exclusively on this device.
           </p>
         </div>
@@ -79,7 +79,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         {statusMsg && (
           <div
             role="status"
-            className="px-3 py-2.5 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/60 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-sm text-emerald-900 dark:text-emerald-100 flex items-center gap-2"
+            className="w3d-status-success px-3 py-2.5 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/60 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-sm text-emerald-900 dark:text-emerald-100 flex items-center gap-2"
           >
             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
             <span>{statusMsg}</span>
@@ -89,31 +89,37 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         {errorMsg && (
           <div
             role="alert"
-            className="px-3 py-2.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-sm text-rose-900 dark:text-rose-100"
+            className="w3d-status-danger px-3 py-2.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-sm text-rose-900 dark:text-rose-100"
           >
             {errorMsg}
           </div>
         )}
 
         {persistenceError && (
-          <div role="alert" className="px-3 py-2.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-sm text-rose-900 dark:text-rose-100">
+          <div role="alert" className="w3d-status-danger px-3 py-2.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-sm text-rose-900 dark:text-rose-100">
             Settings could not be saved to local storage: {persistenceError}
           </div>
         )}
 
+        {/* Appearance & Themes */}
+        <AppearanceThemeSettings
+          settings={settings}
+          onUpdateSettings={onUpdateSettings}
+        />
+
         {/* Display & Units */}
-        <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg divide-y divide-white/60 dark:divide-white/10">
+        <section className="w3d-card rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg divide-y divide-white/60 dark:divide-white/10">
           <div className="px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Map &amp; Interface Theme
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              <p className="w3d-muted mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 Switches between OpenStreetMap light tiles and CARTO dark tiles.
               </p>
             </div>
             <div
-              className="flex items-center gap-1 p-1 rounded-2xl bg-white/55 dark:bg-slate-900/65 backdrop-blur-xl border border-white/60 dark:border-white/10 self-start sm:self-center"
+              className="w3d-segmented-track flex items-center gap-1 p-1 rounded-2xl bg-white/55 dark:bg-slate-900/65 backdrop-blur-xl border border-white/60 dark:border-white/10 self-start sm:self-center"
               role="group"
               aria-label="Map theme"
             >
@@ -125,8 +131,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   aria-pressed={settings.theme === mode}
                   className={`min-h-[36px] px-3.5 rounded-xl text-xs font-medium capitalize transition-colors ${
                     settings.theme === mode
-                      ? 'bg-white/90 dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      ? 'w3d-segmented-active bg-white/90 dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
+                      : 'w3d-segmented-inactive text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   {mode}
@@ -140,12 +146,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Measurement Units
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              <p className="w3d-muted mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 Choose metric (km, km/h) or imperial (mi, mph) for distance and speed readouts.
               </p>
             </div>
             <div
-              className="flex items-center gap-1 p-1 rounded-2xl bg-white/55 dark:bg-slate-900/65 backdrop-blur-xl border border-white/60 dark:border-white/10 self-start sm:self-center"
+              className="w3d-segmented-track flex items-center gap-1 p-1 rounded-2xl bg-white/55 dark:bg-slate-900/65 backdrop-blur-xl border border-white/60 dark:border-white/10 self-start sm:self-center"
               role="group"
               aria-label="Measurement units"
             >
@@ -160,8 +166,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   aria-pressed={settings.unit === item.id}
                   className={`min-h-[36px] px-3 rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
                     settings.unit === item.id
-                      ? 'bg-white/90 dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      ? 'w3d-segmented-active bg-white/90 dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
+                      : 'w3d-segmented-inactive text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   {item.label}
@@ -175,7 +181,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Notification Sounds
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              <p className="w3d-muted mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 Play subtle chimes for incoming chat messages and friend requests. Bottom navigation dots remain visible when muted.
               </p>
             </div>
@@ -188,8 +194,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               onClick={() => onUpdateSettings({ muteNotificationSounds: !settings.muteNotificationSounds })}
               className={`min-h-[40px] px-3.5 py-1.5 rounded-2xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 self-start sm:self-center ${
                 !settings.muteNotificationSounds
-                  ? 'bg-blue-600 hover:bg-blue-700 text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
+                  ? 'w3d-btn-primary bg-blue-600 hover:bg-blue-700 text-white'
+                  : 'w3d-btn-secondary bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
               }`}
             >
               {!settings.muteNotificationSounds ? 'Sounds: ON' : 'Sounds: Muted'}
@@ -197,47 +203,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </div>
         </section>
 
-        {/* Development-Only GPS Test Mode */}
-        <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <FlaskConical className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Development GPS Test Mode
-                </h2>
-              </div>
-              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-                For testing when real GPS hardware is unavailable. Emits a predefined coastal sample route with 5-second spaced timestamps. Recordings created in this mode are explicitly tagged as Development Test Routes.
-              </p>
-              {isRecording && (
-                <p className="text-xs text-amber-700 dark:text-amber-400 font-medium">
-                  Stop the active tracking session before changing GPS provider mode.
-                </p>
-              )}
-            </div>
-
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.devTestMode}
-              disabled={isRecording}
-              onClick={() => onUpdateSettings({ devTestMode: !settings.devTestMode })}
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
-                settings.devTestMode
-                  ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
-              }`}
-            >
-              {settings.devTestMode ? 'Test Mode: ON' : 'Test Mode: OFF'}
-            </button>
-          </div>
-        </section>
-
         {/* Local Storage & GPX Management */}
-        <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 space-y-4">
+        <section className="w3d-card rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 space-y-4">
           <div className="flex items-center gap-2">
-            <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <HardDrive className="w3d-accent-icon w-4 h-4 text-blue-600 dark:text-blue-400" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
               Local IndexedDB Data ({journeyCount} {journeyCount === 1 ? 'journey' : 'journeys'})
             </h2>
@@ -256,7 +225,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="min-h-[40px] px-3.5 py-1.5 rounded-2xl bg-white/60 dark:bg-slate-800/70 backdrop-blur-xl border border-white/60 dark:border-white/10 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-medium flex items-center gap-2 transition-colors"
+              className="w3d-btn-secondary min-h-[40px] px-3.5 py-1.5 rounded-2xl bg-white/60 dark:bg-slate-800/70 backdrop-blur-xl border border-white/60 dark:border-white/10 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-medium flex items-center gap-2 transition-colors"
             >
               <Upload className="w-4 h-4" />
               <span>Import GPX Track</span>
@@ -266,7 +235,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               type="button"
               disabled={journeyCount === 0 || isRecording}
               onClick={() => setConfirmClearOpen(true)}
-              className="min-h-[40px] px-3.5 py-1.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/50 backdrop-blur-xl hover:bg-rose-100 dark:hover:bg-rose-950/80 disabled:opacity-40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 text-xs font-medium flex items-center gap-2 transition-colors"
+              className="w3d-btn-danger-soft min-h-[40px] px-3.5 py-1.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/50 backdrop-blur-xl hover:bg-rose-100 dark:hover:bg-rose-950/80 disabled:opacity-40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 text-xs font-medium flex items-center gap-2 transition-colors"
             >
               <Trash2 className="w-4 h-4" />
               <span>Clear All Local Data</span>
@@ -275,9 +244,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         </section>
 
         {/* Privacy & Platform Capabilities */}
-        <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 space-y-4">
+        <section className="w3d-card rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 space-y-4">
           <div className="flex items-center gap-2">
-            <Smartphone className="w-4 h-4 text-slate-700 dark:text-slate-300" />
+            <Smartphone className="w3d-muted w-4 h-4 text-slate-700 dark:text-slate-300" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
               {isNativeAndroid
                 ? 'Active Native Android & Local Capabilities'
@@ -288,10 +257,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div className="space-y-1">
               <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <ShieldCheck className="w3d-success-icon w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 <span>{isNativeAndroid ? 'Active on This Android Device' : 'Implemented in Web App'}</span>
               </div>
-              <ul className="space-y-1 text-slate-600 dark:text-slate-400 list-disc pl-4">
+              <ul className="w3d-muted space-y-1 text-slate-600 dark:text-slate-400 list-disc pl-4">
                 <li>
                   {isNativeAndroid
                     ? 'Native Fused Location foreground service with locked-screen background tracking'
@@ -312,7 +281,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               <div className="font-semibold text-slate-900 dark:text-slate-100">
                 {isNativeAndroid ? 'Native Android Service Safeguards' : 'Available in Native Android (Capacitor)'}
               </div>
-              <ul className="space-y-1 text-slate-600 dark:text-slate-400 list-disc pl-4">
+              <ul className="w3d-muted space-y-1 text-slate-600 dark:text-slate-400 list-disc pl-4">
                 <li>Persistent Android foreground service notification during active routes</li>
                 <li>Automatic session reattachment after backgrounding or reload</li>
                 <li>Runtime Fine, Coarse &amp; Notification permission handling</li>

@@ -6,6 +6,7 @@ import type { AuthState } from '../../services/auth/authState';
 import type { ConversationListItem } from '../../services/chat/chatService';
 import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { DEFAULT_SETTINGS } from '../../types/settings';
 import { MyProfileScreen } from '../profile/MyProfileScreen';
 import { ChatScreen } from './ChatScreen';
 import { ConversationScreen } from './ConversationScreen';
@@ -313,7 +314,7 @@ test('ConfirmDialog renders accessible modal markup only when open', () => {
 test('MyProfileScreen reflects opt-in friend location sharing truthfully instead of outdated unavailable copy', () => {
   const profileMarkup = renderToStaticMarkup(
     React.createElement(MyProfileScreen, {
-      settings: { unit: 'km', theme: 'light', devTestMode: false, muteNotificationSounds: false },
+      settings: { ...DEFAULT_SETTINGS, unit: 'km', theme: 'light', devTestMode: false, muteNotificationSounds: false },
       journeyCount: 2,
       tracking: {
         phase: 'idle',

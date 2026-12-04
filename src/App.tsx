@@ -24,6 +24,7 @@ import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { addAndroidPushNotificationTapListener, consumeAndroidPushLaunchNotification } from './services/notifications/androidPushRegistration';
 import { getAndroidPushNotificationDestination, type AndroidPushNotificationPayload } from './services/notifications/notificationNavigation';
+import { useDevGpsTestMode } from './services/gps/devTestModeAccess';
 
 export default function App() {
   const auth = useAuth();
@@ -45,8 +46,9 @@ export default function App() {
     dismissRecoveryBanner,
   } = useJourneys();
 
+  const devTestMode = useDevGpsTestMode();
   const { tracking, startTracking, stopTracking, locateOnce, retryPersistence } = useTracking(
-    settings.devTestMode
+    devTestMode
   );
 
   const [activeRoute, setActiveRoute] = useState<AppRoute>('live');
@@ -248,6 +250,9 @@ export default function App() {
       pendingLocationRequestCount={notifications.pendingLocationRequestCount}
       hasActiveLocationSharing={notifications.hasActiveLocationSharing}
       theme={settings.theme}
+      visualTheme={settings.visualTheme}
+      design3Background={settings.design3Background}
+      design3Surface={settings.design3Surface}
       onNavigate={handleNavigate}
       onToggleTheme={handleToggleTheme}
     >
@@ -256,9 +261,8 @@ export default function App() {
           tracking={tracking}
           theme={settings.theme}
           unit={settings.unit}
-          devTestMode={settings.devTestMode}
+          devTestMode={devTestMode}
           onToggleTheme={handleToggleTheme}
-          onEnableDevTestMode={() => updateSettings({ devTestMode: true })}
           onStartTracking={startTracking}
           onStopTracking={handleStopAndRefresh}
           onRetryPersistence={async () => {

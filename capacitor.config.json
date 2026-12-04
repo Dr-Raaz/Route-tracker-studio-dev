@@ -1,6 +1,6 @@
 {
   "appId": "com.wayline.gps",
-  "appName": "Wayline GPS",
+  "appName": "ChaTrack",
   "webDir": "dist",
   "server": {
     "androidScheme": "https"

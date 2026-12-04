@@ -479,14 +479,14 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             onClick={isMapPopup ? onMapPopupClose : onBack}
             aria-label={isMapPopup ? 'Close chat' : 'Back to chats'}
             title={isMapPopup ? 'Close chat' : 'Back to chats'}
-            className="w-11 h-11 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white/90 dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0"
+            className="w3d-btn-pill w-11 h-11 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white/90 dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0"
             data-testid="conversation-back-btn"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
         )}
-        <div className="min-w-0 min-h-[54px] flex-1 px-3.5 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-full bg-blue-50/80 dark:bg-blue-950/60 border border-blue-100/80 dark:border-blue-900/60 text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
+        <div className="w3d-card-pill min-w-0 min-h-[54px] flex-1 px-3.5 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center gap-2.5">
+          <div className="w3d-icon-badge w-9 h-9 rounded-full bg-blue-50/80 dark:bg-blue-950/60 border border-blue-100/80 dark:border-blue-900/60 text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
             <MessageCircle className="w-5 h-5" />
           </div>
           <div className="min-w-0 flex-1">
@@ -495,12 +495,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 {peerTitle}
               </h2>
               {conversation && !conversation.isFriend && (
-                <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 shrink-0">
+                <span className="w3d-badge-neutral px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 shrink-0">
                   Read-only
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+            <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 truncate">
               {conversation
                 ? `@${conversation.peerUsername}${conversation.isFriend ? (peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : formatLastSeen(peerPresence.lastSeenAt)}` : '') : ' · No longer friends'}`
                 : 'Choose a friend or conversation to begin'}
@@ -513,32 +513,32 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             aria-label="Conversation options"
             aria-expanded={isChatMenuOpen}
             onClick={() => setIsChatMenuOpen((open) => !open)}
-            className="w-10 h-10 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-sm flex items-center justify-center text-slate-600 dark:text-slate-300"
+            className="w3d-btn-pill w-10 h-10 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-sm flex items-center justify-center text-slate-600 dark:text-slate-300"
             data-testid="conversation-options-btn"
           >
             <MoreVertical className="w-5 h-5" />
           </button>
           {conversation && (
             <div
-              className={`absolute right-0 top-12 z-50 w-56 p-1.5 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200 dark:border-slate-700 shadow-xl space-y-0.5 origin-top-right transition-[opacity,transform,visibility] duration-200 ease-out ${isChatMenuOpen ? 'visible opacity-100 translate-y-0 scale-100' : 'invisible opacity-0 -translate-y-1.5 scale-95 pointer-events-none'}`}
+              className={`w3d-popover absolute right-0 top-12 z-50 w-56 p-1.5 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200 dark:border-slate-700 shadow-xl space-y-0.5 origin-top-right transition-[opacity,transform,visibility] duration-200 ease-out ${isChatMenuOpen ? 'visible opacity-100 translate-y-0 scale-100' : 'invisible opacity-0 -translate-y-1.5 scale-95 pointer-events-none'}`}
               role="menu"
               aria-hidden={!isChatMenuOpen}
               data-testid="conversation-options-menu">
-              <p className="px-3 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Notifications</p>
+              <p className="w3d-muted px-3 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Notifications</p>
               {conversation.mutedUntil && Date.parse(conversation.mutedUntil) > Date.now() ? (
-                <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.(null); setIsChatMenuOpen(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Bell className="w-4 h-4" />Unmute notifications</button>
+                <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.(null); setIsChatMenuOpen(false); }} className="w3d-menu-item w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Bell className="w-4 h-4" />Unmute notifications</button>
               ) : (
                 <>
-                  <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.(new Date(Date.now()+8*60*60*1000).toISOString()); setIsChatMenuOpen(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><BellOff className="w-4 h-4" />Mute for 8 hours</button>
-                  <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.(new Date(Date.now()+7*24*60*60*1000).toISOString()); setIsChatMenuOpen(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><BellOff className="w-4 h-4" />Mute for 1 week</button>
-                  <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.('2099-12-31T23:59:59.000Z'); setIsChatMenuOpen(false); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><BellOff className="w-4 h-4" />Mute always</button>
+                  <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.(new Date(Date.now()+8*60*60*1000).toISOString()); setIsChatMenuOpen(false); }} className="w3d-menu-item w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><BellOff className="w-4 h-4" />Mute for 8 hours</button>
+                  <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.(new Date(Date.now()+7*24*60*60*1000).toISOString()); setIsChatMenuOpen(false); }} className="w3d-menu-item w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><BellOff className="w-4 h-4" />Mute for 1 week</button>
+                  <button type="button" role="menuitem" onClick={() => { void onSetConversationMute?.('2099-12-31T23:59:59.000Z'); setIsChatMenuOpen(false); }} className="w3d-menu-item w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><BellOff className="w-4 h-4" />Mute always</button>
                 </>
               )}
-              <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
-              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); setPendingConfirm({ kind: 'delete_conversation', forBoth: false }); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-4 h-4" />Delete chat for me</button>
-              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); setPendingConfirm({ kind: 'delete_conversation', forBoth: true }); }} className="w-full px-3 py-2 rounded-xl text-left text-xs text-rose-600 flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-4 h-4" />Delete chat for both</button>
+              <div className="w3d-divider-top my-1 border-t border-slate-100 dark:border-slate-800" />
+              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); setPendingConfirm({ kind: 'delete_conversation', forBoth: false }); }} className="w3d-menu-item w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-4 h-4" />Delete chat for me</button>
+              <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); setPendingConfirm({ kind: 'delete_conversation', forBoth: true }); }} className="w3d-menu-item w3d-menu-item-danger w-full px-3 py-2 rounded-xl text-left text-xs text-rose-600 flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-4 h-4" />Delete chat for both</button>
               {conversation.isFriend && (
-                <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); setPendingConfirm({ kind: 'remove_friend', peerUserId: conversation.peerUserId, peerUsername: conversation.peerUsername }); }} className="w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><UserMinus className="w-4 h-4" />Remove friend</button>
+                <button type="button" role="menuitem" onClick={() => { setIsChatMenuOpen(false); setPendingConfirm({ kind: 'remove_friend', peerUserId: conversation.peerUserId, peerUsername: conversation.peerUsername }); }} className="w3d-menu-item w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800"><UserMinus className="w-4 h-4" />Remove friend</button>
               )}
             </div>
           )}
@@ -555,11 +555,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                     <div
                       role="region"
                       aria-label="Incoming location-sharing request"
-                      className="p-3 rounded-2xl bg-blue-50/75 dark:bg-blue-950/55 backdrop-blur-xl border border-blue-200/70 dark:border-blue-800/60 space-y-2 shrink-0"
+                      className="w3d-status-info p-3 rounded-2xl bg-blue-50/75 dark:bg-blue-950/55 backdrop-blur-xl border border-blue-200/70 dark:border-blue-800/60 space-y-2 shrink-0"
                       data-testid="location-share-incoming-card"
                     >
                       <div className="flex items-start gap-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-blue-100 dark:bg-blue-900/70 text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
+                        <div className="w3d-icon-badge w-8 h-8 rounded-lg bg-blue-100 dark:bg-blue-900/70 text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
                           <MapPin className="w-4 h-4" />
                         </div>
                         <div className="min-w-0 flex-1">
@@ -577,7 +577,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             type="button"
                             disabled={isSubmittingLocationShare || !onDeclineLocationShare}
                             onClick={() => void onDeclineLocationShare?.(shareView.session.sessionId)}
-                            className="min-h-[36px] px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+                            className="w3d-btn-secondary min-h-[36px] px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
                             data-testid="location-share-decline-btn"
                           >
                             Decline
@@ -586,7 +586,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             type="button"
                             disabled={isSubmittingLocationShare || !onAcceptLocationShare}
                             onClick={() => void onAcceptLocationShare?.(shareView.session.sessionId)}
-                            className="min-h-[36px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white transition-colors inline-flex items-center gap-1.5"
+                            className="w3d-btn-primary min-h-[36px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white transition-colors inline-flex items-center gap-1.5"
                             data-testid="location-share-accept-btn"
                           >
                             {isSubmittingLocationShare ? (
@@ -604,7 +604,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   {conversation && shareView.kind === 'pending_outgoing' && (
                     <div
                       role="status"
-                      className="px-3 py-2 rounded-2xl bg-amber-50/75 dark:bg-amber-950/50 backdrop-blur-xl border border-amber-200/70 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2.5 shrink-0"
+                      className="w3d-status-warning px-3 py-2 rounded-2xl bg-amber-50/75 dark:bg-amber-950/50 backdrop-blur-xl border border-amber-200/70 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2.5 shrink-0"
                       data-testid="location-share-pending-card"
                     >
                       <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
@@ -621,7 +621,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         <div
           role="region"
           aria-label="Active location sharing"
-          className="px-3 py-2 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/50 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-xs text-emerald-950 dark:text-emerald-100 flex items-center gap-2.5 shrink-0"
+          className="w3d-status-success px-3 py-2 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/50 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-xs text-emerald-950 dark:text-emerald-100 flex items-center gap-2.5 shrink-0"
           data-testid="location-share-active-card"
         >
           <span className="relative flex h-2.5 w-2.5 shrink-0">
@@ -651,7 +651,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       {(error || copyError) && (
         <div
           role="alert"
-          className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2 shrink-0"
+          className="w3d-status-danger mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2 shrink-0"
           data-testid="conversation-error"
         >
           <span>{error || copyError}</span>
@@ -660,7 +660,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               type="button"
               onClick={() => { setCopyError(null); onClearError?.(); }}
               aria-label="Dismiss error"
-              className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
+              className="w3d-btn-ghost p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -671,7 +671,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       {locationShareError && (
         <div
           role="alert"
-          className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2 shrink-0"
+          className="w3d-status-danger mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2 shrink-0"
           data-testid="location-share-error"
         >
           <span>{locationShareError}</span>
@@ -680,7 +680,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               type="button"
               onClick={onClearLocationShareError}
               aria-label="Dismiss location-sharing error"
-              className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
+              className="w3d-btn-ghost p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -691,7 +691,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       {conversation && !conversation.isFriend && (
         <div
           role="status"
-          className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-slate-100/75 dark:bg-slate-800/70 backdrop-blur-xl border border-slate-200/70 dark:border-slate-700/60 text-xs text-slate-700 dark:text-slate-300 shrink-0"
+          className="w3d-status-neutral mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-slate-100/75 dark:bg-slate-800/70 backdrop-blur-xl border border-slate-200/70 dark:border-slate-700/60 text-xs text-slate-700 dark:text-slate-300 shrink-0"
           data-testid="conversation-readonly-notice"
         >
           You are no longer friends with @{conversation.peerUsername}. Earlier messages remain readable, and sending new messages is disabled.
@@ -701,10 +701,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       {conversation && shareView.kind === 'declined' && (
         <div
           role="status"
-          className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-slate-100/75 dark:bg-slate-800/70 backdrop-blur-xl border border-slate-200/70 dark:border-slate-700/60 text-xs text-slate-700 dark:text-slate-300 flex items-center gap-2.5 shrink-0"
+          className="w3d-status-neutral mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-slate-100/75 dark:bg-slate-800/70 backdrop-blur-xl border border-slate-200/70 dark:border-slate-700/60 text-xs text-slate-700 dark:text-slate-300 flex items-center gap-2.5 shrink-0"
           data-testid="location-share-declined-card"
         >
-          <MapPin className="w-4 h-4 shrink-0 text-slate-500 dark:text-slate-400" />
+          <MapPin className="w3d-muted w-4 h-4 shrink-0 text-slate-500 dark:text-slate-400" />
           <span>
             {shareView.declinedByCurrentUser
               ? `You declined ${peerTitle}'s location-sharing request.`
@@ -716,28 +716,28 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         {!conversation ? (
           <div className="flex-1 flex items-center justify-center p-6 text-center">
             <div className="max-w-xs">
-              <div className="w-11 h-11 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto">
+              <div className="w3d-icon-badge w-11 h-11 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto">
                 <MessageCircle className="w-5 h-5" />
               </div>
-              <p className="mt-3 text-sm font-medium text-slate-800 dark:text-slate-100">
+              <p className="w3d-canvas-text mt-3 text-sm font-medium text-slate-800 dark:text-slate-100">
                 No conversation selected
               </p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              <p className="w3d-canvas-muted mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Select an existing conversation or start chatting with a friend.
               </p>
             </div>
           </div>
         ) : isOpeningConversation ? (
-          <div className="flex items-center justify-center gap-2 py-10 text-xs text-slate-500 dark:text-slate-400" role="status" data-testid="conversation-opening">
+          <div className="w3d-canvas-muted flex items-center justify-center gap-2 py-10 text-xs text-slate-500 dark:text-slate-400" role="status" data-testid="conversation-opening">
             <Loader2 className="w-4 h-4 animate-spin" />
             <span>Opening conversation…</span>
           </div>
         ) : isLoadingMessages && messages.length === 0 ? (
           <div
-            className="flex-1 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400"
+            className="w3d-canvas-muted flex-1 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400"
             data-testid="conversation-loading"
           >
-            <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
+            <Loader2 className="w3d-accent-icon w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
             <span>Loading messages…</span>
           </div>
         ) : (
@@ -748,7 +748,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   type="button"
                   disabled={isLoadingOlder}
                   onClick={() => void onLoadOlder()}
-                  className="min-h-[36px] px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors flex items-center gap-2"
+                  className="w3d-btn-secondary min-h-[36px] px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors flex items-center gap-2"
                   data-testid="load-older-messages-btn"
                 >
                   {isLoadingOlder && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
@@ -760,10 +760,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             {messages.length === 0 ? (
               <div className="flex-1 flex items-center justify-center p-6 text-center" data-testid="conversation-empty-thread">
                 <div className="max-w-xs">
-                  <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
+                  <p className="w3d-canvas-text text-sm font-medium text-slate-800 dark:text-slate-100">
                     No messages yet
                   </p>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  <p className="w3d-canvas-muted mt-1 text-xs text-slate-500 dark:text-slate-400">
                     {conversation.isFriend
                       ? `Send a message below to start chatting with @${conversation.peerUsername}.`
                       : `There are no saved messages in this conversation with @${conversation.peerUsername}.`}
@@ -830,7 +830,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                           }}
                           disabled={!message.replyToMessageId}
                           aria-label="Jump to original message"
-                          className={`max-w-[82%] sm:max-w-[75%] mb-1 px-3 py-1.5 rounded-xl text-[11px] text-left border-l-2 border-blue-400 bg-slate-100/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 disabled:cursor-default hover:bg-slate-200/80 dark:hover:bg-slate-700/80 ${isOwn ? 'self-end' : 'self-start'}`}
+                          className={`w3d-reply-quote max-w-[82%] sm:max-w-[75%] mb-1 px-3 py-1.5 rounded-xl text-[11px] text-left border-l-2 border-blue-400 bg-slate-100/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 disabled:cursor-default hover:bg-slate-200/80 dark:hover:bg-slate-700/80 ${isOwn ? 'self-end' : 'self-start'}`}
                           data-testid={`reply-quote-${message.id}`}
                         >
                           <span className="font-semibold block">{message.replySenderId === currentUserId ? 'You' : peerTitle}</span>
@@ -840,8 +840,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       <div
                         className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
                           isOwn
-                            ? 'bg-blue-600 text-white rounded-br-md'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-md'
+                            ? 'w3d-chat-bubble-sent bg-blue-600 text-white rounded-br-md'
+                            : 'w3d-chat-bubble-received bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-md'
                         }`}
                       >
                         {message.body}
@@ -852,18 +852,18 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       >
                         <div className="min-h-0 overflow-hidden">
                           <div
-                            className={`flex items-center gap-1 p-1 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-lg origin-top transition-[opacity,transform] duration-200 ease-out ${activeMessageId === message.id ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-95 pointer-events-none'}`}
+                            className={`w3d-popover flex items-center gap-1 p-1 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-lg origin-top transition-[opacity,transform] duration-200 ease-out ${activeMessageId === message.id ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-95 pointer-events-none'}`}
                             data-testid="message-actions"
                           >
-                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => handleReply(message)} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
-                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => void handleCopyMessage(message)} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800" data-testid={`copy-message-${message.id}`}><Copy className="w-3.5 h-3.5" />Copy</button>
-                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: false }); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
-                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: true }); }} className="px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
+                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => handleReply(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
+                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => void handleCopyMessage(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800" data-testid={`copy-message-${message.id}`}><Copy className="w-3.5 h-3.5" />Copy</button>
+                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: false }); }} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
+                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: true }); }} className="w3d-menu-item w3d-menu-item-danger px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
                           </div>
                         </div>
                       </div>
                       {isOwn && message.deliveryState && (
-                        <span className={`inline-flex items-center gap-1 mt-1 px-1 text-[10px] ${message.deliveryState === 'read' ? 'text-blue-500' : 'text-slate-400 dark:text-slate-500'}`} data-testid={`message-receipt-${message.id}`} aria-label={message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}>
+                        <span className={`inline-flex items-center gap-1 mt-1 px-1 text-[10px] ${message.deliveryState === 'read' ? 'w3d-accent-on-canvas text-blue-500' : 'w3d-canvas-muted text-slate-400 dark:text-slate-500'}`} data-testid={`message-receipt-${message.id}`} aria-label={message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}>
                           {message.deliveryState === 'sent' ? <Check className="w-3 h-3" /> : <CheckCheck className="w-3 h-3" />}
                           <span>{message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}</span>
                         </span>
@@ -871,7 +871,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       <time
                         dateTime={message.createdAt}
                         title={formatMessageTimestampLabel(message.createdAt)}
-                        className="mt-1 px-1 text-[11px] text-slate-400 dark:text-slate-500"
+                        className="w3d-canvas-muted mt-1 px-1 text-[11px] text-slate-400 dark:text-slate-500"
                       >
                         {formatMessageTime(message.createdAt)}
                       </time>
@@ -886,10 +886,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
       <div className={`absolute ${isMapPopup ? 'bottom-2' : 'bottom-[calc(66px+24px+env(safe-area-inset-bottom,0px))] md:bottom-2'} left-1 right-1 z-30 mx-1`}>
         {replyTarget && (
-          <div className="mb-2 px-3 py-2 rounded-2xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200 dark:border-blue-900 flex items-center gap-2">
-            <Reply className="w-4 h-4 text-blue-500 shrink-0" />
-            <div className="min-w-0 flex-1"><p className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">Replying to {replyTarget.senderId === currentUserId ? 'yourself' : peerTitle}</p><p className="text-xs truncate text-slate-600 dark:text-slate-300">{replyTarget.body}</p></div>
-            <button type="button" aria-label="Cancel reply" onClick={() => setReplyTarget(null)} className="p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800"><X className="w-4 h-4" /></button>
+          <div className="w3d-card mb-2 px-3 py-2 rounded-2xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200 dark:border-blue-900 flex items-center gap-2">
+            <Reply className="w3d-accent-icon w-4 h-4 text-blue-500 shrink-0" />
+            <div className="min-w-0 flex-1"><p className="w3d-accent-link text-[10px] font-semibold text-blue-600 dark:text-blue-400">Replying to {replyTarget.senderId === currentUserId ? 'yourself' : peerTitle}</p><p className="w3d-muted text-xs truncate text-slate-600 dark:text-slate-300">{replyTarget.body}</p></div>
+            <button type="button" aria-label="Cancel reply" onClick={() => setReplyTarget(null)} className="w3d-btn-ghost p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800"><X className="w-4 h-4" /></button>
           </div>
         )}
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
@@ -907,7 +907,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         setIsSharePopupOpen(false);
                       }
                     }}
-                    className={`fixed inset-0 z-[100] overflow-hidden transition-opacity duration-300 ${
+                    className={`w3d-modal-backdrop fixed inset-0 z-[100] overflow-hidden transition-opacity duration-300 ${
                       isSharePopupOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
                     }`}
                     data-testid="location-share-popup"
@@ -931,7 +931,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       </div>
 
                       <div
-                        className={`w-[min(82vw,320px)] mt-3 rounded-2xl bg-white/75 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/80 dark:border-white/10 shadow-[0_8px_30px_rgba(15,23,42,0.18)] px-3.5 py-3 space-y-2 transition-all duration-500 delay-200 ${
+                        className={`w3d-card w-[min(82vw,320px)] mt-3 rounded-2xl bg-white/75 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/80 dark:border-white/10 shadow-[0_8px_30px_rgba(15,23,42,0.18)] px-3.5 py-3 space-y-2 transition-all duration-500 delay-200 ${
                           isSharePopupOpen ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
                         }`}
                       >
@@ -942,12 +942,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         </div>
 
                         {shareView.kind === 'active' ? (
-                          <p className="text-xs text-center text-emerald-700 dark:text-emerald-300">
+                          <p className="w3d-success-text text-xs text-center text-emerald-700 dark:text-emerald-300">
                             Live location sharing is currently active with {peerTitle}.
                           </p>
                         ) : shareView.kind === 'pending_outgoing' ? (
                           <>
-                            <p className="text-xs text-center text-amber-700 dark:text-amber-300">
+                            <p className="w3d-warning-text text-xs text-center text-amber-700 dark:text-amber-300">
                               Your location-sharing request is waiting for {peerTitle}.
                             </p>
                             <button
@@ -955,7 +955,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                               disabled={isSubmittingLocationShare || !onEndLocationShare}
                               onClick={() => void handleCancelLocationShareRequest()}
                               tabIndex={isSharePopupOpen ? 0 : -1}
-                              className="w-full min-h-[42px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-rose-600/20"
+                              className="w3d-btn-danger w-full min-h-[42px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-rose-600/20"
                               data-testid="location-share-cancel-btn"
                             >
                               {isSubmittingLocationShare ? (
@@ -972,12 +972,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             </button>
                           </>
                         ) : shareView.kind === 'pending_incoming' ? (
-                          <p className="text-xs text-center text-blue-700 dark:text-blue-300">
+                          <p className="w3d-accent-link text-xs text-center text-blue-700 dark:text-blue-300">
                             Respond to the incoming request above to accept or decline.
                           </p>
                         ) : (
                           <>
-                            <p className="text-[11px] leading-relaxed text-center text-slate-600 dark:text-slate-300">
+                            <p className="w3d-muted text-[11px] leading-relaxed text-center text-slate-600 dark:text-slate-300">
                               Ask {peerTitle} to start an opt-in live location session.
                             </p>
                             <button
@@ -985,7 +985,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                               disabled={isSubmittingLocationShare || !onRequestLocationShare}
                               onClick={() => void handleRequestLocationShare()}
                               tabIndex={isSharePopupOpen ? 0 : -1}
-                              className="w-full min-h-[42px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-blue-600/20"
+                              className="w3d-btn-primary w-full min-h-[42px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-blue-600/20"
                               data-testid="location-share-request-btn"
                             >
                               {isSubmittingLocationShare ? (
@@ -1028,11 +1028,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 aria-label="Location sharing"
                 aria-expanded={isSharePopupOpen}
                 title="Location sharing"
-                className={`w-10 h-10 rounded-full border flex items-center justify-center transition-all duration-300 active:scale-90 shrink-0 ${
+                className={`w3d-btn-pill w-10 h-10 rounded-full border flex items-center justify-center transition-all duration-300 active:scale-90 shrink-0 ${
                   shareView.kind === 'active'
-                    ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
+                    ? 'w3d-pill-active bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
                     : shareView.kind === 'pending_outgoing' || shareView.kind === 'pending_incoming'
-                      ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800'
+                      ? 'w3d-pill-pending bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800'
                       : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
                 data-testid="location-share-trigger-btn"
@@ -1040,7 +1040,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 <span className={`text-[36px] leading-none transition-transform duration-300 ${shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
               </button>
               {shareView.kind === 'active' && (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold leading-none text-emerald-700 dark:text-emerald-300 whitespace-nowrap" data-testid="view-shared-map-hint">
+                <span className="w3d-badge-success inline-flex items-center gap-1 text-xs font-semibold leading-none text-emerald-700 dark:text-emerald-300 whitespace-nowrap" data-testid="view-shared-map-hint">
                   View map
                   <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
                 </span>
@@ -1068,14 +1068,14 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   : `Message @${conversation.peerUsername}`
             }
             autoComplete="off"
-            className="w-full min-w-0 min-h-[42px] px-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
+            className="w3d-input w-full min-w-0 min-h-[42px] px-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
           />
           <button
             type="submit"
             onPointerDown={(event) => event.preventDefault()}
             disabled={!canSubmit}
             aria-label="Send message"
-            className="w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-100 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
+            className="w3d-btn-primary w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-100 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
           >
             <Send className="w-4 h-4" />
           </button>
@@ -1174,7 +1174,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   return (
     <>
       <div
-        className="h-full w-full overflow-y-auto bg-slate-200 dark:bg-slate-950"
+        className="w3d-screen h-full w-full overflow-y-auto bg-slate-200 dark:bg-slate-950"
         data-testid="conversation-screen"
       >
         <div className="max-w-4xl mx-auto px-2.5 sm:px-6 pt-[10mm] md:pt-4 pb-3 h-full">
