@@ -1,26 +1,43 @@
 import { useCallback, useEffect, useState } from 'react';
 import { indexedDbService } from '../services/storage/IndexedDbService';
-import { DEFAULT_SETTINGS, type AppSettings } from '../types/settings';
+import type { AppSettings } from '../types/settings';
+import {
+  applyThemeSettingsToDocument,
+  normalizeAppSettings,
+  readSyncThemeSnapshot,
+  writeSyncThemeSnapshot,
+} from '../services/theme/themePersistence';
 
-function applyThemeClass(theme: AppSettings['theme']) {
-  if (typeof document !== 'undefined') {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-  }
+function getInitialSettings(): AppSettings {
+  const initial = normalizeAppSettings(readSyncThemeSnapshot());
+  applyThemeSettingsToDocument(initial);
+  return initial;
 }
 
 export function useSettings() {
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<AppSettings>(() => getInitialSettings());
   const [loaded, setLoaded] = useState(false);
   const [persistenceError, setPersistenceError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    indexedDbService.loadSettings().then((loadedSettings) => {
-      if (!active) return;
-      setSettings(loadedSettings);
-      applyThemeClass(loadedSettings.theme);
-      setLoaded(true);
-    });
+    indexedDbService.loadSettings().then(
+      (loadedSettings) => {
+        if (!active) return;
+        const normalized = normalizeAppSettings(loadedSettings);
+        setSettings(normalized);
+        applyThemeSettingsToDocument(normalized);
+        writeSyncThemeSnapshot(normalized);
+        setLoaded(true);
+      },
+      (error) => {
+        if (!active) return;
+        setPersistenceError(
+          error instanceof Error ? error.message : 'Could not load settings locally.'
+        );
+        setLoaded(true);
+      }
+    );
     return () => {
       active = false;
     };
@@ -28,8 +45,9 @@ export function useSettings() {
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => {
-      const next = { ...prev, ...patch };
-      applyThemeClass(next.theme);
+      const next = normalizeAppSettings({ ...prev, ...patch });
+      applyThemeSettingsToDocument(next);
+      writeSyncThemeSnapshot(next);
       void indexedDbService.saveSettings(next).then(
         () => setPersistenceError(null),
         (error) => setPersistenceError(error instanceof Error ? error.message : 'Could not save settings locally.')

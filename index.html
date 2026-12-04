@@ -12,6 +12,28 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('wayline.theme.snapshot.v1');
+          var parsed = raw ? JSON.parse(raw) : null;
+          var root = document.documentElement;
+          var theme = parsed && parsed.theme === 'dark' ? 'dark' : 'light';
+          var sys = parsed && parsed.visualTheme === '3d' ? '3d' : 'liquid-glass';
+          root.classList.toggle('dark', theme === 'dark');
+          root.setAttribute('data-theme-system', sys);
+          if (sys === '3d') {
+            var bgMap = { porcelain: '#e9e7e1', oat: '#d8d2c8', sage: '#b8c2b3', stone: '#6b6862', charcoal: '#343638' };
+            var bgKey = parsed && typeof parsed.design3Background === 'string' && bgMap[parsed.design3Background] ? parsed.design3Background : 'porcelain';
+            var bgHex = bgMap[bgKey];
+            var isDarkBg = bgKey === 'stone' || bgKey === 'charcoal';
+            root.style.setProperty('--w3d-bg', bgHex);
+            root.style.setProperty('--w3d-text', isDarkBg ? '#faf9f6' : '#121314');
+            root.style.backgroundColor = bgHex;
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-blue-600/20">
     <div id="root"></div>

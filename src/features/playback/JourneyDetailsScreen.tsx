@@ -282,22 +282,22 @@ export const JourneyDetailsScreen: React.FC<JourneyDetailsScreenProps> = ({
 
   if (loading) {
     return (
-      <div className="h-full w-full flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-600 dark:text-slate-400">
-        Loading journey route…
+      <div className="w3d-screen h-full w-full flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-600 dark:text-slate-400">
+        <span className="w3d-canvas-muted">Loading journey route…</span>
       </div>
     );
   }
 
   if (error || !journey) {
     return (
-      <div className="h-full w-full flex flex-col items-center justify-center p-6 bg-slate-50 dark:bg-slate-950 text-center">
-        <p className="text-sm text-rose-600 dark:text-rose-400">
+      <div className="w3d-screen h-full w-full flex flex-col items-center justify-center p-6 bg-slate-50 dark:bg-slate-950 text-center">
+        <p className="w3d-danger-text text-sm text-rose-600 dark:text-rose-400">
           {error ?? 'Journey not found.'}
         </p>
         <button
           type="button"
           onClick={onBack}
-          className="mt-4 min-h-[44px] px-5 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-sm font-medium"
+          className="w3d-btn-primary mt-4 min-h-[44px] px-5 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-sm font-medium"
         >
           Back to History
         </button>
@@ -310,16 +310,16 @@ export const JourneyDetailsScreen: React.FC<JourneyDetailsScreenProps> = ({
 
   return (
     <div
-      className="h-full w-full flex flex-col pt-[10mm] md:pt-0 bg-slate-50 dark:bg-slate-950 overflow-hidden"
+      className="w3d-screen h-full w-full flex flex-col pt-[10mm] md:pt-0 bg-slate-50 dark:bg-slate-950 overflow-hidden"
       data-testid="journey-details-screen"
     >
       {actionError && (
-        <div role="alert" className="px-4 py-3 bg-rose-50 dark:bg-rose-950/60 border-b border-rose-200 dark:border-rose-800 text-sm text-rose-900 dark:text-rose-100">
+        <div role="alert" className="w3d-status-danger px-4 py-3 bg-rose-50 dark:bg-rose-950/60 border-b border-rose-200 dark:border-rose-800 text-sm text-rose-900 dark:text-rose-100">
           {actionError}
         </div>
       )}
       {/* Details Header & Stats Strip */}
-      <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 shrink-0 z-20">
+      <div className="w3d-topbar bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 shrink-0 z-20">
         <div className="max-w-7xl mx-auto flex flex-col gap-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -327,7 +327,7 @@ export const JourneyDetailsScreen: React.FC<JourneyDetailsScreenProps> = ({
                 type="button"
                 onClick={onBack}
                 aria-label="Back to journey history"
-                className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 transition-colors shrink-0"
+                className="w3d-btn-secondary min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 transition-colors shrink-0"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
@@ -335,7 +335,7 @@ export const JourneyDetailsScreen: React.FC<JourneyDetailsScreenProps> = ({
                 <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
                   {journey.name}
                 </h1>
-                <div className="text-xs text-slate-500 dark:text-slate-400 truncate font-mono">
+                <div className="w3d-muted text-xs text-slate-500 dark:text-slate-400 truncate font-mono">
                   {formatDateTimeFull(startTs)} → {formatDateTimeFull(endTs)}
                 </div>
               </div>
@@ -345,7 +345,7 @@ export const JourneyDetailsScreen: React.FC<JourneyDetailsScreenProps> = ({
               <button
                 type="button"
                 onClick={() => void handleExport()}
-                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                className="w3d-btn-secondary min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center gap-1.5 transition-colors whitespace-nowrap"
               >
                 <Download className="w-4 h-4" />
                 <span>Export GPX</span>
@@ -354,7 +354,7 @@ export const JourneyDetailsScreen: React.FC<JourneyDetailsScreenProps> = ({
                 type="button"
                 onClick={() => setConfirmDeleteOpen(true)}
                 aria-label="Delete this journey"
-                className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/60 text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 flex items-center justify-center transition-colors"
+                className="w3d-btn-secondary-danger min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/60 text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 flex items-center justify-center transition-colors"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -362,32 +362,32 @@ export const JourneyDetailsScreen: React.FC<JourneyDetailsScreenProps> = ({
           </div>
 
           {/* Journey Metrics Row */}
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs sm:text-sm pt-1 border-t border-slate-100 dark:border-slate-800">
+          <div className="w3d-divider-top flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs sm:text-sm pt-1 border-t border-slate-100 dark:border-slate-800">
             <div>
-              <span className="text-slate-500 dark:text-slate-400">Distance: </span>
+              <span className="w3d-muted text-slate-500 dark:text-slate-400">Distance: </span>
               <span className="font-mono font-semibold text-slate-900 dark:text-white">
                 {formatDistance(journey.distanceMeters, unit)}
               </span>
             </div>
             <div>
-              <span className="text-slate-500 dark:text-slate-400">Duration: </span>
+              <span className="w3d-muted text-slate-500 dark:text-slate-400">Duration: </span>
               <span className="font-mono font-semibold text-slate-900 dark:text-white">
                 {formatDurationMs(journey.durationMs)}
               </span>
             </div>
             <div>
-              <span className="text-slate-500 dark:text-slate-400">Avg Speed: </span>
+              <span className="w3d-muted text-slate-500 dark:text-slate-400">Avg Speed: </span>
               <span className="font-mono font-semibold text-slate-900 dark:text-white">
                 {formatSpeed(journey.averageSpeedMps, unit)}
               </span>
             </div>
             <div>
-              <span className="text-slate-500 dark:text-slate-400">GPS Samples: </span>
+              <span className="w3d-muted text-slate-500 dark:text-slate-400">GPS Samples: </span>
               <span className="font-mono font-semibold text-slate-900 dark:text-white">
                 {journey.sampleCount}
               </span>
               {journey.filteredPointCount < journey.sampleCount && (
-                <span className="ml-1 text-[11px] text-slate-500 dark:text-slate-400">
+                <span className="w3d-muted ml-1 text-[11px] text-slate-500 dark:text-slate-400">
                   ({journey.filteredPointCount} plotted)
                 </span>
               )}
@@ -432,9 +432,9 @@ export const JourneyDetailsScreen: React.FC<JourneyDetailsScreenProps> = ({
               />
             </div>
           ) : (
-            <div className="px-3.5 py-2 rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
-              <Info className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-              <span>Click or tap anywhere along the blue route to inspect its timestamp.</span>
+            <div className="w3d-card px-3.5 py-2 rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+              <Info className="w3d-accent-icon w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+              <span className="w3d-muted">Click or tap anywhere along the blue route to inspect its timestamp.</span>
             </div>
           )}
         </div>

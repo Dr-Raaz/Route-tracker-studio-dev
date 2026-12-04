@@ -251,6 +251,9 @@ export default function App() {
       pendingLocationRequestCount={notifications.pendingLocationRequestCount}
       hasActiveLocationSharing={notifications.hasActiveLocationSharing}
       theme={settings.theme}
+      visualTheme={settings.visualTheme}
+      design3Background={settings.design3Background}
+      design3Surface={settings.design3Surface}
       onNavigate={handleNavigate}
       onToggleTheme={handleToggleTheme}
     >

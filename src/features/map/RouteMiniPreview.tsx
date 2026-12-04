@@ -12,7 +12,7 @@ export const RouteMiniPreview: React.FC<RouteMiniPreviewProps> = ({
   if (!coordinates || coordinates.length < 2) {
     return (
       <div
-        className={`flex items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800/70 text-slate-400 dark:text-slate-500 ${className}`}
+        className={`w3d-mini-preview flex items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800/70 text-slate-400 dark:text-slate-500 ${className}`}
         aria-hidden="true"
       >
         <svg viewBox="0 0 64 64" className="w-8 h-8" fill="none">
@@ -67,12 +67,13 @@ export const RouteMiniPreview: React.FC<RouteMiniPreviewProps> = ({
 
   return (
     <div
-      className={`rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/60 overflow-hidden ${className}`}
+      className={`w3d-mini-preview rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/60 overflow-hidden ${className}`}
       aria-hidden="true"
     >
       <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-full">
         <path
           d={pathData}
+          className="w3d-mini-preview-path"
           fill="none"
           stroke="#2563EB"
           strokeWidth="2.5"

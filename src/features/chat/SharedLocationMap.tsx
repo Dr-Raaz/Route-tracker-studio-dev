@@ -525,15 +525,15 @@ export function SharedLocationMap({
   };
 
   return (
-    <section className="fixed inset-0 z-[120] bg-slate-100 dark:bg-slate-950 flex flex-col" data-testid="shared-location-map">
-      <div aria-hidden="true" className="pointer-events-none absolute top-0 left-0 right-0 z-30 h-[10mm] min-h-[10mm] bg-[linear-gradient(to_bottom,rgba(51,65,85,0.35)_0%,rgba(51,65,85,0.35)_50%,transparent_100%)] dark:bg-[linear-gradient(to_bottom,rgba(30,41,59,0.45)_0%,rgba(30,41,59,0.45)_50%,transparent_100%)] backdrop-blur-xl shadow-[0_3px_14px_rgba(15,23,42,0.08)]" />
+    <section className="w3d-screen fixed inset-0 z-[120] bg-slate-100 dark:bg-slate-950 flex flex-col" data-testid="shared-location-map">
+      <div aria-hidden="true" className="w3d-mobile-fade pointer-events-none absolute top-0 left-0 right-0 z-30 h-[10mm] min-h-[10mm] bg-[linear-gradient(to_bottom,rgba(51,65,85,0.35)_0%,rgba(51,65,85,0.35)_50%,transparent_100%)] dark:bg-[linear-gradient(to_bottom,rgba(30,41,59,0.45)_0%,rgba(30,41,59,0.45)_50%,transparent_100%)] backdrop-blur-xl shadow-[0_3px_14px_rgba(15,23,42,0.08)]" />
       <header className="relative z-20 shrink-0 px-3 pt-[calc(10mm+8px)] pb-2 flex items-center gap-2">
-        <button type="button" onClick={onBack} aria-label="Back to conversation" className="w-11 h-11 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white/90 dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0">
+        <button type="button" onClick={onBack} aria-label="Back to conversation" className="w3d-btn-pill w-11 h-11 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white/90 dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0">
           <ArrowLeft className="w-5 h-5" />
         </button>
-        <div className="min-w-0 min-h-[46px] flex-1 px-3.5 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex flex-col justify-center">
+        <div className="w3d-card-pill min-w-0 min-h-[46px] flex-1 px-3.5 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex flex-col justify-center">
           <h2 className="text-[13px] font-semibold text-slate-900 dark:text-white leading-tight">Shared live map</h2>
-          <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">You and {peerName}</p>
+          <p className="w3d-muted text-[10px] text-slate-500 dark:text-slate-400 truncate">You and {peerName}</p>
         </div>
         <button
           type="button"
@@ -542,7 +542,7 @@ export function SharedLocationMap({
             if (!onEndLocationShare || isEnding) return;
             setPendingConfirm({ kind: 'end_sharing' });
           }}
-          className="shrink-0 min-h-[42px] px-3.5 rounded-full bg-gradient-to-br from-rose-100/90 via-rose-200/65 to-white/35 dark:from-rose-500/30 dark:via-rose-600/20 dark:to-white/5 backdrop-blur-2xl border border-rose-300/75 dark:border-rose-300/30 shadow-[0_8px_24px_rgba(225,29,72,0.18),inset_0_1px_0_rgba(255,255,255,0.8)] text-rose-800 dark:text-rose-100 hover:from-rose-200/95 hover:via-rose-300/70 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition-all inline-flex items-center justify-center gap-1.5"
+          className="w3d-btn-danger-soft shrink-0 min-h-[42px] px-3.5 rounded-full bg-gradient-to-br from-rose-100/90 via-rose-200/65 to-white/35 dark:from-rose-500/30 dark:via-rose-600/20 dark:to-white/5 backdrop-blur-2xl border border-rose-300/75 dark:border-rose-300/30 shadow-[0_8px_24px_rgba(225,29,72,0.18),inset_0_1px_0_rgba(255,255,255,0.8)] text-rose-800 dark:text-rose-100 hover:from-rose-200/95 hover:via-rose-300/70 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition-all inline-flex items-center justify-center gap-1.5"
           aria-label="End location sharing"
           data-testid="end-location-sharing-btn"
         >
@@ -551,7 +551,7 @@ export function SharedLocationMap({
         </button>
       </header>
 
-      <div className="relative flex-1 min-h-0 overflow-hidden bg-slate-100 dark:bg-slate-900">
+      <div className="w3d-map-well relative flex-1 min-h-0 overflow-hidden bg-slate-100 dark:bg-slate-900">
         <div
           aria-hidden="true"
           className="absolute inset-0 pointer-events-none opacity-40 dark:opacity-20 bg-[linear-gradient(to_right,rgba(148,163,184,0.22)_1px,transparent_1px),linear-gradient(to_bottom,rgba(148,163,184,0.22)_1px,transparent_1px)] bg-[length:36px_36px]"
@@ -562,25 +562,25 @@ export function SharedLocationMap({
         {(permissionStatus === 'denied' || permissionStatus === 'approximate' || isOffline || tilesUnavailable) && (
           <div className="absolute top-3 left-3 right-16 z-10 space-y-2 pointer-events-none">
             {permissionStatus === 'denied' && (
-              <div role="status" className="p-2.5 rounded-xl bg-rose-50/95 dark:bg-rose-950/90 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100 shadow-md">
+              <div role="status" className="w3d-status-danger p-2.5 rounded-xl bg-rose-50/95 dark:bg-rose-950/90 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100 shadow-md">
                 Location permission is blocked. Enable Location access in your device or browser settings to share your position.
               </div>
             )}
             {permissionStatus === 'approximate' && (
-              <div role="status" className="p-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 shadow-md">
+              <div role="status" className="w3d-status-warning p-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 shadow-md">
                 Approximate location is enabled. Your friend may see a less precise position. Enable Precise location in Android app permissions for better accuracy.
               </div>
             )}
             {(isOffline || tilesUnavailable) && (
-              <div role="status" className="p-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 flex items-center gap-2 shadow-md">
+              <div role="status" className="w3d-status-warning p-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 flex items-center gap-2 shadow-md">
                 <WifiOff className="w-4 h-4 shrink-0" />
                 <span>{isOffline ? 'You appear to be offline. Waiting for connection to resume live updates.' : 'Map tiles unavailable. Location coordinates may still update.'}</span>
               </div>
             )}
           </div>
         )}
-        <button type="button" onClick={fitAll} className="absolute right-3 top-3 z-10 w-11 h-11 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-md flex items-center justify-center" aria-label="Fit all shared locations">
-          <Crosshair className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+        <button type="button" onClick={fitAll} className="w3d-map-btn absolute right-3 top-3 z-10 w-11 h-11 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-md flex items-center justify-center" aria-label="Fit all shared locations">
+          <Crosshair className="w3d-accent-icon w-5 h-5 text-blue-600 dark:text-blue-400" />
         </button>
         {locations.length === 0 && (() => {
           const overlay = deriveSharedLocationOverlayNotice({
@@ -591,24 +591,24 @@ export function SharedLocationMap({
           });
           return (
             <div
-              className="absolute inset-x-5 top-1/2 -translate-y-1/2 z-10 mx-auto max-w-xs p-4 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-white/10 shadow-xl text-center"
+              className="w3d-card absolute inset-x-5 top-1/2 -translate-y-1/2 z-10 mx-auto max-w-xs p-4 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-white/10 shadow-xl text-center"
               data-testid="shared-map-empty-overlay"
             >
               {overlay.tone === 'loading' ? (
-                <Loader2 className="w-6 h-6 animate-spin mx-auto text-blue-600" />
+                <Loader2 className="w3d-accent-icon w-6 h-6 animate-spin mx-auto text-blue-600" />
               ) : (
                 <MapPin
                   className={`w-6 h-6 mx-auto ${
-                    overlay.tone === 'error' ? 'text-rose-500' : 'text-slate-400'
+                    overlay.tone === 'error' ? 'w3d-danger-icon text-rose-500' : 'w3d-muted text-slate-400'
                   }`}
                 />
               )}
               <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">{overlay.title}</p>
-              <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{overlay.description}</p>
+              <p className="w3d-muted mt-1 text-xs text-slate-600 dark:text-slate-300">{overlay.description}</p>
               {overlay.details.length > 1 && (
                 <div className="mt-1.5 space-y-1">
                   {overlay.details.slice(1).map((detail) => (
-                    <p key={detail} className="text-[11px] text-rose-600 dark:text-rose-300">
+                    <p key={detail} className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">
                       {detail}
                     </p>
                   ))}
@@ -619,18 +619,18 @@ export function SharedLocationMap({
         })()}
       </div>
 
-      <footer className="shrink-0 p-3 pb-[max(12px,env(safe-area-inset-bottom))] bg-white/90 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200 dark:border-white/10 space-y-2">
+      <footer className="w3d-topbar w3d-topbar-footer shrink-0 p-3 pb-[max(12px,env(safe-area-inset-bottom))] bg-white/90 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200 dark:border-white/10 space-y-2">
         <div className="grid grid-cols-3 gap-2">
-          <button type="button" disabled={!ownLocation || !peerLocation} onClick={() => setShowRoute((value) => !value)} className="min-h-11 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/90 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"><Route className="w-4 h-4" />{routeLoading ? 'Routing…' : showRoute ? 'Hide route' : 'Show route'}</button>
-          <button type="button" disabled={!onSetLocationPaused} onClick={() => void onSetLocationPaused?.(!isOwnLocationPaused)} className="min-h-11 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/90 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50">{isOwnLocationPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}{isOwnLocationPaused ? 'Continue' : 'Pause'}</button>
-          <button type="button" onClick={openMapChat} className="relative min-h-11 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5"><MessageCircle className="w-4 h-4" />Chat{unreadChatCount > 0 && <span className="absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-rose-600 text-white text-[10px] leading-5 text-center shadow-md">{unreadChatCount > 99 ? '99+' : unreadChatCount}</span>}</button>
+          <button type="button" disabled={!ownLocation || !peerLocation} onClick={() => setShowRoute((value) => !value)} className="w3d-status-info min-h-11 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/90 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"><Route className="w-4 h-4" />{routeLoading ? 'Routing…' : showRoute ? 'Hide route' : 'Show route'}</button>
+          <button type="button" disabled={!onSetLocationPaused} onClick={() => void onSetLocationPaused?.(!isOwnLocationPaused)} className="w3d-status-warning min-h-11 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/90 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50">{isOwnLocationPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}{isOwnLocationPaused ? 'Continue' : 'Pause'}</button>
+          <button type="button" onClick={openMapChat} className="w3d-status-success relative min-h-11 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5"><MessageCircle className="w-4 h-4" />Chat{unreadChatCount > 0 && <span className="w3d-badge-danger absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-rose-600 text-white text-[10px] leading-5 text-center shadow-md">{unreadChatCount > 99 ? '99+' : unreadChatCount}</span>}</button>
         </div>
-        {routeError && <p role="status" className="text-[11px] text-rose-600 dark:text-rose-300">{routeError}</p>}
-        {routeSummary && showRoute && <p className="text-[10px] text-slate-500 dark:text-slate-400">{routeSummary} · shortest among returned road alternatives</p>}
-        {pauseStates[`${session.sessionId}:${session.peerUserId}`] && <p className="text-[10px] text-amber-700 dark:text-amber-300">{peerName} paused location updates. Their last position remains visible.</p>}
+        {routeError && <p role="status" className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">{routeError}</p>}
+        {routeSummary && showRoute && <p className="w3d-muted text-[10px] text-slate-500 dark:text-slate-400">{routeSummary} · shortest among returned road alternatives</p>}
+        {pauseStates[`${session.sessionId}:${session.peerUserId}`] && <p className="w3d-warning-text text-[10px] text-amber-700 dark:text-amber-300">{peerName} paused location updates. Their last position remains visible.</p>}
         <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-xl p-2.5 bg-blue-50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900/60 min-w-0">
-            <p className="text-[11px] font-semibold text-blue-800 dark:text-blue-200 truncate">You</p>
+          <div className="w3d-status-info rounded-xl p-2.5 bg-blue-50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900/60 min-w-0">
+            <p className="w3d-info-text text-[11px] font-semibold text-blue-800 dark:text-blue-200 truncate">You</p>
             <LocationFreshnessText
               capturedAt={ownLocation?.capturedAt}
               pausedText={isOwnLocationPaused ? 'Paused · last position' : undefined}
@@ -647,11 +647,11 @@ export function SharedLocationMap({
                           ? 'Acquiring GPS…'
                           : 'No location yet'
               }
-              className="text-[10px] text-blue-700/80 dark:text-blue-300/80 truncate"
+              className="w3d-info-text text-[10px] text-blue-700/80 dark:text-blue-300/80 truncate opacity-90"
             />
           </div>
-          <div className="rounded-xl p-2.5 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-100 dark:border-emerald-900/60 min-w-0">
-            <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 truncate">{peerName}</p>
+          <div className="w3d-status-success rounded-xl p-2.5 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-100 dark:border-emerald-900/60 min-w-0">
+            <p className="w3d-success-text text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 truncate">{peerName}</p>
             <LocationFreshnessText
               capturedAt={peerLocation?.capturedAt}
               fallbackText={
@@ -661,71 +661,71 @@ export function SharedLocationMap({
                     ? 'No peer coordinates yet'
                     : 'Waiting for their GPS…'
               }
-              className="text-[10px] text-emerald-700/80 dark:text-emerald-300/80 truncate"
+              className="w3d-success-text text-[10px] text-emerald-700/80 dark:text-emerald-300/80 truncate opacity-90"
             />
           </div>
         </div>
         {(diagnostics.gpsError || diagnostics.publishError || diagnostics.retrievalError || diagnostics.pauseError) ? (
           <div role="status" className="space-y-1" data-testid="shared-map-stage-errors">
             {diagnostics.gpsError && (
-              <p className="text-[11px] text-rose-600 dark:text-rose-300">
+              <p className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">
                 GPS: {diagnostics.gpsError.message}
                 {diagnostics.gpsError.diagnosticTag ? ` (${diagnostics.gpsError.diagnosticTag})` : ''}
               </p>
             )}
             {diagnostics.publishError && (
-              <p className="text-[11px] text-rose-600 dark:text-rose-300">
+              <p className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">
                 Upload: {diagnostics.publishError.message}
                 {diagnostics.publishError.diagnosticTag ? ` (${diagnostics.publishError.diagnosticTag})` : ''}
               </p>
             )}
             {diagnostics.retrievalError && (
-              <p className="text-[11px] text-rose-600 dark:text-rose-300">
+              <p className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">
                 Fetch: {diagnostics.retrievalError.message}
                 {diagnostics.retrievalError.diagnosticTag ? ` (${diagnostics.retrievalError.diagnosticTag})` : ''}
               </p>
             )}
             {diagnostics.pauseError && (
-              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+              <p className="w3d-warning-text text-[11px] text-amber-700 dark:text-amber-300">
                 Pause sync: {diagnostics.pauseError.message}
                 {diagnostics.pauseError.diagnosticTag ? ` (${diagnostics.pauseError.diagnosticTag})` : ''}
               </p>
             )}
           </div>
         ) : (
-          error && <p role="status" className="text-[11px] text-rose-600 dark:text-rose-300">{error}</p>
+          error && <p role="status" className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">{error}</p>
         )}
       </footer>
       <div
         aria-hidden={!chatOpen}
-        className={`fixed inset-0 z-[140] bg-slate-950/10 flex items-end justify-center p-2 transition-opacity duration-300 ease-out ${chatOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+        className={`w3d-modal-backdrop fixed inset-0 z-[140] bg-slate-950/10 flex items-end justify-center p-2 transition-opacity duration-300 ease-out ${chatOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
         onMouseDown={(event) => {
           if (event.target === event.currentTarget) setChatOpen(false);
         }}
       >
         <section
-          className={`relative w-full max-w-4xl h-[min(62dvh,520px)] min-h-[320px] rounded-3xl overflow-hidden bg-white/80 dark:bg-slate-950/80 border border-white/70 dark:border-white/10 shadow-2xl origin-bottom transition-[opacity,transform] duration-300 ease-out ${chatOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-5 scale-[0.97]'}`}
+          className={`w3d-card relative w-full max-w-4xl h-[min(62dvh,520px)] min-h-[320px] rounded-3xl overflow-hidden bg-white/80 dark:bg-slate-950/80 border border-white/70 dark:border-white/10 shadow-2xl origin-bottom transition-[opacity,transform] duration-300 ease-out ${chatOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-5 scale-[0.97]'}`}
           data-testid="shared-map-chat-popup"
         >
           {renderChatContent
             ? renderChatContent(() => setChatOpen(false))
             : (
               <>
-                <header className="px-4 py-3 border-b border-slate-200 dark:border-white/10 flex items-center gap-2">
-                  <MessageCircle className="w-4 h-4 text-blue-500" />
+                <header className="w3d-divider-bottom px-4 py-3 border-b border-slate-200 dark:border-white/10 flex items-center gap-2">
+                  <MessageCircle className="w3d-accent-icon w-4 h-4 text-blue-500" />
                   <strong className="text-sm flex-1">Chat · {peerName}</strong>
-                  <button type="button" onClick={() => setChatOpen(false)} aria-label="Close chat"><X className="w-5 h-5" /></button>
+                  <button type="button" onClick={() => setChatOpen(false)} aria-label="Close chat" className="w3d-btn-ghost p-1 rounded-lg"><X className="w-5 h-5" /></button>
                 </header>
                 <div ref={chatListRef} className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
                   {conversationMessages.map((message) => (
                     <div key={message.id} className={`flex flex-col ${message.senderId === currentUserId ? 'items-end' : 'items-start'}`}>
-                      <div className="max-w-[85%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words bg-slate-100 dark:bg-slate-800">{message.body}</div>
+                      <div className="w3d-chat-bubble-received max-w-[85%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words bg-slate-100 dark:bg-slate-800">{message.body}</div>
                     </div>
                   ))}
                 </div>
-                <form onSubmit={(event) => void submitChat(event)} className="p-3 border-t border-slate-200 dark:border-white/10 flex gap-2">
-                  <input value={chatDraft} onChange={(event) => setChatDraft(event.target.value)} maxLength={MESSAGE_MAX_LENGTH} placeholder={`Message ${peerName}`} className="flex-1 min-w-0 min-h-[42px] rounded-full px-4 text-sm bg-white/75 dark:bg-slate-900/75" />
-                  <button type="submit" disabled={!chatDraft.trim() || isSending} aria-label="Send message" className="w-10 h-10 rounded-full bg-blue-600 text-white flex items-center justify-center disabled:opacity-50"><Send className="w-4 h-4" /></button>
+                <form onSubmit={(event) => void submitChat(event)} className="w3d-divider-top p-3 border-t border-slate-200 dark:border-white/10 flex gap-2">
+                  <input value={chatDraft} onChange={(event) => setChatDraft(event.target.value)} maxLength={MESSAGE_MAX_LENGTH} placeholder={`Message ${peerName}`} className="w3d-input flex-1 min-w-0 min-h-[42px] rounded-full px-4 text-sm bg-white/75 dark:bg-slate-900/75" />
+                  <button type="submit" disabled={!chatDraft.trim() || isSending} aria-label="Send message" className="w3d-btn-primary w-10 h-10 rounded-full bg-blue-600 text-white flex items-center justify-center disabled:opacity-50"><Send className="w-4 h-4" /></button>
                 </form>
               </>
             )}

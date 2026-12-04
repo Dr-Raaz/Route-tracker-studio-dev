@@ -6,11 +6,13 @@ import {
   CircleUserRound,
   LogOut,
   MapPin,
+  Palette,
   Pencil,
   Settings as SettingsIcon,
   ShieldCheck,
 } from 'lucide-react';
 import { SettingsScreen } from '../settings/SettingsScreen';
+import { AppearanceThemeSettings } from '../settings/AppearanceThemeSettings';
 import { ProfileAuthCard } from './ProfileAuthCard';
 import { ProfileEditor } from './ProfileEditor';
 import type { UsernameAvailabilityResult } from '../../services/auth/authService';
@@ -21,7 +23,7 @@ import type { AppSettings } from '../../types/settings';
 import { formatDateShort } from '../../utils/format';
 import { isNativeAndroidApp } from '../../utils/platform';
 
-type ProfileSection = 'overview' | 'settings' | 'privacy' | 'sharing' | 'notifications';
+type ProfileSection = 'overview' | 'settings' | 'theme' | 'privacy' | 'sharing' | 'notifications';
 
 interface MyProfileScreenProps {
   settings: AppSettings;
@@ -48,20 +50,20 @@ const PreferenceRow: React.FC<{
   description: string;
   onClick: () => void;
 }> = ({ icon: Icon, title, description, onClick }) => (
-  <button type="button" onClick={onClick} className="w-full min-h-[64px] px-3 py-2.5 flex items-center gap-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
-    <span className="w-8 h-8 rounded-xl bg-blue-50/80 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+  <button type="button" onClick={onClick} className="w3d-list-row w-full min-h-[64px] px-3 py-2.5 flex items-center gap-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
+    <span className="w3d-icon-badge w-8 h-8 rounded-xl bg-blue-50/80 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
       <Icon className="w-4 h-4" />
     </span>
     <span className="min-w-0 flex-1">
       <span className="block text-sm font-semibold text-slate-900 dark:text-white">{title}</span>
-      <span className="block mt-0.5 text-xs text-slate-500 dark:text-slate-400">{description}</span>
+      <span className="w3d-muted block mt-0.5 text-xs text-slate-500 dark:text-slate-400">{description}</span>
     </span>
-    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+    <ChevronRight className="w3d-muted w-4 h-4 text-slate-400 shrink-0" />
   </button>
 );
 
 function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpdateSettings }: {
-  section: Exclude<ProfileSection, 'overview' | 'settings'>;
+  section: Exclude<ProfileSection, 'overview' | 'settings' | 'theme'>;
   onBack: () => void;
   permissionStatus: GpsPermissionStatus;
   settings: AppSettings;
@@ -88,29 +90,29 @@ function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpda
   const soundsEnabled = !settings.muteNotificationSounds;
 
   return (
-    <div className="h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950" data-testid={`profile-${section}-screen`}>
+    <div className="w3d-screen h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950" data-testid={`profile-${section}-screen`}>
       <div className="max-w-3xl mx-auto px-3 sm:px-6 pt-[10mm] pb-4 md:py-7 space-y-4">
         <div>
-          <button type="button" onClick={onBack} className="mb-2 min-h-[36px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors">
+          <button type="button" onClick={onBack} className="w3d-btn-ghost mb-2 min-h-[36px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors">
             <ArrowLeft className="w-4 h-4" />
             <span>Back to My Profile</span>
           </button>
           <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">{content.title}</h1>
-          <p className="mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">{content.description}</p>
+          <p className="w3d-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">{content.description}</p>
         </div>
 
-        <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 space-y-3">
+        <section className="w3d-card rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 space-y-3">
           <div className="flex items-center gap-2">
-            <Icon className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <Icon className="w3d-accent-icon w-4 h-4 text-blue-600 dark:text-blue-400" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{section === 'privacy' ? 'Device location permission' : section === 'sharing' ? 'Sharing status' : 'Notification preferences'}</h2>
           </div>
           {section === 'privacy' && (
             <>
               <div className="flex items-center justify-between gap-4 py-2">
-                <span className="text-xs text-slate-600 dark:text-slate-400">Device location permission</span>
+                <span className="w3d-muted text-xs text-slate-600 dark:text-slate-400">Device location permission</span>
                 <span className="text-xs font-medium capitalize text-slate-800 dark:text-slate-100">{permissionStatus}</span>
               </div>
-              <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">Wayline GPS requests location only when you tap locate, start recording a journey, or participate in an accepted live location-sharing session. Browser or Android permission controls are managed by your device settings.</p>
+              <p className="w3d-muted text-xs leading-relaxed text-slate-500 dark:text-slate-400">Wayline GPS requests location only when you tap locate, start recording a journey, or participate in an accepted live location-sharing session. Browser or Android permission controls are managed by your device settings.</p>
             </>
           )}
           {section === 'sharing' && (
@@ -118,7 +120,7 @@ function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpda
               <p>
                 Opt-in live location sharing with connected friends is available inside any friend&apos;s Chat conversation. No friend can see your position unless you send or accept a sharing request, and you can pause or end an active session at any time.
               </p>
-              <p className="text-slate-500 dark:text-slate-400">
+              <p className="w3d-muted text-slate-500 dark:text-slate-400">
                 {isNativeAndroidApp()
                   ? 'Live coordinates are cleared automatically when a session ends or expires. Recorded journeys remain stored locally on this device via the native Android tracking service and local storage (cloud route sync is not enabled in this version).'
                   : 'Live coordinates are cleared automatically when a session ends or expires. Recorded journeys remain stored locally on this device (cloud route sync is not enabled in this version; background GPS service runs on the native Android app).'}
@@ -129,7 +131,7 @@ function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpda
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-1">
               <div className="space-y-1">
                 <p className="text-xs font-semibold text-slate-900 dark:text-white">Notification Sounds</p>
-                <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                <p className="w3d-muted text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                   Play distinct subtle chimes for incoming chat messages and new friend requests. Visual indicators in navigation remain active when sounds are muted.
                 </p>
               </div>
@@ -142,8 +144,8 @@ function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpda
                 onClick={() => onUpdateSettings({ muteNotificationSounds: soundsEnabled })}
                 className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   soundsEnabled
-                    ? 'bg-blue-600 hover:bg-blue-700 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
+                    ? 'w3d-btn-primary bg-blue-600 hover:bg-blue-700 text-white'
+                    : 'w3d-btn-secondary bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
                 }`}
               >
                 {soundsEnabled ? 'Sounds: ON' : 'Sounds: Muted'}
@@ -192,6 +194,24 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
     );
   }
 
+  if (section === 'theme') {
+    return (
+      <div className="w3d-screen h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950" data-testid="profile-theme-screen">
+        <div className="max-w-3xl mx-auto px-3 sm:px-6 pt-[10mm] pb-4 md:py-7 space-y-4">
+          <div>
+            <button type="button" onClick={() => setSection('overview')} className="w3d-btn-ghost mb-2 min-h-[36px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors">
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back to My Profile</span>
+            </button>
+            <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">Appearance / Theme</h1>
+            <p className="w3d-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">Choose between the Liquid Glass and 3D Theme systems.</p>
+          </div>
+          <AppearanceThemeSettings settings={settings} onUpdateSettings={onUpdateSettings} />
+        </div>
+      </div>
+    );
+  }
+
   if (section !== 'overview') {
     return (
       <ProfileSubsection
@@ -211,29 +231,29 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
   };
 
   return (
-    <div className="h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950" data-testid="my-profile-screen">
+    <div className="w3d-screen h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950" data-testid="my-profile-screen">
       <div className="max-w-3xl mx-auto px-3 sm:px-6 pt-[10mm] pb-4 md:py-7 space-y-4">
         <div>
           <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">My Profile</h1>
-          <p className="mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">Your account and app preferences.</p>
+          <p className="w3d-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">Your account and app preferences.</p>
         </div>
 
         {auth.phase === 'configuration-error' && (
-          <div role="alert" className="px-3 py-2.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-sm text-rose-900 dark:text-rose-100" data-testid="auth-configuration-error">
+          <div role="alert" className="w3d-status-danger px-3 py-2.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-sm text-rose-900 dark:text-rose-100" data-testid="auth-configuration-error">
             {auth.error}
           </div>
         )}
 
         {auth.phase === 'loading' && (
-          <div role="status" className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-xl border border-white/70 dark:border-white/10 p-3.5 text-sm shadow-md text-slate-600 dark:text-slate-400">
+          <div role="status" className="w3d-card rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-xl border border-white/70 dark:border-white/10 p-3.5 text-sm shadow-md text-slate-600 dark:text-slate-400">
             Restoring your sign-in and profile…
           </div>
         )}
 
         {auth.phase === 'error' && auth.userId && (
-          <div className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 p-3.5 space-y-2.5 shadow-lg">
-            <div role="alert" className="text-sm text-rose-800 dark:text-rose-200">{auth.error}</div>
-            <button type="button" disabled={authBusy} onClick={() => void onRetryProfileLoad()} className="min-h-[40px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors">Retry profile load</button>
+          <div className="w3d-card rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 p-3.5 space-y-2.5 shadow-lg">
+            <div role="alert" className="w3d-danger-text text-sm text-rose-800 dark:text-rose-200">{auth.error}</div>
+            <button type="button" disabled={authBusy} onClick={() => void onRetryProfileLoad()} className="w3d-btn-secondary min-h-[40px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors">Retry profile load</button>
           </div>
         )}
 
@@ -254,47 +274,47 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
         )}
 
         {auth.phase !== 'loading' && auth.phase !== 'configuration-error' && auth.phase !== 'profile-setup' && auth.phase !== 'error' && auth.phase !== 'authenticated' && (
-          <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 sm:p-4">
+          <section className="w3d-card rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 sm:p-4">
           <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-            <div className="w-14 h-14 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900 flex items-center justify-center shrink-0" aria-label="Profile picture not set">
+            <div className="w3d-icon-badge w-14 h-14 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900 flex items-center justify-center shrink-0" aria-label="Profile picture not set">
               <CircleUserRound className="w-9 h-9" />
             </div>
             <div className="min-w-0 flex-1">
               <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Local profile</h2>
-              <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">No account is connected</p>
+              <p className="w3d-muted mt-0.5 text-sm text-slate-500 dark:text-slate-400">No account is connected</p>
             </div>
-            <span className="text-xs text-slate-500 dark:text-slate-400">Local only</span>
+            <span className="w3d-muted text-xs text-slate-500 dark:text-slate-400">Local only</span>
           </div>
           <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 gap-4 border-t border-slate-100 dark:border-slate-800 pt-4">
-            <div><p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Display name</p><p className="mt-1 text-sm text-slate-700 dark:text-slate-200">Not set</p></div>
-            <div><p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Username</p><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Available with accounts</p></div>
-            <div><p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Email</p><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Not connected</p></div>
+            <div><p className="w3d-muted text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Display name</p><p className="mt-1 text-sm text-slate-700 dark:text-slate-200">Not set</p></div>
+            <div><p className="w3d-muted text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Username</p><p className="w3d-muted mt-1 text-sm text-slate-500 dark:text-slate-400">Available with accounts</p></div>
+            <div><p className="w3d-muted text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Email</p><p className="w3d-muted mt-1 text-sm text-slate-500 dark:text-slate-400">Not connected</p></div>
           </div>
           </section>
         )}
 
         {auth.phase === 'authenticated' && auth.profile && !isEditingProfile && (
           <>
-            <section className="rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 sm:p-4">
+            <section className="w3d-card rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 sm:p-4">
               <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-                <div className="w-14 h-14 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900 flex items-center justify-center shrink-0" aria-label="Profile picture not set">
+                <div className="w3d-icon-badge w-14 h-14 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900 flex items-center justify-center shrink-0" aria-label="Profile picture not set">
                   <CircleUserRound className="w-9 h-9" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <h2 className="text-lg font-semibold text-slate-900 dark:text-white">{auth.profile.display_name || auth.profile.username}</h2>
-                  <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">@{auth.profile.username}</p>
+                  <p className="w3d-muted mt-0.5 text-sm text-slate-500 dark:text-slate-400">@{auth.profile.username}</p>
                 </div>
-                <button type="button" onClick={() => { onClearAuthError?.(); setIsEditingProfile(true); }} className="min-h-[40px] px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center justify-center gap-2 transition-colors">
+                <button type="button" onClick={() => { onClearAuthError?.(); setIsEditingProfile(true); }} className="w3d-btn-secondary min-h-[40px] px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center justify-center gap-2 transition-colors">
                   <Pencil className="w-3.5 h-3.5" />
                   Edit Profile
                 </button>
               </div>
               <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 border-t border-slate-100 dark:border-slate-800 pt-4">
-                <div><p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Display name</p><p className="mt-1 text-sm text-slate-700 dark:text-slate-200">{auth.profile.display_name || 'Not set'}</p></div>
-                <div><p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Username</p><p className="mt-1 text-sm text-slate-700 dark:text-slate-200">@{auth.profile.username}</p></div>
-                <div><p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Email</p><p className="mt-1 text-sm text-slate-700 dark:text-slate-200 break-all">{auth.email || 'Verified account'}</p></div>
+                <div><p className="w3d-muted text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Display name</p><p className="mt-1 text-sm text-slate-700 dark:text-slate-200">{auth.profile.display_name || 'Not set'}</p></div>
+                <div><p className="w3d-muted text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Username</p><p className="mt-1 text-sm text-slate-700 dark:text-slate-200">@{auth.profile.username}</p></div>
+                <div><p className="w3d-muted text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Email</p><p className="mt-1 text-sm text-slate-700 dark:text-slate-200 break-all">{auth.email || 'Verified account'}</p></div>
                 <div>
-                  <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Profile created</p>
+                  <p className="w3d-muted text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Profile created</p>
                   <p className="mt-1 text-sm text-slate-700 dark:text-slate-200">
                     {Number.isFinite(Date.parse(auth.profile.created_at))
                       ? formatDateShort(Date.parse(auth.profile.created_at))
@@ -303,26 +323,32 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
                 </div>
               </div>
             </section>
-            {auth.error && <div role="alert" className="px-3 py-2.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-sm text-rose-900 dark:text-rose-100">{auth.error}</div>}
+            {auth.error && <div role="alert" className="w3d-status-danger px-3 py-2.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/60 backdrop-blur-xl border border-rose-200/70 dark:border-rose-800/60 text-sm text-rose-900 dark:text-rose-100">{auth.error}</div>}
           </>
         )}
 
-        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden" aria-label="Profile and application settings">
-          <PreferenceRow icon={SettingsIcon} title="Settings" description="Map theme, units, local journeys, and GPX data" onClick={() => setSection('settings')} />
+        <section className="w3d-card rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden" aria-label="Profile and application settings">
+          <PreferenceRow
+            icon={Palette}
+            title="Appearance / Theme"
+            description={settings.visualTheme === '3d' ? '3D Theme (Soft Neumorphism)' : 'Liquid Glass (Default)'}
+            onClick={() => setSection('theme')}
+          />
+          <PreferenceRow icon={SettingsIcon} title="Settings" description="Appearance, map theme, units, and local GPX data" onClick={() => setSection('settings')} />
           <PreferenceRow icon={ShieldCheck} title="Privacy & Permissions" description="Device location permission and privacy information" onClick={() => setSection('privacy')} />
           <PreferenceRow icon={MapPin} title="Location Sharing Settings" description="Opt-in friend chat sharing and local route privacy" onClick={() => setSection('sharing')} />
           <PreferenceRow icon={Bell} title="Notifications" description="Notification sounds and alert preferences" onClick={() => setSection('notifications')} />
         </section>
 
-        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <section className="w3d-card rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <LogOut className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+            <LogOut className="w3d-muted w-4 h-4 text-slate-500 dark:text-slate-400" />
             <div>
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">Log Out</p>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{auth.userId ? 'Sign out of this Route Tracker account.' : 'No account is signed in on this device.'}</p>
+              <p className="w3d-muted mt-0.5 text-xs text-slate-500 dark:text-slate-400">{auth.userId ? 'Sign out of this Route Tracker account.' : 'No account is signed in on this device.'}</p>
             </div>
           </div>
-          <button type="button" disabled={!auth.userId || authBusy || auth.phase === 'configuration-error'} onClick={() => void onSignOut()} className="min-h-[40px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors">{authBusy ? 'Working…' : auth.userId ? 'Log Out' : 'Unavailable'}</button>
+          <button type="button" disabled={!auth.userId || authBusy || auth.phase === 'configuration-error'} onClick={() => void onSignOut()} className="w3d-btn-secondary min-h-[40px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors">{authBusy ? 'Working…' : auth.userId ? 'Log Out' : 'Unavailable'}</button>
         </section>
       </div>
     </div>
