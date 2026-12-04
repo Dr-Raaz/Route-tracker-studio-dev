@@ -2,7 +2,6 @@ import React, { useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
-  FlaskConical,
   HardDrive,
   ShieldCheck,
   Smartphone,
@@ -200,43 +199,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               }`}
             >
               {!settings.muteNotificationSounds ? 'Sounds: ON' : 'Sounds: Muted'}
-            </button>
-          </div>
-        </section>
-
-        {/* Development-Only GPS Test Mode */}
-        <section className="w3d-card rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <FlaskConical className="w3d-warning-icon w-4 h-4 text-amber-600 dark:text-amber-400" />
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Development GPS Test Mode
-                </h2>
-              </div>
-              <p className="w3d-muted text-xs text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-                For testing when real GPS hardware is unavailable. Emits a predefined coastal sample route with 5-second spaced timestamps. Recordings created in this mode are explicitly tagged as Development Test Routes.
-              </p>
-              {isRecording && (
-                <p className="w3d-warning-text text-xs text-amber-700 dark:text-amber-400 font-medium">
-                  Stop the active tracking session before changing GPS provider mode.
-                </p>
-              )}
-            </div>
-
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.devTestMode}
-              disabled={isRecording}
-              onClick={() => onUpdateSettings({ devTestMode: !settings.devTestMode })}
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
-                settings.devTestMode
-                  ? 'w3d-btn-primary bg-amber-600 hover:bg-amber-700 text-white'
-                  : 'w3d-btn-secondary bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
-              }`}
-            >
-              {settings.devTestMode ? 'Test Mode: ON' : 'Test Mode: OFF'}
             </button>
           </div>
         </section>

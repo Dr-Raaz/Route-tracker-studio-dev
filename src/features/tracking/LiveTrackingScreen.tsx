@@ -29,7 +29,6 @@ interface LiveTrackingScreenProps {
   unit: DistanceUnit;
   devTestMode: boolean;
   onToggleTheme: () => void;
-  onEnableDevTestMode: () => void;
   onStartTracking: (customName?: string) => Promise<boolean>;
   onStopTracking: (customName?: string) => Promise<Journey | null>;
   onRetryPersistence: () => Promise<Journey | null>;
@@ -43,7 +42,6 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
   unit,
   devTestMode,
   onToggleTheme,
-  onEnableDevTestMode,
   onStartTracking,
   onStopTracking,
   onRetryPersistence,
@@ -261,16 +259,6 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
                 <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
                 <p className="leading-relaxed">{isGpsTimeout ? 'GPS signal unavailable. Retrying…' : tracking.error.message}</p>
               </div>
-              {!isGpsTimeout && tracking.error.code !== 'POSITION_UNAVAILABLE' && !devTestMode && !isRecording && (
-                <button
-                  type="button"
-                  onClick={onEnableDevTestMode}
-                  className="w3d-btn-ghost inline-flex items-center gap-1.5 font-medium text-rose-800 dark:text-rose-200 underline hover:no-underline"
-                >
-                  <FlaskConical className="w-3.5 h-3.5" />
-                  <span>Enable Development GPS Test Mode to try with a sample route</span>
-                </button>
-              )}
             </div>
           )}
 
