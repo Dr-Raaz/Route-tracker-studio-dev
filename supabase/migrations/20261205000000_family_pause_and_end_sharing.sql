@@ -43,9 +43,11 @@ set search_path = ''
 as $$
 declare
   v_caller_id uuid := (select auth.uid());
-  v_now timestamptz := pg_catalog.clock_timestamp();
+  v_now timestamptz;
   v_membership public.family_memberships%rowtype;
   v_auth public.family_location_authorizations%rowtype;
+  v_locked_auth public.family_location_authorizations%rowtype;
+  v_found_auth boolean := false;
 begin
   if v_caller_id is null
      or not (select public.is_verified_profile_owner())
@@ -95,19 +97,31 @@ begin
       message = 'This Family membership is no longer active.';
   end if;
 
-  select a.*
-  into v_auth
-  from public.family_location_authorizations as a
-  where a.membership_id = v_membership.id
-    and a.viewer_user_id = v_caller_id
-    and a.status = 'active'
-  for update;
+  -- Lock all active Family authorization rows for this subject in ascending a.id order
+  -- (matching publish_family_live_location and remove_family_member) before changing
+  -- pause state or conditionally purging coordinates.
+  for v_locked_auth in
+    select a.*
+    from public.family_location_authorizations as a
+    where a.subject_user_id = v_membership.member_user_id
+      and a.status = 'active'
+    order by a.id asc
+    for update of a
+  loop
+    if v_locked_auth.membership_id = v_membership.id
+       and v_locked_auth.viewer_user_id = v_caller_id then
+      v_auth := v_locked_auth;
+      v_found_auth := true;
+    end if;
+  end loop;
 
-  if not found then
+  if not v_found_auth then
     raise exception using
       errcode = '42501',
       message = 'No active Family location authorization found for this member.';
   end if;
+
+  v_now := pg_catalog.clock_timestamp();
 
   if p_paused then
     update public.family_location_authorizations as a
@@ -131,7 +145,7 @@ begin
       where l.user_id = v_membership.member_user_id;
     end if;
   else
-    -- On resume, anchor resumed_at = v_now so any pre-resume sample is excluded
+    -- On resume, anchor resumed_at = v_now after locks so any pre-resume sample is excluded
     -- server-side until the member's device publishes a fresh GPS update >= v_now.
     update public.family_location_authorizations as a
     set is_paused = false,
@@ -260,8 +274,9 @@ set search_path = ''
 as $$
 declare
   v_caller_id uuid := (select auth.uid());
-  v_now timestamptz := pg_catalog.clock_timestamp();
+  v_now timestamptz;
   v_membership public.family_memberships%rowtype;
+  v_locked_auth record;
 begin
   if v_caller_id is null
      or not (select public.is_verified_profile_owner())
@@ -301,6 +316,21 @@ begin
   if not found or v_membership.status <> 'active' then
     return false;
   end if;
+
+  -- Lock all active Family authorization rows for this subject in ascending a.id order
+  -- so revocation, pause/resume, and GPS publishing serialize without deadlocks.
+  for v_locked_auth in
+    select a.id
+    from public.family_location_authorizations as a
+    where a.subject_user_id = v_membership.member_user_id
+      and a.status = 'active'
+    order by a.id asc
+    for update of a
+  loop
+    null;
+  end loop;
+
+  v_now := pg_catalog.clock_timestamp();
 
   update public.family_memberships as m
   set status = 'revoked',
@@ -362,8 +392,11 @@ set search_path = ''
 as $$
 declare
   v_caller_id uuid := (select auth.uid());
-  v_now timestamptz := pg_catalog.clock_timestamp();
+  v_now timestamptz;
   v_captured_at timestamptz;
+  v_auth record;
+  v_has_active_auth boolean := false;
+  v_has_unpaused_auth boolean := false;
 begin
   if v_caller_id is null
      or not (select public.is_verified_profile_owner())
@@ -397,18 +430,37 @@ begin
     raise exception using errcode = '23514', message = 'Speed must be between 0 and 1000 meters per second.';
   end if;
 
-  if not exists (
-    select 1
+  -- Lock all active Family authorization rows for this subject in ascending a.id order
+  -- BEFORE checking authorization/pause state or inserting coordinates. The row locks
+  -- remain held until transaction commit/rollback, serializing against concurrent
+  -- set_family_member_location_paused and remove_family_member transactions.
+  for v_auth in
+    select
+      a.id,
+      a.is_paused,
+      (m.status = 'active') as membership_active
     from public.family_location_authorizations as a
     join public.family_memberships as m on m.id = a.membership_id
     where a.subject_user_id = v_caller_id
       and a.status = 'active'
-      and m.status = 'active'
-  ) then
+    order by a.id asc
+    for update of a
+  loop
+    if v_auth.membership_active then
+      v_has_active_auth := true;
+      if not v_auth.is_paused then
+        v_has_unpaused_auth := true;
+      end if;
+    end if;
+  end loop;
+
+  if not v_has_active_auth then
     raise exception using
       errcode = '42501',
       message = 'No active Family sharing authorization found.';
   end if;
+
+  v_now := pg_catalog.clock_timestamp();
 
   if publish_family_live_location.captured_at > v_now + interval '2 minutes' then
     raise exception using
@@ -418,15 +470,7 @@ begin
 
   -- If every active organizer authorization for this member is currently paused,
   -- do not store or expose coordinates.
-  if not exists (
-    select 1
-    from public.family_location_authorizations as a
-    join public.family_memberships as m on m.id = a.membership_id
-    where a.subject_user_id = v_caller_id
-      and a.status = 'active'
-      and m.status = 'active'
-      and not a.is_paused
-  ) then
+  if not v_has_unpaused_auth then
     return v_now;
   end if;
 

@@ -4,7 +4,7 @@ set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(82);
+select plan(92);
 
 -- Seed verified users with profiles, one verified user without profile, and one unverified user.
 insert into auth.users (
@@ -482,11 +482,19 @@ select is(
   '68: parent still receives zero coordinates even if child attempts publish while paused'
 );
 
+set local role postgres;
+select is(
+  (select count(*)::int from public.family_live_locations where user_id = '60000000-0000-4000-8000-000000000002'),
+  0,
+  '69: family_live_locations stays empty in database when paused child attempts publish'
+);
+
+set local role authenticated;
 set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000002';
 select throws_ok(
   $$select * from public.set_family_member_location_paused((select membership_id from fam_test_ids), false)$$,
   '42501', null,
-  '69: child cannot unpause or override parent pause'
+  '70: child cannot unpause or override parent pause'
 );
 
 set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
@@ -494,7 +502,7 @@ select is(
   (select row(round(latitude::numeric, 4), is_location_paused)::text
    from public.get_family_member_location('60000000-0000-4000-8000-000000000007')),
   row(40.7128::numeric, false)::text,
-  '70: pausing Kid1 does not affect Kid2''s active Family location'
+  '71: pausing Kid1 does not affect Kid2''s active Family location'
 );
 
 set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000006';
@@ -503,7 +511,7 @@ select is(
    from public.set_family_member_location_paused((select parent2_membership_id from fam_test_ids), true) as p
    cross join public.get_family_member_location('60000000-0000-4000-8000-000000000007') as l),
   true,
-  '71: Parent2 pausing Kid2 hides Kid2 coordinates from Parent2'
+  '72: Parent2 pausing Kid2 hides Kid2 coordinates from Parent2'
 );
 
 set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
@@ -511,9 +519,62 @@ select is(
   (select row(round(latitude::numeric, 4), is_location_paused)::text
    from public.get_family_member_location('60000000-0000-4000-8000-000000000007')),
   row(40.7128::numeric, false)::text,
-  '72: Parent2 pausing Kid2 does NOT block Parent1''s active authorization for Kid2'
+  '73: Parent2 pausing Kid2 does NOT block Parent1''s active authorization for Kid2'
 );
 
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000007';
+select ok(
+  public.publish_family_live_location(40.7580, -73.9855, 9.0, null, null, pg_catalog.clock_timestamp()) is not null,
+  '74: Kid2 continues publishing coordinates while Parent2 is paused and Parent1 remains unpaused'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
+select is(
+  (select row(round(latitude::numeric, 4), round(longitude::numeric, 4), is_location_paused)::text
+   from public.get_family_member_location('60000000-0000-4000-8000-000000000007')),
+  row(40.7580::numeric, -73.9855::numeric, false)::text,
+  '75: Parent1 receives Kid2''s fresh coordinates while Parent2 is paused'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000006';
+select is(
+  (select (is_location_paused and latitude is null and longitude is null)
+   from public.get_family_member_location('60000000-0000-4000-8000-000000000007')),
+  true,
+  '76: Parent2 remains paused with null coordinates despite Kid2 publishing for Parent1'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
+select is(
+  (select is_location_paused
+   from public.set_family_member_location_paused((select kid2_membership_id from fam_test_ids), true)),
+  true,
+  '77: Parent1 pauses Kid2''s final remaining active unpaused authorization'
+);
+
+set local role postgres;
+select is(
+  (select count(*)::int from public.family_live_locations where user_id = '60000000-0000-4000-8000-000000000007'),
+  0,
+  '78: pausing the final active organizer immediately purges Kid2''s stored coordinates'
+);
+
+set local role authenticated;
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000007';
+select ok(
+  public.publish_family_live_location(40.7610, -73.9900, 9.0, null, null, pg_catalog.clock_timestamp()) is not null,
+  '79: Kid2 publish call completes cleanly without writing when all organizers are paused'
+);
+
+set local role postgres;
+select is(
+  (select count(*)::int from public.family_live_locations where user_id = '60000000-0000-4000-8000-000000000007'),
+  0,
+  '80: Kid2''s family_live_locations stays empty after final organizer pause'
+);
+
+set local role authenticated;
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
 -- Normal chat location sharing remains active even while Family viewing is paused
 update fam_test_ids
 set share_session_id = (
@@ -526,12 +587,12 @@ set share_session_id = (
 select is(
   (select status from public.accept_location_share((select share_session_id from fam_test_ids))),
   'active',
-  '73: normal chat location share can still be accepted & used while Family location is paused'
+  '81: normal chat location share can still be accepted & used while Family location is paused'
 );
 select is(
   (select status from public.end_location_share((select share_session_id from fam_test_ids))),
   'ended',
-  '74: parent cleans up normal chat share session while Family location remains paused'
+  '82: parent cleans up normal chat share session while Family location remains paused'
 );
 
 -- Parent1 resumes Kid1: stale pre-resume coordinates remain hidden until fresh update >= resumed_at
@@ -562,13 +623,13 @@ select is(
   (select (not is_location_paused and location_resumed_at is not null and latitude is null and longitude is null)
    from public.get_family_member_location('60000000-0000-4000-8000-000000000002')),
   true,
-  '75: after resume, pre-resume coordinates are excluded until a fresh GPS sample >= resumed_at arrives'
+  '83: after resume, pre-resume coordinates are excluded until a fresh GPS sample >= resumed_at arrives'
 );
 
 set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000002';
 select ok(
   public.publish_family_live_location(51.5150, -0.1410, 8, null, null, pg_catalog.clock_timestamp()) is not null,
-  '76: child publishes fresh post-resume GPS update'
+  '84: child publishes fresh post-resume GPS update'
 );
 
 set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
@@ -576,29 +637,38 @@ select is(
   (select row(round(latitude::numeric, 4), round(longitude::numeric, 4), is_location_paused)::text
    from public.get_family_member_location('60000000-0000-4000-8000-000000000002')),
   row(51.5150::numeric, -0.1410::numeric, false)::text,
-  '77: fresh post-resume GPS coordinate appears cleanly for parent'
+  '85: fresh post-resume GPS coordinate appears cleanly for parent'
 );
 
--- 78-82: Revocation & realtime privacy verification
+-- 86-92: Revocation, publish denial, & realtime privacy verification
 select is(
   public.remove_family_member((select membership_id from fam_test_ids)),
   true,
-  '78: parent removes Family member membership'
+  '86: parent removes Family member membership'
 );
 
 select throws_ok(
   $$select * from public.get_family_member_location('60000000-0000-4000-8000-000000000002')$$,
   '42501', null,
-  '79: parent immediately loses location read access after revocation'
+  '87: parent immediately loses location read access after revocation'
 );
 
 set local role postgres;
 select is(
   (select count(*)::int from public.family_live_locations where user_id = '60000000-0000-4000-8000-000000000002'),
   0,
-  '80: revoking last Family authorization immediately deletes stored family_live_locations row'
+  '88: revoking last Family authorization immediately deletes stored family_live_locations row'
 );
 
+set local role authenticated;
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000002';
+select throws_ok(
+  $$select public.publish_family_live_location(51.5200, -0.1500, 10, null, null, pg_catalog.clock_timestamp())$$,
+  '42501', null,
+  '89: revoked authorization cannot restore Family location publishing access'
+);
+
+set local role postgres;
 select ok(
   not exists (
     select 1
@@ -614,7 +684,7 @@ select ok(
         or rm.payload::text ilike '%-0.1%'
       )
   ),
-  '81: Family and pause/resume realtime invalidation events contain zero GPS coordinates'
+  '90: Family and pause/resume realtime invalidation events contain zero GPS coordinates'
 );
 
 set local role authenticated;
@@ -622,7 +692,17 @@ set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000006';
 select is(
   public.remove_family_member((select parent2_membership_id from fam_test_ids)),
   true,
-  '82: revoking a paused Family membership succeeds cleanly'
+  '91: revoking a paused Family membership succeeds cleanly'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
+select public.remove_family_member((select kid2_membership_id from fam_test_ids));
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000007';
+select throws_ok(
+  $$select public.publish_family_live_location(40.7700, -73.9800, 10, null, null, pg_catalog.clock_timestamp())$$,
+  '42501', null,
+  '92: revoking remaining organizer authorization prevents subsequent Kid2 publishing'
 );
 
 select * from finish();
