@@ -68,6 +68,7 @@ export interface FamilyProfileSectionProps {
   onAcceptInviteWithConsent: (invitationId: string, consentAccepted: boolean) => Promise<boolean>;
   onDeclineInvite: (invitationId: string) => Promise<boolean>;
   onRemoveOrLeaveMember: (membershipId: string, mode: 'remove' | 'leave') => Promise<boolean>;
+  onSetMemberLocationPaused?: (membershipId: string, paused: boolean) => Promise<boolean>;
   onOpenFamilyMap: (memberUserId: string) => void;
   onOpenChatWithMember: (member: FamilyMembership) => Promise<void> | void;
   onClearFeedback?: () => void;
@@ -259,6 +260,7 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
         onAcceptInviteWithConsent={family?.onAcceptInviteWithConsent ?? (async () => false)}
         onDeclineInvite={family?.onDeclineInvite ?? (async () => false)}
         onRemoveOrLeaveMember={family?.onRemoveOrLeaveMember ?? (async () => false)}
+        onSetMemberLocationPaused={family?.onSetMemberLocationPaused}
         onOpenFamilyMap={family?.onOpenFamilyMap ?? (() => undefined)}
         onOpenChatWithMember={family?.onOpenChatWithMember ?? (() => undefined)}
         onClearFeedback={family?.onClearFeedback}

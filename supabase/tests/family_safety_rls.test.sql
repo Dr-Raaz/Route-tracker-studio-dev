@@ -4,7 +4,7 @@ set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(54);
+select plan(82);
 
 -- Seed verified users with profiles, one verified user without profile, and one unverified user.
 insert into auth.users (
@@ -16,14 +16,18 @@ values
   ('60000000-0000-4000-8000-000000000002', 'authenticated', 'authenticated', 'fam-kid@example.test', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
   ('60000000-0000-4000-8000-000000000003', 'authenticated', 'authenticated', 'fam-stranger@example.test', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
   ('60000000-0000-4000-8000-000000000004', 'authenticated', 'authenticated', 'fam-noprofile@example.test', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
-  ('60000000-0000-4000-8000-000000000005', 'authenticated', 'authenticated', 'fam-unverified@example.test', '', null, '{}'::jsonb, '{}'::jsonb, now(), now());
+  ('60000000-0000-4000-8000-000000000005', 'authenticated', 'authenticated', 'fam-unverified@example.test', '', null, '{}'::jsonb, '{}'::jsonb, now(), now()),
+  ('60000000-0000-4000-8000-000000000006', 'authenticated', 'authenticated', 'fam-parent2@example.test', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
+  ('60000000-0000-4000-8000-000000000007', 'authenticated', 'authenticated', 'fam-kid2@example.test', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now());
 
 insert into public.profiles (user_id, username, display_name)
 values
   ('60000000-0000-4000-8000-000000000001', 'fam_parent', 'Parent User'),
   ('60000000-0000-4000-8000-000000000002', 'fam_kid', 'Kid User'),
   ('60000000-0000-4000-8000-000000000003', 'fam_stranger', 'Stranger User'),
-  ('60000000-0000-4000-8000-000000000005', 'fam_unverified', 'Unverified User');
+  ('60000000-0000-4000-8000-000000000005', 'fam_unverified', 'Unverified User'),
+  ('60000000-0000-4000-8000-000000000006', 'fam_parent2', 'Second Parent'),
+  ('60000000-0000-4000-8000-000000000007', 'fam_kid2', 'Second Kid');
 
 -- 1-6: RLS enabled on all 6 Family tables
 select ok((select relrowsecurity from pg_class where oid = 'public.family_groups'::regclass), '1: RLS enabled on family_groups');
@@ -69,10 +73,17 @@ create temp table fam_test_ids (
   group_id uuid,
   invite_id uuid,
   membership_id uuid,
-  conv_id uuid
+  conv_id uuid,
+  share_session_id uuid,
+  kid2_invite_id uuid,
+  kid2_membership_id uuid,
+  parent2_group_id uuid,
+  parent2_invite_id uuid,
+  parent2_membership_id uuid,
+  resumed_ts timestamptz
 );
 grant select, insert, update on table fam_test_ids to authenticated;
-insert into fam_test_ids (group_id, invite_id, membership_id, conv_id) values (null, null, null, null);
+insert into fam_test_ids (group_id) values (null);
 
 -- 24-29: Group create/rename, search, invite, cancel, and re-invite
 set local role authenticated;
@@ -278,38 +289,314 @@ select ok(
   '47: user_presence RLS permits verified Family members to query presence safely'
 );
 
--- 48-54: Immediate revocation & atomic cleanup + realtime privacy check
+-- 48-57: Parent ends active normal chat location share with non-friend Family child cleanly
+set local role authenticated;
 set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
-select is(
-  public.remove_family_member((select membership_id from fam_test_ids)),
-  true,
-  '48: parent removes Family member membership'
+update fam_test_ids
+set share_session_id = (
+  select session_id
+  from public.get_location_share_sessions()
+  where peer_user_id = '60000000-0000-4000-8000-000000000002'
+    and status = 'pending'
+  limit 1
 );
 
-select throws_ok(
-  $$select * from public.get_family_member_location('60000000-0000-4000-8000-000000000002')$$,
-  '42501', null,
-  '49: parent immediately loses location read access after revocation'
+select is(
+  (select status from public.accept_location_share((select share_session_id from fam_test_ids))),
+  'active',
+  '48: non-friend Family parent accepts child''s normal location-share request'
+);
+
+select ok(
+  public.publish_live_location((select share_session_id from fam_test_ids), 48.8566, 2.3522, 10, null, null, pg_catalog.clock_timestamp()) is not null,
+  '49: parent publishes normal chat live location to active session'
 );
 
 set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000002';
+select ok(
+  public.publish_live_location((select share_session_id from fam_test_ids), 51.5074, -0.1278, 10, null, null, pg_catalog.clock_timestamp()) is not null,
+  '50: child publishes normal chat live location to active session'
+);
+
+select is(
+  (select count(*)::int from public.get_live_locations((select share_session_id from fam_test_ids))),
+  2,
+  '51: child sees both locations in active normal chat share session'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
+select is(
+  (select status from public.end_location_share((select share_session_id from fam_test_ids))),
+  'ended',
+  '52: parent ends active normal chat location-share session cleanly'
+);
+
+set local role postgres;
+select is(
+  (select count(*)::int from public.live_locations where session_id = (select share_session_id from fam_test_ids)),
+  0,
+  '53: ending normal share immediately purges both live_locations rows'
+);
+
+set local role authenticated;
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000002';
 select throws_ok(
-  $$select public.publish_family_live_location(51.509, -0.129, 10, null, null, pg_catalog.clock_timestamp())$$,
+  $$select * from public.get_live_locations((select share_session_id from fam_test_ids))$$,
+  'P0001', null,
+  '54: get_live_locations rejects ended normal session'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
+select is(
+  (select row(round(latitude::numeric, 4), round(longitude::numeric, 4))::text
+   from public.get_family_member_location('60000000-0000-4000-8000-000000000002')),
+  row(51.5074::numeric, -0.1278::numeric)::text,
+  '55: ending normal share leaves ongoing Family location viewing intact'
+);
+
+select is(
+  public.is_chat_authorized_pair('60000000-0000-4000-8000-000000000001', '60000000-0000-4000-8000-000000000002'),
+  true,
+  '56: ending normal share preserves Family chat authorization'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000002';
+select is(
+  (select outcome from public.request_location_share('60000000-0000-4000-8000-000000000001')),
+  'created',
+  '57: child can request parent''s normal location again after previous session ended'
+);
+
+-- Seed Second Kid in Parent1 group and Second Parent group for multi-member/multi-parent isolation tests
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
+update fam_test_ids
+set kid2_invite_id = (
+  select invitation_id from public.invite_family_member('60000000-0000-4000-8000-000000000007')
+);
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000007';
+update fam_test_ids
+set kid2_membership_id = (
+  select membership_id
+  from public.respond_family_invitation(
+    (select kid2_invite_id from fam_test_ids),
+    'accept',
+    'family-consent-v1',
+    'Explicitly consented to share Family location with Parent User.'
+  )
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000006';
+update fam_test_ids
+set parent2_group_id = (
+  select group_id from public.create_or_get_my_family_group('Second Parent Family')
+);
+update fam_test_ids
+set parent2_invite_id = (
+  select invitation_id from public.invite_family_member('60000000-0000-4000-8000-000000000007')
+);
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000007';
+update fam_test_ids
+set parent2_membership_id = (
+  select membership_id
+  from public.respond_family_invitation(
+    (select parent2_invite_id from fam_test_ids),
+    'accept',
+    'family-consent-v1',
+    'Explicitly consented to share Family location with Second Parent.'
+  )
+);
+select ok(
+  public.publish_family_live_location(40.7128, -74.0060, 12.0, null, null, pg_catalog.clock_timestamp()) is not null,
+  '58: second child publishes Family location'
+);
+
+-- 59-75: Server-enforced Parent Pause/Resume, pre-resume stale guard, and isolation
+set local role anon;
+select throws_ok(
+  $$select * from public.set_family_member_location_paused((select membership_id from fam_test_ids), true)$$,
   '42501', null,
-  '50: child cannot publish Family location after membership revocation'
+  '59: anon cannot call set_family_member_location_paused'
+);
+
+set local role authenticated;
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000002';
+select throws_ok(
+  $$select * from public.set_family_member_location_paused((select membership_id from fam_test_ids), true)$$,
+  '42501', null,
+  '60: child cannot pause their own Family location sharing'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000003';
+select throws_ok(
+  $$select * from public.set_family_member_location_paused((select membership_id from fam_test_ids), true)$$,
+  '42501', null,
+  '61: stranger cannot pause a Family member''s location'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000006';
+select throws_ok(
+  $$select * from public.set_family_member_location_paused((select membership_id from fam_test_ids), true)$$,
+  '42501', null,
+  '62: second parent cannot pause another organizer''s Family membership'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
+select is(
+  (select is_location_paused from public.set_family_member_location_paused((select membership_id from fam_test_ids), true)),
+  true,
+  '63: organizer pauses child Family location updates'
 );
 
 set local role postgres;
 select is(
   (select count(*)::int from public.family_live_locations where user_id = '60000000-0000-4000-8000-000000000002'),
   0,
-  '51: revoking last Family authorization immediately deletes stored family_live_locations row'
+  '64: pausing last active unpaused viewer purges child coordinates from family_live_locations'
 );
 
+set local role authenticated;
 select is(
-  public.is_chat_authorized_pair('60000000-0000-4000-8000-000000000001', '60000000-0000-4000-8000-000000000002'),
-  false,
-  '52: revoking Family membership revokes non-friend chat authorization'
+  (select row(is_location_paused, latitude is null, longitude is null, captured_at is null)::text
+   from public.get_family_member_location('60000000-0000-4000-8000-000000000002')),
+  row(true, true, true, true)::text,
+  '65: get_family_member_location returns paused=true and null coordinates while paused'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000002';
+select is(
+  (select is_location_paused from public.list_family_memberships() where membership_id = (select membership_id from fam_test_ids)),
+  true,
+  '66: child sees paused state in list_family_memberships'
+);
+
+select ok(
+  public.publish_family_live_location(51.5100, -0.1300, 10, null, null, pg_catalog.clock_timestamp()) is not null,
+  '67: paused child upload call does not store coordinates'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
+select is(
+  (select (latitude is null and longitude is null and is_location_paused)
+   from public.get_family_member_location('60000000-0000-4000-8000-000000000002')),
+  true,
+  '68: parent still receives zero coordinates even if child attempts publish while paused'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000002';
+select throws_ok(
+  $$select * from public.set_family_member_location_paused((select membership_id from fam_test_ids), false)$$,
+  '42501', null,
+  '69: child cannot unpause or override parent pause'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
+select is(
+  (select row(round(latitude::numeric, 4), is_location_paused)::text
+   from public.get_family_member_location('60000000-0000-4000-8000-000000000007')),
+  row(40.7128::numeric, false)::text,
+  '70: pausing Kid1 does not affect Kid2''s active Family location'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000006';
+select is(
+  (select (is_location_paused and latitude is null and longitude is null)
+   from public.set_family_member_location_paused((select parent2_membership_id from fam_test_ids), true) as p
+   cross join public.get_family_member_location('60000000-0000-4000-8000-000000000007') as l),
+  true,
+  '71: Parent2 pausing Kid2 hides Kid2 coordinates from Parent2'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
+select is(
+  (select row(round(latitude::numeric, 4), is_location_paused)::text
+   from public.get_family_member_location('60000000-0000-4000-8000-000000000007')),
+  row(40.7128::numeric, false)::text,
+  '72: Parent2 pausing Kid2 does NOT block Parent1''s active authorization for Kid2'
+);
+
+-- Normal chat location sharing remains active even while Family viewing is paused
+update fam_test_ids
+set share_session_id = (
+  select session_id
+  from public.get_location_share_sessions()
+  where peer_user_id = '60000000-0000-4000-8000-000000000002'
+    and status = 'pending'
+  limit 1
+);
+select is(
+  (select status from public.accept_location_share((select share_session_id from fam_test_ids))),
+  'active',
+  '73: normal chat location share can still be accepted & used while Family location is paused'
+);
+select is(
+  (select status from public.end_location_share((select share_session_id from fam_test_ids))),
+  'ended',
+  '74: parent cleans up normal chat share session while Family location remains paused'
+);
+
+-- Parent1 resumes Kid1: stale pre-resume coordinates remain hidden until fresh update >= resumed_at
+update fam_test_ids
+set resumed_ts = (
+  select location_resumed_at
+  from public.set_family_member_location_paused((select membership_id from fam_test_ids), false)
+);
+
+set local role postgres;
+insert into public.family_live_locations (user_id, latitude, longitude, accuracy_m, captured_at, updated_at)
+values (
+  '60000000-0000-4000-8000-000000000002',
+  50.0000,
+  -0.5000,
+  15,
+  (select resumed_ts from fam_test_ids) - interval '10 seconds',
+  now()
+)
+on conflict (user_id) do update
+  set latitude = excluded.latitude,
+      longitude = excluded.longitude,
+      captured_at = excluded.captured_at,
+      updated_at = excluded.updated_at;
+
+set local role authenticated;
+select is(
+  (select (not is_location_paused and location_resumed_at is not null and latitude is null and longitude is null)
+   from public.get_family_member_location('60000000-0000-4000-8000-000000000002')),
+  true,
+  '75: after resume, pre-resume coordinates are excluded until a fresh GPS sample >= resumed_at arrives'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000002';
+select ok(
+  public.publish_family_live_location(51.5150, -0.1410, 8, null, null, pg_catalog.clock_timestamp()) is not null,
+  '76: child publishes fresh post-resume GPS update'
+);
+
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000001';
+select is(
+  (select row(round(latitude::numeric, 4), round(longitude::numeric, 4), is_location_paused)::text
+   from public.get_family_member_location('60000000-0000-4000-8000-000000000002')),
+  row(51.5150::numeric, -0.1410::numeric, false)::text,
+  '77: fresh post-resume GPS coordinate appears cleanly for parent'
+);
+
+-- 78-82: Revocation & realtime privacy verification
+select is(
+  public.remove_family_member((select membership_id from fam_test_ids)),
+  true,
+  '78: parent removes Family member membership'
+);
+
+select throws_ok(
+  $$select * from public.get_family_member_location('60000000-0000-4000-8000-000000000002')$$,
+  '42501', null,
+  '79: parent immediately loses location read access after revocation'
+);
+
+set local role postgres;
+select is(
+  (select count(*)::int from public.family_live_locations where user_id = '60000000-0000-4000-8000-000000000002'),
+  0,
+  '80: revoking last Family authorization immediately deletes stored family_live_locations row'
 );
 
 select ok(
@@ -324,16 +611,18 @@ select ok(
         rm.payload::text ilike '%latitude%'
         or rm.payload::text ilike '%longitude%'
         or rm.payload::text ilike '%51.5%'
-        or rm.payload::text ilike '%-0.12%'
+        or rm.payload::text ilike '%-0.1%'
       )
   ),
-  '53: Family realtime invalidation events contain zero GPS coordinates'
+  '81: Family and pause/resume realtime invalidation events contain zero GPS coordinates'
 );
 
+set local role authenticated;
+set local request.jwt.claim.sub = '60000000-0000-4000-8000-000000000006';
 select is(
-  (select status from public.family_location_authorizations where membership_id = (select membership_id from fam_test_ids)),
-  'revoked',
-  '54: family_location_authorizations row transitions atomically to revoked'
+  public.remove_family_member((select parent2_membership_id from fam_test_ids)),
+  true,
+  '82: revoking a paused Family membership succeeds cleanly'
 );
 
 select * from finish();

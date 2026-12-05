@@ -37,7 +37,8 @@ export interface LocationShareInvalidationEvent {
 export type FamilyInvalidationKind =
   | 'family_invitation_created'
   | 'family_invitation_updated'
-  | 'family_membership_revoked';
+  | 'family_membership_revoked'
+  | 'family_location_pause_changed';
 
 export interface FamilyInvalidationEvent {
   kind: FamilyInvalidationKind;
@@ -158,7 +159,8 @@ export function parseFamilyInvalidationPayload(raw: unknown): FamilyInvalidation
   if (
     kind !== 'family_invitation_created' &&
     kind !== 'family_invitation_updated' &&
-    kind !== 'family_membership_revoked'
+    kind !== 'family_membership_revoked' &&
+    kind !== 'family_location_pause_changed'
   ) {
     return null;
   }

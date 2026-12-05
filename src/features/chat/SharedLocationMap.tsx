@@ -39,13 +39,22 @@ import { areGeoCoordinatesEqual } from '../../utils/geo';
 setWorkerUrl(maplibreWorkerUrl);
 
 export interface SharedLocationMapFamilyMode {
+  membershipId?: string;
   peerUserId: string;
   peerUsername: string;
   peerDisplayName: string | null;
   groupName: string;
   classification: FamilyLocationClassification;
   isRefreshing: boolean;
+  isLocationPaused?: boolean;
+  isTogglingPause?: boolean;
   onRefresh: () => void;
+  onTogglePause?: (paused: boolean) => Promise<boolean> | void;
+  normalLocationShare?: {
+    session: LocationShareSession;
+    isEnding: boolean;
+    onEnd: (sessionId: string) => Promise<unknown>;
+  };
 }
 
 export interface SharedLocationMapProps {
@@ -191,6 +200,8 @@ export function SharedLocationMap({
   const [, setSwipeDrag] = useState<{ messageId: string; offsetX: number } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
     | { kind: 'end_sharing' }
+    | { kind: 'family_pause'; peerLabel: string }
+    | { kind: 'family_end_normal_share'; sessionId: string; peerLabel: string }
     | { kind: 'delete_message'; messageId: string; forBoth: boolean }
     | null
   >(null);
@@ -632,13 +643,19 @@ export function SharedLocationMap({
         <button type="button" onClick={fitAll} className="w3d-map-btn absolute right-3 top-3 z-10 w-11 h-11 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-md flex items-center justify-center" aria-label="Fit all shared locations">
           <Crosshair className="w3d-accent-icon w-5 h-5 text-blue-600 dark:text-blue-400" />
         </button>
-        {locations.length === 0 && (familyMode ? (
+        {(familyMode
+          ? familyMode.classification.status === 'paused' ||
+            !familyMode.classification.hasCoordinates ||
+            !peerLocation
+          : locations.length === 0) && (familyMode ? (
           <div
             className="w3d-card absolute inset-x-5 top-1/2 -translate-y-1/2 z-10 mx-auto max-w-xs p-4 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-white/10 shadow-xl text-center"
             data-testid="shared-map-empty-overlay"
           >
             {isLoading ? (
               <Loader2 className="w3d-accent-icon w-6 h-6 animate-spin mx-auto text-blue-600" />
+            ) : familyMode.classification.status === 'paused' ? (
+              <Pause className="w3d-warning-icon w-6 h-6 mx-auto text-amber-500" />
             ) : familyMode.classification.status === 'offline' ? (
               <WifiOff className="w3d-warning-icon w-6 h-6 mx-auto text-amber-500" />
             ) : (
@@ -691,16 +708,57 @@ export function SharedLocationMap({
       <footer className="w3d-topbar w3d-topbar-footer shrink-0 p-3 pb-[max(12px,env(safe-area-inset-bottom))] bg-white/90 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200 dark:border-white/10 space-y-2">
         {familyMode ? (
           <>
-            <div className="grid grid-cols-2 gap-2">
+            <div className={`grid gap-2 ${familyMode.onTogglePause ? 'grid-cols-3' : 'grid-cols-2'}`}>
               <button
                 type="button"
-                disabled={!ownLocation || !peerLocation}
+                disabled={!ownLocation || !peerLocation || familyMode.classification.status === 'paused'}
                 onClick={() => setShowRoute((value) => !value)}
                 className="w3d-status-info min-h-11 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/90 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
               >
                 <Route className="w-4 h-4" />
                 {routeLoading ? 'Routing…' : showRoute ? 'Hide route' : 'Show route'}
               </button>
+              {familyMode.onTogglePause && (() => {
+                const paused = Boolean(
+                  familyMode.isLocationPaused ?? familyMode.classification.status === 'paused'
+                );
+                return (
+                  <button
+                    type="button"
+                    disabled={Boolean(familyMode.isTogglingPause)}
+                    onClick={() => {
+                      if (paused) {
+                        void familyMode.onTogglePause?.(false);
+                      } else {
+                        setPendingConfirm({ kind: 'family_pause', peerLabel: peerName });
+                      }
+                    }}
+                    className={`min-h-11 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 ${
+                      paused
+                        ? 'w3d-status-success border-emerald-200 dark:border-emerald-900 bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200'
+                        : 'w3d-status-warning border-amber-200 dark:border-amber-900 bg-amber-50/90 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200'
+                    }`}
+                    data-testid="family-map-toggle-pause-btn"
+                  >
+                    {familyMode.isTogglingPause ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : paused ? (
+                      <Play className="w-4 h-4" />
+                    ) : (
+                      <Pause className="w-4 h-4" />
+                    )}
+                    <span>
+                      {familyMode.isTogglingPause
+                        ? paused
+                          ? 'Resuming…'
+                          : 'Pausing…'
+                        : paused
+                          ? 'Resume Location'
+                          : 'Pause Location'}
+                    </span>
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 onClick={openMapChat}
@@ -716,13 +774,45 @@ export function SharedLocationMap({
                 )}
               </button>
             </div>
+            {familyMode.normalLocationShare && (
+              <div
+                className="w3d-status-info rounded-xl px-3 py-2 border border-blue-200 dark:border-blue-900/60 bg-blue-50/85 dark:bg-blue-950/45 flex items-center justify-between gap-2"
+                data-testid="family-map-normal-share-banner"
+              >
+                <span className="text-[11px] font-medium text-blue-950 dark:text-blue-100 truncate">
+                  Chat location share active with {peerName}
+                </span>
+                <button
+                  type="button"
+                  disabled={familyMode.normalLocationShare.isEnding}
+                  onClick={() =>
+                    setPendingConfirm({
+                      kind: 'family_end_normal_share',
+                      sessionId: familyMode.normalLocationShare!.session.sessionId,
+                      peerLabel: peerName,
+                    })
+                  }
+                  className="w3d-btn-danger-soft min-h-[32px] px-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold text-rose-700 dark:text-rose-200 inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+                  data-testid="family-map-end-normal-sharing-btn"
+                >
+                  {familyMode.normalLocationShare.isEnding ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <X className="w-3 h-3" />
+                  )}
+                  <span>{familyMode.normalLocationShare.isEnding ? 'Ending…' : 'End Sharing'}</span>
+                </button>
+              </div>
+            )}
             {routeError && <p role="status" className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">{routeError}</p>}
             {routeSummary && showRoute && <p className="w3d-muted text-[10px] text-slate-500 dark:text-slate-400">{routeSummary} · shortest among returned road alternatives</p>}
             <div
               className={`rounded-2xl p-3 border space-y-1 ${
                 familyMode.classification.status === 'current'
                   ? 'w3d-status-success bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-900/60 text-emerald-950 dark:text-emerald-100'
-                  : familyMode.classification.status === 'stale' || familyMode.classification.status === 'offline'
+                  : familyMode.classification.status === 'stale' ||
+                      familyMode.classification.status === 'offline' ||
+                      familyMode.classification.status === 'paused'
                     ? 'w3d-status-warning bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-900/60 text-amber-950 dark:text-amber-100'
                     : 'w3d-status-neutral bg-slate-100 dark:bg-slate-800/75 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
               }`}
@@ -733,14 +823,18 @@ export function SharedLocationMap({
                   {peerName} · {familyMode.classification.label}
                 </span>
                 <span className="text-[11px] font-medium opacity-85" data-testid="family-map-age-label">
-                  {formatRelativeAgeLabel(familyMode.classification.ageSeconds)}
+                  {familyMode.classification.status === 'paused'
+                    ? 'Paused'
+                    : formatRelativeAgeLabel(familyMode.classification.ageSeconds)}
                 </span>
               </div>
               <p className="text-[11px] leading-relaxed opacity-90">
                 {familyMode.classification.description}
               </p>
               <p className="text-[11px] font-medium opacity-85" data-testid="family-map-last-updated">
-                Last update: {formatExactTimestamp(familyMode.classification.lastUpdatedIso)}
+                {familyMode.classification.status === 'paused'
+                  ? `Paused at: ${formatExactTimestamp(familyMode.classification.lastUpdatedIso)}`
+                  : `Last update: ${formatExactTimestamp(familyMode.classification.lastUpdatedIso)}`}
               </p>
             </div>
             {error && <p role="status" className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">{error}</p>}
@@ -863,28 +957,39 @@ export function SharedLocationMap({
       <ConfirmDialog
         open={pendingConfirm !== null}
         title={
-          pendingConfirm?.kind === 'end_sharing'
+          pendingConfirm?.kind === 'end_sharing' || pendingConfirm?.kind === 'family_end_normal_share'
             ? 'End live location sharing?'
-            : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
-              ? 'Delete message for both?'
-              : 'Delete message for you?'
+            : pendingConfirm?.kind === 'family_pause'
+              ? `Pause Family location for ${pendingConfirm.peerLabel}?`
+              : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
+                ? 'Delete message for both?'
+                : 'Delete message for you?'
         }
         description={
           pendingConfirm?.kind === 'end_sharing'
             ? 'End live location sharing for both you and this friend? Live coordinates from this session are cleared immediately.'
-            : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
-              ? 'Permanently delete this message for both accounts? This cannot be undone.'
-              : 'Delete this message for you only?'
+            : pendingConfirm?.kind === 'family_end_normal_share'
+              ? `Stop sharing your live location with ${pendingConfirm.peerLabel}? Coordinates from this chat session will be cleared immediately. Family membership and Family viewing stay active.`
+              : pendingConfirm?.kind === 'family_pause'
+                ? `Temporarily pause Family location updates from ${pendingConfirm.peerLabel}? Stored coordinates will be hidden, Family membership and chat remain active, and you can resume at any time.`
+                : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
+                  ? 'Permanently delete this message for both accounts? This cannot be undone.'
+                  : 'Delete this message for you only?'
         }
         confirmLabel={
           pendingConfirm?.kind === 'end_sharing'
             ? 'End sharing'
-            : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
-              ? 'Delete for both'
-              : 'Delete'
+            : pendingConfirm?.kind === 'family_end_normal_share'
+              ? 'End Sharing'
+              : pendingConfirm?.kind === 'family_pause'
+                ? 'Pause Location'
+                : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
+                  ? 'Delete for both'
+                  : 'Delete'
         }
         destructive={
           pendingConfirm?.kind === 'end_sharing' ||
+          pendingConfirm?.kind === 'family_end_normal_share' ||
           (pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth)
         }
         onCancel={() => setPendingConfirm(null)}
@@ -897,6 +1002,11 @@ export function SharedLocationMap({
             void onEndLocationShare(session.sessionId).then((result) => {
               if (result) onBack();
             });
+          } else if (action.kind === 'family_end_normal_share') {
+            if (!familyMode?.normalLocationShare || familyMode.normalLocationShare.isEnding) return;
+            void familyMode.normalLocationShare.onEnd(action.sessionId);
+          } else if (action.kind === 'family_pause') {
+            void familyMode?.onTogglePause?.(true);
           } else if (action.kind === 'delete_message') {
             void onDeleteMessage?.(action.messageId, action.forBoth);
           }

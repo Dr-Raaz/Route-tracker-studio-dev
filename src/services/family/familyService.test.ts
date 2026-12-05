@@ -7,10 +7,12 @@ import {
   createOrGetMyFamilyGroup,
   getFamilyMemberLocation,
   inviteFamilyMember,
+  listFamilyMemberships,
   lookupFamilyInviteCandidate,
   publishFamilyLiveLocation,
   removeFamilyMember,
   respondFamilyInvitation,
+  setFamilyMemberLocationPaused,
   toUserFacingFamilyError,
   UserFacingFamilyError,
 } from './familyService';
@@ -246,4 +248,97 @@ test('toUserFacingFamilyError sanitizes raw database/schema error details', () =
   assert.ok(
     toUserFacingFamilyError({ code: '23505', message: 'duplicate key' }).includes('already an active member')
   );
+});
+
+test('setFamilyMemberLocationPaused and listFamilyMemberships map pause and resume timestamps cleanly', async () => {
+  const { client, calls } = createMockSupabase((fn, args) => {
+    if (fn === 'set_family_member_location_paused') {
+      const paused = Boolean(args?.p_paused);
+      return {
+        data: [
+          {
+            membership_id: 'mem-1',
+            is_location_paused: paused,
+            location_paused_at: paused ? '2026-12-05T02:00:00.000Z' : null,
+            location_resumed_at: paused ? null : '2026-12-05T02:05:00.000Z',
+          },
+        ],
+        error: null,
+      };
+    }
+    if (fn === 'list_family_memberships') {
+      return {
+        data: [
+          {
+            membership_id: 'mem-1',
+            group_id: 'grp-1',
+            group_name: 'Home Group',
+            my_role: 'organizer',
+            peer_user_id: 'kid-1',
+            peer_username: 'kid_trail',
+            peer_display_name: 'Kid Trail',
+            can_view_peer_location: true,
+            is_sharing_with_peer: false,
+            is_location_paused: true,
+            location_paused_at: '2026-12-05T02:00:00.000Z',
+            location_resumed_at: null,
+            joined_at: '2026-12-04T10:00:00.000Z',
+            consent_version: 'family-consent-v1',
+            consent_accepted_at: '2026-12-04T10:00:00.000Z',
+          },
+        ],
+        error: null,
+      };
+    }
+    if (fn === 'get_family_member_location') {
+      return {
+        data: [
+          {
+            subject_user_id: 'kid-1',
+            subject_username: 'kid_trail',
+            subject_display_name: 'Kid Trail',
+            latitude: null,
+            longitude: null,
+            accuracy_m: null,
+            heading: null,
+            speed: null,
+            captured_at: null,
+            updated_at: null,
+            peer_last_seen_at: '2026-12-05T02:01:00.000Z',
+            server_now: '2026-12-05T02:01:05.000Z',
+            is_location_paused: true,
+            location_paused_at: '2026-12-05T02:00:00.000Z',
+            location_resumed_at: null,
+          },
+        ],
+        error: null,
+      };
+    }
+    return { data: null, error: null };
+  });
+
+  const pausedResult = await setFamilyMemberLocationPaused(client, 'mem-1', true);
+  assert.deepEqual(pausedResult, {
+    membershipId: 'mem-1',
+    isLocationPaused: true,
+    locationPausedAt: '2026-12-05T02:00:00.000Z',
+    locationResumedAt: null,
+  });
+
+  const resumedResult = await setFamilyMemberLocationPaused(client, 'mem-1', false);
+  assert.deepEqual(resumedResult, {
+    membershipId: 'mem-1',
+    isLocationPaused: false,
+    locationPausedAt: null,
+    locationResumedAt: '2026-12-05T02:05:00.000Z',
+  });
+
+  const list = await listFamilyMemberships(client);
+  assert.equal(list[0]?.isLocationPaused, true);
+  assert.equal(list[0]?.locationPausedAt, '2026-12-05T02:00:00.000Z');
+
+  const snapshot = await getFamilyMemberLocation(client, 'kid-1');
+  assert.equal(snapshot?.isLocationPaused, true);
+  assert.equal(snapshot?.latitude, null);
+  assert.equal(calls.length, 4);
 });

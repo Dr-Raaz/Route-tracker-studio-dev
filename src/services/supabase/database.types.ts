@@ -452,6 +452,10 @@ export interface Database {
           granted_at: string;
           revoked_at: string | null;
           revoked_by: string | null;
+          is_paused: boolean;
+          paused_at: string | null;
+          resumed_at: string | null;
+          paused_by: string | null;
         };
         Insert: {
           id?: string;
@@ -463,6 +467,10 @@ export interface Database {
           granted_at?: string;
           revoked_at?: string | null;
           revoked_by?: string | null;
+          is_paused?: boolean;
+          paused_at?: string | null;
+          resumed_at?: string | null;
+          paused_by?: string | null;
         };
         Update: {
           id?: string;
@@ -474,6 +482,10 @@ export interface Database {
           granted_at?: string;
           revoked_at?: string | null;
           revoked_by?: string | null;
+          is_paused?: boolean;
+          paused_at?: string | null;
+          resumed_at?: string | null;
+          paused_by?: string | null;
         };
         Relationships: [];
       };
@@ -888,6 +900,21 @@ export interface Database {
           joined_at: string;
           consent_version: string | null;
           consent_accepted_at: string | null;
+          is_location_paused: boolean;
+          location_paused_at: string | null;
+          location_resumed_at: string | null;
+        }>;
+      };
+      set_family_member_location_paused: {
+        Args: {
+          p_membership_id: string;
+          p_paused: boolean;
+        };
+        Returns: Array<{
+          membership_id: string;
+          is_location_paused: boolean;
+          location_paused_at: string | null;
+          location_resumed_at: string | null;
         }>;
       };
       remove_family_member: {
@@ -920,6 +947,9 @@ export interface Database {
           updated_at: string | null;
           peer_last_seen_at: string | null;
           server_now: string;
+          is_location_paused: boolean;
+          location_paused_at: string | null;
+          location_resumed_at: string | null;
         }>;
       };
     };

@@ -26,6 +26,7 @@ import { Capacitor } from '@capacitor/core';
 import { addAndroidPushNotificationTapListener, consumeAndroidPushLaunchNotification } from './services/notifications/androidPushRegistration';
 import { getAndroidPushNotificationDestination, type AndroidPushNotificationPayload } from './services/notifications/notificationNavigation';
 import { useDevGpsTestMode } from './services/gps/devTestModeAccess';
+import { selectConversationLocationShareSession } from './features/chat/chatViewModel';
 import { hasValidFamilyCoordinates } from './services/family/familyLogic';
 import type { FamilyMembership } from './services/family/familyService';
 import type { LiveLocation } from './services/locationSharing/locationSharingService';
@@ -285,11 +286,36 @@ export default function App() {
       : null
   );
 
+  const familyPeerIdSet = useMemo(() => new Set(family.familyPeerIds), [family.familyPeerIds]);
+
+  const viewedFamilyNormalShareSession = useMemo(() => {
+    if (!family.viewer.viewedMemberUserId) return null;
+    return selectConversationLocationShareSession(
+      chat.locationShareSessions,
+      family.viewer.viewedMemberUserId,
+      Date.now(),
+      familyPeerIdSet
+    );
+  }, [chat.locationShareSessions, family.viewer.viewedMemberUserId, familyPeerIdSet]);
+
+  const activeNormalShareForViewedFamilyMember =
+    viewedFamilyNormalShareSession?.isActive && viewedFamilyNormalShareSession.status === 'active'
+      ? viewedFamilyNormalShareSession
+      : null;
+
+  const isFamilyViewedMemberPaused = Boolean(
+    familyMapMember?.isLocationPaused ?? family.viewer.snapshot?.isLocationPaused
+  );
+
   const familyViewerLocations = useMemo<LiveLocation[]>(() => {
     if (!family.viewer.viewedMemberUserId) return [];
     const list: LiveLocation[] = [];
     const snap = family.viewer.snapshot;
-    if (snap && hasValidFamilyCoordinates(snap)) {
+    if (
+      snap &&
+      !isFamilyViewedMemberPaused &&
+      hasValidFamilyCoordinates(snap)
+    ) {
       list.push({
         userId: snap.subjectUserId,
         latitude: snap.latitude!,
@@ -319,6 +345,7 @@ export default function App() {
     family.viewer.snapshot,
     family.viewer.viewedMemberUserId,
     family.viewer.viewerLocalPosition,
+    isFamilyViewedMemberPaused,
   ]);
 
   return (
@@ -549,6 +576,7 @@ export default function App() {
             onAcceptInviteWithConsent: family.acceptInviteWithConsent,
             onDeclineInvite: family.declineInvite,
             onRemoveOrLeaveMember: family.removeOrLeaveMember,
+            onSetMemberLocationPaused: family.setMemberLocationPaused,
             onOpenFamilyMap: family.openFamilyMap,
             onOpenChatWithMember: handleOpenChatWithFamilyMember,
             onClearFeedback: family.clearFeedback,
@@ -562,13 +590,28 @@ export default function App() {
             theme={settings.theme}
             currentUserId={auth.state.userId ?? ''}
             familyMode={{
+              membershipId: familyMapMember?.membershipId,
               peerUserId: family.viewer.viewedMemberUserId,
               peerUsername: familyMapMember?.peerUsername ?? 'member',
               peerDisplayName: familyMapMember?.peerDisplayName ?? null,
               groupName: familyMapMember?.groupName ?? 'Family',
               classification: family.viewer.classification,
               isRefreshing: family.viewer.isLoading,
+              isLocationPaused: isFamilyViewedMemberPaused,
+              isTogglingPause: Boolean(
+                familyMapMember && family.busyActionKey === `pause:${familyMapMember.membershipId}`
+              ),
               onRefresh: () => void family.refreshViewedMemberLocation(),
+              onTogglePause: familyMapMember
+                ? (paused: boolean) => family.setMemberLocationPaused(familyMapMember.membershipId, paused)
+                : undefined,
+              normalLocationShare: activeNormalShareForViewedFamilyMember
+                ? {
+                    session: activeNormalShareForViewedFamilyMember,
+                    isEnding: chat.isSubmittingLocationShare,
+                    onEnd: chat.endLocationShare,
+                  }
+                : undefined,
             }}
             locations={familyViewerLocations}
             isLoading={family.viewer.isLoading}
@@ -619,10 +662,19 @@ export default function App() {
                 hasMoreMessages={chat.hasMoreMessages}
                 isSending={chat.isSending}
                 error={chat.error}
+                locationShareSession={viewedFamilyNormalShareSession}
+                isSubmittingLocationShare={chat.isSubmittingLocationShare}
+                locationShareError={chat.locationShareError}
+                showActiveLocationCardInPopup
                 onLoadOlder={chat.loadOlderMessages}
                 onSendMessage={chat.sendMessage}
                 onDeleteMessage={chat.deleteMessage}
+                onRequestLocationShare={chat.requestLocationShare}
+                onAcceptLocationShare={chat.acceptLocationShare}
+                onDeclineLocationShare={chat.declineLocationShare}
+                onEndLocationShare={chat.endLocationShare}
                 onClearError={chat.clearError}
+                onClearLocationShareError={chat.clearLocationShareError}
                 onPopupClose={onClose}
               />
             )}

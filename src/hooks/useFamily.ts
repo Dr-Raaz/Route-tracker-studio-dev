@@ -18,6 +18,7 @@ import {
   publishFamilyLiveLocation,
   removeFamilyMember,
   respondFamilyInvitation,
+  setFamilyMemberLocationPaused,
   toUserFacingFamilyError,
   type FamilyGroup,
   type FamilyInvitation,
@@ -99,6 +100,7 @@ export interface UseFamilyResult {
   acceptInviteWithConsent: (invitationId: string, consentAccepted: boolean) => Promise<boolean>;
   declineInvite: (invitationId: string) => Promise<boolean>;
   removeOrLeaveMember: (membershipId: string, mode: 'remove' | 'leave') => Promise<boolean>;
+  setMemberLocationPaused: (membershipId: string, paused: boolean) => Promise<boolean>;
   openFamilyMap: (memberUserId: string) => void;
   closeFamilyMap: () => void;
   refreshViewedMemberLocation: () => Promise<void>;
@@ -152,6 +154,8 @@ export function useFamily(auth: AuthState): UseFamilyResult {
   const publishTrackerRef = useRef(createPublishSampleTrackerState());
   const publishInFlightRef = useRef(false);
   const viewerInFlightRef = useRef(false);
+  const hasSnapshotRef = useRef(false);
+  hasSnapshotRef.current = snapshot !== null;
   const permissionStatusRef = useRef<GpsPermissionStatus>('unknown');
   permissionStatusRef.current = permissionStatus;
 
@@ -276,7 +280,24 @@ export function useFamily(auth: AuthState): UseFamilyResult {
   );
 
   const hasActiveOutgoingFamilyShare = useMemo(
-    () => memberships.some((item) => item.isSharingWithPeer),
+    () => memberships.some((item) => item.isSharingWithPeer && !item.isLocationPaused),
+    [memberships]
+  );
+
+  const hasPausedOnlyOutgoingFamilyShare = useMemo(
+    () =>
+      !hasActiveOutgoingFamilyShare &&
+      memberships.some((item) => item.isSharingWithPeer && item.isLocationPaused),
+    [hasActiveOutgoingFamilyShare, memberships]
+  );
+
+  const activeShareResumeKey = useMemo(
+    () =>
+      memberships
+        .filter((item) => item.isSharingWithPeer && !item.isLocationPaused)
+        .map((item) => `${item.membershipId}:${item.locationResumedAt ?? ''}`)
+        .sort()
+        .join('|'),
     [memberships]
   );
 
@@ -298,6 +319,64 @@ export function useFamily(auth: AuthState): UseFamilyResult {
       setSnapshotError('Family access for this member is no longer active.');
     }
   }, [hasLoadedLists, viewedMember, viewedMemberUserId]);
+
+  // If the viewed child is paused, immediately purge any cached coordinates in memory.
+  useEffect(() => {
+    if (viewedMember?.isLocationPaused || snapshot?.isLocationPaused) {
+      setSnapshot((prev) =>
+        prev && (prev.latitude !== null || prev.longitude !== null || prev.capturedAt !== null)
+          ? {
+              ...prev,
+              latitude: null,
+              longitude: null,
+              accuracyMeters: null,
+              heading: null,
+              speedMetersPerSecond: null,
+              capturedAt: null,
+              updatedAt: null,
+              isLocationPaused: true,
+              locationPausedAt: viewedMember?.locationPausedAt ?? prev.locationPausedAt ?? null,
+              locationResumedAt: viewedMember?.locationResumedAt ?? prev.locationResumedAt ?? null,
+            }
+          : prev
+      );
+    }
+  }, [
+    snapshot?.isLocationPaused,
+    viewedMember?.isLocationPaused,
+    viewedMember?.locationPausedAt,
+    viewedMember?.locationResumedAt,
+  ]);
+
+  // Lightweight safety reconcile while child is foregrounded with paused-only sharing,
+  // ensuring resume recovers promptly even if a realtime broadcast was missed.
+  useEffect(() => {
+    if (
+      !eligible ||
+      !supabaseClient ||
+      !activeUserId ||
+      !hasPausedOnlyOutgoingFamilyShare ||
+      !isPageVisible ||
+      !isViewerOnline
+    ) {
+      return undefined;
+    }
+
+    const timer = window.setInterval(() => {
+      void refreshLists().catch(() => undefined);
+    }, 45_000);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [
+    activeUserId,
+    eligible,
+    hasPausedOnlyOutgoingFamilyShare,
+    isPageVisible,
+    isViewerOnline,
+    refreshLists,
+  ]);
 
   // Continuous Kid/member Family live location publisher (foreground & background)
   useEffect(() => {
@@ -444,7 +523,7 @@ export function useFamily(auth: AuthState): UseFamilyResult {
       window.removeEventListener('online', handleOnline);
       stopWatching();
     };
-  }, [activeUserId, eligible, hasActiveOutgoingFamilyShare]);
+  }, [activeShareResumeKey, activeUserId, eligible, hasActiveOutgoingFamilyShare]);
 
   const fetchViewedLocationOnce = useCallback(async () => {
     const client = supabaseClient;
@@ -455,7 +534,7 @@ export function useFamily(auth: AuthState): UseFamilyResult {
     const generation = generationRef.current;
     const targetUserId = viewedMemberUserId;
 
-    setIsLoadingSnapshot((current) => current || snapshot === null);
+    setIsLoadingSnapshot((current) => current || !hasSnapshotRef.current);
 
     try {
       const next = await getFamilyMemberLocation(client, targetUserId);
@@ -472,7 +551,7 @@ export function useFamily(auth: AuthState): UseFamilyResult {
         setIsLoadingSnapshot(false);
       }
     }
-  }, [eligible, snapshot, viewedMemberUserId]);
+  }, [eligible, viewedMemberUserId]);
 
   // Poll Parent's viewed Family member location while the map is open
   useEffect(() => {
@@ -545,8 +624,21 @@ export function useFamily(auth: AuthState): UseFamilyResult {
         isLoading: isLoadingSnapshot,
         error: snapshotError,
         nowMs: freshnessTickNowMs,
+        isPaused: viewedMember?.isLocationPaused,
+        pausedAt: viewedMember?.locationPausedAt,
+        resumedAt: viewedMember?.locationResumedAt,
       }),
-    [fetchedAtClientMs, freshnessTickNowMs, isLoadingSnapshot, isViewerOnline, snapshot, snapshotError]
+    [
+      fetchedAtClientMs,
+      freshnessTickNowMs,
+      isLoadingSnapshot,
+      isViewerOnline,
+      snapshot,
+      snapshotError,
+      viewedMember?.isLocationPaused,
+      viewedMember?.locationPausedAt,
+      viewedMember?.locationResumedAt,
+    ]
   );
 
   const createOrRenameGroup = useCallback(
@@ -803,6 +895,87 @@ export function useFamily(auth: AuthState): UseFamilyResult {
     [eligible, refreshLists]
   );
 
+  const setMemberLocationPaused = useCallback(
+    async (membershipId: string, paused: boolean): Promise<boolean> => {
+      const client = supabaseClient;
+      if (!eligible || !client || busyRef.current) return false;
+
+      busyRef.current = true;
+      setBusyActionKey(`pause:${membershipId}`);
+      setFeedback(null);
+      const generation = generationRef.current;
+
+      const targetMembership = memberships.find((item) => item.membershipId === membershipId) ?? null;
+      const memberLabel =
+        targetMembership?.peerDisplayName?.trim() ||
+        (targetMembership ? `@${targetMembership.peerUsername}` : 'this Family member');
+
+      try {
+        const result = await setFamilyMemberLocationPaused(client, membershipId, paused);
+        if (generation !== generationRef.current) return false;
+
+        setMemberships((prev) =>
+          prev.map((item) =>
+            item.membershipId === membershipId
+              ? {
+                  ...item,
+                  isLocationPaused: result.isLocationPaused,
+                  locationPausedAt: result.locationPausedAt,
+                  locationResumedAt: result.locationResumedAt,
+                }
+              : item
+          )
+        );
+
+        if (targetMembership && targetMembership.peerUserId === viewedMemberUserId) {
+          setSnapshot((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  latitude: null,
+                  longitude: null,
+                  accuracyMeters: null,
+                  heading: null,
+                  speedMetersPerSecond: null,
+                  capturedAt: null,
+                  updatedAt: null,
+                  isLocationPaused: result.isLocationPaused,
+                  locationPausedAt: result.locationPausedAt,
+                  locationResumedAt: result.locationResumedAt,
+                }
+              : null
+          );
+          setFetchedAtClientMs(null);
+          setSnapshotError(null);
+        }
+
+        await refreshLists().catch(() => undefined);
+        if (targetMembership && targetMembership.peerUserId === viewedMemberUserId) {
+          void fetchViewedLocationOnce().catch(() => undefined);
+        }
+
+        setFeedback({
+          tone: 'success',
+          message: paused
+            ? `Family location updates paused for ${memberLabel}.`
+            : `Family location updates resumed for ${memberLabel}. Waiting for a fresh location update.`,
+        });
+        return true;
+      } catch (err) {
+        if (generation === generationRef.current) {
+          setFeedback({ tone: 'error', message: toUserFacingFamilyError(err) });
+        }
+        return false;
+      } finally {
+        busyRef.current = false;
+        if (generation === generationRef.current) {
+          setBusyActionKey(null);
+        }
+      }
+    },
+    [eligible, fetchViewedLocationOnce, memberships, refreshLists, viewedMemberUserId]
+  );
+
   const reconcile = useCallback(() => {
     if (!eligible || !supabaseClient || !activeUserId) return;
     void refreshLists().catch(() => undefined);
@@ -874,6 +1047,7 @@ export function useFamily(auth: AuthState): UseFamilyResult {
     acceptInviteWithConsent,
     declineInvite,
     removeOrLeaveMember,
+    setMemberLocationPaused,
     openFamilyMap,
     closeFamilyMap,
     refreshViewedMemberLocation: fetchViewedLocationOnce,

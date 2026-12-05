@@ -171,6 +171,59 @@ test('classifyFamilyLocationStatus distinguishes Current, Stale (>2 min), Unavai
   assert.equal(offlineCached.label, 'Offline');
   assert.equal(offlineCached.hasCoordinates, true);
   assert.ok(offlineCached.description.includes('last fetched coordinate'));
+
+  // Paused state must NEVER expose coordinates even if viewer is offline or snapshot had stale coordinates.
+  const paused = classifyFamilyLocationStatus({
+    snapshot: {
+      subjectUserId: 'kid-1',
+      latitude: 51.5074,
+      longitude: -0.1278,
+      accuracyMeters: 10,
+      heading: null,
+      speedMetersPerSecond: null,
+      capturedAt: serverNow,
+      updatedAt: serverNow,
+      peerLastSeenAt: serverNow,
+      serverNow,
+      isLocationPaused: true,
+      locationPausedAt: '2026-12-04T12:08:00.000Z',
+    },
+    isViewerOnline: false,
+    isLoading: false,
+    error: null,
+    nowMs: serverNowMs,
+  });
+  assert.equal(paused.status, 'paused');
+  assert.equal(paused.label, 'Location paused');
+  assert.equal(paused.hasCoordinates, false);
+  assert.equal(paused.lastUpdatedIso, '2026-12-04T12:08:00.000Z');
+  assert.equal(paused.ageSeconds, null);
+
+  // Post-resume before fresh GPS update must NOT show Current location.
+  const resumedWaiting = classifyFamilyLocationStatus({
+    snapshot: {
+      subjectUserId: 'kid-1',
+      latitude: null,
+      longitude: null,
+      accuracyMeters: null,
+      heading: null,
+      speedMetersPerSecond: null,
+      capturedAt: null,
+      updatedAt: null,
+      peerLastSeenAt: serverNow,
+      serverNow,
+      isLocationPaused: false,
+      locationResumedAt: '2026-12-04T12:09:30.000Z',
+    },
+    isViewerOnline: true,
+    isLoading: false,
+    error: null,
+    nowMs: serverNowMs,
+  });
+  assert.equal(resumedWaiting.status, 'unavailable');
+  assert.equal(resumedWaiting.label, 'Location unavailable');
+  assert.equal(resumedWaiting.hasCoordinates, false);
+  assert.ok(resumedWaiting.description.includes('Waiting for a fresh location update'));
 });
 
 test('resolveConversationEarthButtonMode keeps one-way direct map for Parents and normal request workflow for Kids and Friends', () => {
@@ -224,12 +277,17 @@ test('buildFamilyPeerLookup and timestamp formatters handle edge values cleanly'
       peerUserId: 'child-1',
       canViewPeerLocation: true,
       isSharingWithPeer: false,
+      isLocationPaused: true,
+      locationPausedAt: '2026-12-04T10:15:00.000Z',
+      locationResumedAt: null,
       joinedAt: '2026-12-04T10:00:00.000Z',
     },
   ]);
   assert.equal(lookup['child-1']?.isFamilyMember, true);
   assert.equal(lookup['child-1']?.canViewPeerLocation, true);
   assert.equal(lookup['child-1']?.isSharingWithPeer, false);
+  assert.equal(lookup['child-1']?.isLocationPaused, true);
+  assert.equal(lookup['child-1']?.locationPausedAt, '2026-12-04T10:15:00.000Z');
 
   assert.equal(formatRelativeAgeLabel(null), 'No updates yet');
   assert.equal(formatRelativeAgeLabel(5), 'Just now');

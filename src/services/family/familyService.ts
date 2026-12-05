@@ -54,9 +54,19 @@ export interface FamilyMembership {
   peerDisplayName: string | null;
   canViewPeerLocation: boolean;
   isSharingWithPeer: boolean;
+  isLocationPaused: boolean;
+  locationPausedAt: string | null;
+  locationResumedAt: string | null;
   joinedAt: string;
   consentVersion: string | null;
   consentAcceptedAt: string | null;
+}
+
+export interface SetFamilyMemberLocationPausedResult {
+  membershipId: string;
+  isLocationPaused: boolean;
+  locationPausedAt: string | null;
+  locationResumedAt: string | null;
 }
 
 export interface InviteFamilyMemberResult {
@@ -127,7 +137,7 @@ export function toUserFacingFamilyError(error: unknown): string {
     return 'That ChaTrack account or Family invitation could not be found.';
   }
   if (normalizedCode === 'P0001') {
-    return 'This Family invitation has expired or was already handled.';
+    return 'This Family invitation or membership has expired or is no longer active.';
   }
   if (normalizedCode === '42501' || status === 403) {
     return 'You do not have permission for this Family action.';
@@ -331,10 +341,38 @@ export async function listFamilyMemberships(
     peerDisplayName: row.peer_display_name ?? null,
     canViewPeerLocation: Boolean(row.can_view_peer_location),
     isSharingWithPeer: Boolean(row.is_sharing_with_peer),
+    isLocationPaused: Boolean(row.is_location_paused),
+    locationPausedAt: row.location_paused_at ?? null,
+    locationResumedAt: row.location_resumed_at ?? null,
     joinedAt: row.joined_at,
     consentVersion: row.consent_version ?? null,
     consentAcceptedAt: row.consent_accepted_at ?? null,
   }));
+}
+
+export async function setFamilyMemberLocationPaused(
+  client: SupabaseClient<Database>,
+  membershipId: string,
+  paused: boolean
+): Promise<SetFamilyMemberLocationPausedResult> {
+  if (!membershipId.trim()) {
+    throw new UserFacingFamilyError('Select a Family membership first.');
+  }
+  const { data, error } = await client.rpc('set_family_member_location_paused', {
+    p_membership_id: membershipId,
+    p_paused: paused,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) {
+    throw new UserFacingFamilyError('Could not update Family location pause state.');
+  }
+  return {
+    membershipId: row.membership_id,
+    isLocationPaused: Boolean(row.is_location_paused),
+    locationPausedAt: row.location_paused_at ?? null,
+    locationResumedAt: row.location_resumed_at ?? null,
+  };
 }
 
 export async function removeFamilyMember(
@@ -400,5 +438,8 @@ export async function getFamilyMemberLocation(
     updatedAt: row.updated_at ?? null,
     peerLastSeenAt: row.peer_last_seen_at ?? null,
     serverNow: row.server_now,
+    isLocationPaused: Boolean(row.is_location_paused),
+    locationPausedAt: row.location_paused_at ?? null,
+    locationResumedAt: row.location_resumed_at ?? null,
   };
 }

@@ -72,9 +72,12 @@ export interface FamilyLocationSnapshotLike {
   updatedAt: string | null;
   peerLastSeenAt: string | null;
   serverNow: string;
+  isLocationPaused?: boolean;
+  locationPausedAt?: string | null;
+  locationResumedAt?: string | null;
 }
 
-export type FamilyLocationFreshnessStatus = 'current' | 'stale' | 'unavailable' | 'offline';
+export type FamilyLocationFreshnessStatus = 'current' | 'stale' | 'unavailable' | 'offline' | 'paused';
 
 export interface FamilyLocationClassification {
   status: FamilyLocationFreshnessStatus;
@@ -97,6 +100,9 @@ export interface FamilyPeerRelationship {
   isFamilyMember: true;
   canViewPeerLocation: boolean;
   isSharingWithPeer: boolean;
+  isLocationPaused?: boolean;
+  locationPausedAt?: string | null;
+  locationResumedAt?: string | null;
   joinedAt: string;
 }
 
@@ -157,6 +163,9 @@ export function classifyFamilyLocationStatus(params: {
   isLoading: boolean;
   error: string | null;
   nowMs?: number;
+  isPaused?: boolean;
+  pausedAt?: string | null;
+  resumedAt?: string | null;
 }): FamilyLocationClassification {
   const {
     snapshot,
@@ -165,7 +174,25 @@ export function classifyFamilyLocationStatus(params: {
     isLoading,
     error,
     nowMs = Date.now(),
+    isPaused,
+    pausedAt,
+    resumedAt,
   } = params;
+
+  const effectivePaused = Boolean(isPaused ?? snapshot?.isLocationPaused);
+  const effectivePausedAt = pausedAt ?? snapshot?.locationPausedAt ?? null;
+  const effectiveResumedAt = resumedAt ?? snapshot?.locationResumedAt ?? null;
+
+  if (effectivePaused) {
+    return {
+      status: 'paused',
+      label: 'Location paused',
+      description: 'Family location updates are paused by the Family organizer.',
+      hasCoordinates: false,
+      lastUpdatedIso: effectivePausedAt,
+      ageSeconds: null,
+    };
+  }
 
   const hasCoords = hasValidFamilyCoordinates(snapshot);
   const capturedAt = hasCoords ? snapshot?.capturedAt ?? null : null;
@@ -202,6 +229,18 @@ export function classifyFamilyLocationStatus(params: {
         status: 'unavailable',
         label: 'Checking location…',
         description: 'Requesting the latest Family location from the server.',
+        hasCoordinates: false,
+        lastUpdatedIso: null,
+        ageSeconds: null,
+      };
+    }
+
+    if (effectiveResumedAt && !error) {
+      return {
+        status: 'unavailable',
+        label: 'Location unavailable',
+        description:
+          'Family location updates resumed. Waiting for a fresh location update from the member’s device.',
         hasCoordinates: false,
         lastUpdatedIso: null,
         ageSeconds: null,
@@ -265,6 +304,9 @@ export function buildFamilyPeerLookup<
     peerUserId: string;
     canViewPeerLocation: boolean;
     isSharingWithPeer: boolean;
+    isLocationPaused?: boolean;
+    locationPausedAt?: string | null;
+    locationResumedAt?: string | null;
     joinedAt: string;
   },
 >(memberships: readonly T[]): Record<string, FamilyPeerRelationship> {
@@ -278,6 +320,11 @@ export function buildFamilyPeerLookup<
       isFamilyMember: true,
       canViewPeerLocation: Boolean(existing?.canViewPeerLocation || item.canViewPeerLocation),
       isSharingWithPeer: Boolean(existing?.isSharingWithPeer || item.isSharingWithPeer),
+      isLocationPaused: existing
+        ? Boolean(existing.isLocationPaused && item.isLocationPaused)
+        : Boolean(item.isLocationPaused),
+      locationPausedAt: existing?.locationPausedAt ?? item.locationPausedAt ?? null,
+      locationResumedAt: existing?.locationResumedAt ?? item.locationResumedAt ?? null,
       joinedAt: existing?.joinedAt ?? item.joinedAt,
     };
   }

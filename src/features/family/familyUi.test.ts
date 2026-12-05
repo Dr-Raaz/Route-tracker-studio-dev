@@ -76,6 +76,9 @@ const parentMembership: FamilyMembership = {
   peerDisplayName: 'Leo',
   canViewPeerLocation: true,
   isSharingWithPeer: false,
+  isLocationPaused: false,
+  locationPausedAt: null,
+  locationResumedAt: null,
   joinedAt: '2026-12-04T11:00:00.000Z',
   consentVersion: 'family-consent-v1',
   consentAcceptedAt: '2026-12-04T11:00:00.000Z',
@@ -91,6 +94,9 @@ const kidMembership: FamilyMembership = {
   peerDisplayName: 'Morgan Parent',
   canViewPeerLocation: false,
   isSharingWithPeer: true,
+  isLocationPaused: false,
+  locationPausedAt: null,
+  locationResumedAt: null,
   joinedAt: '2026-12-04T11:05:00.000Z',
   consentVersion: 'family-consent-v1',
   consentAcceptedAt: '2026-12-04T11:05:00.000Z',
@@ -478,4 +484,249 @@ test('SharedLocationMap familyMode renders freshness/offline status labels witho
   assert.ok(html.includes('Stale location'));
   assert.ok(html.includes('data-testid="family-map-last-updated"'));
   assert.ok(html.includes('5m ago'));
+});
+
+test('FamilyScreen Parent Pause/Resume controls and Child read-only paused UI enforce strict organizer ownership', () => {
+  const pausedParentMembership: FamilyMembership = {
+    ...parentMembership,
+    isLocationPaused: true,
+    locationPausedAt: '2026-12-05T01:00:00.000Z',
+  };
+  const pausedKidMembership: FamilyMembership = {
+    ...kidMembership,
+    isLocationPaused: true,
+    locationPausedAt: '2026-12-05T01:00:00.000Z',
+  };
+
+  const baseProps = {
+    auth: parentAuth,
+    group,
+    incomingInvitations: [],
+    outgoingInvitations: [],
+    parentMemberships: [parentMembership],
+    kidMemberships: [kidMembership],
+    isLoadingLists: false,
+    searchResult: null,
+    lastSearchedUsername: '',
+    isSearching: false,
+    searchError: null,
+    busyActionKey: null,
+    feedback: null,
+    onCreateOrRenameGroup: async () => group,
+    onSearchCandidate: async () => undefined,
+    onClearSearch: () => undefined,
+    onSendInvite: async () => true,
+    onCancelInvite: async () => true,
+    onAcceptInviteWithConsent: async () => true,
+    onDeclineInvite: async () => true,
+    onRemoveOrLeaveMember: async () => true,
+    onSetMemberLocationPaused: async () => true,
+    onOpenFamilyMap: () => undefined,
+    onOpenChatWithMember: () => undefined,
+    onBack: () => undefined,
+  };
+
+  const parentsActiveHtml = renderToStaticMarkup(
+    React.createElement(FamilyScreen, { ...baseProps, initialView: 'parents' })
+  );
+  assert.ok(parentsActiveHtml.includes('data-testid="family-pause-member-kid-1"'));
+  assert.ok(parentsActiveHtml.includes('Pause Location'));
+  assert.ok(!parentsActiveHtml.includes('data-testid="family-resume-member-kid-1"'));
+
+  const parentsPausedHtml = renderToStaticMarkup(
+    React.createElement(FamilyScreen, {
+      ...baseProps,
+      initialView: 'parents',
+      parentMemberships: [pausedParentMembership],
+    })
+  );
+  assert.ok(parentsPausedHtml.includes('data-testid="family-member-paused-badge-kid-1"'));
+  assert.ok(parentsPausedHtml.includes('Location paused'));
+  assert.ok(parentsPausedHtml.includes('data-testid="family-resume-member-kid-1"'));
+  assert.ok(parentsPausedHtml.includes('Resume Location'));
+  assert.ok(parentsPausedHtml.includes('data-testid="family-remove-member-mem-p1"'));
+
+  const kidsPausedHtml = renderToStaticMarkup(
+    React.createElement(FamilyScreen, {
+      ...baseProps,
+      initialView: 'kids',
+      kidMemberships: [pausedKidMembership],
+    })
+  );
+  assert.ok(kidsPausedHtml.includes('data-testid="family-kid-paused-badge-mem-k1"'));
+  assert.ok(kidsPausedHtml.includes('Location paused by organizer'));
+  assert.ok(kidsPausedHtml.includes('Family location updates paused by organizer'));
+  assert.ok(!kidsPausedHtml.includes('Resume Location'));
+  assert.ok(!kidsPausedHtml.includes('Pause Location'));
+});
+
+test('ConversationScreen shows End Sharing for Parent in Family conversation ONLY when an active normal share session exists', () => {
+  const parentRel: FamilyPeerRelationship = {
+    membershipId: 'mem-p1',
+    groupId: 'grp-1',
+    groupName: 'Rivera Family',
+    isFamilyMember: true,
+    canViewPeerLocation: true,
+    isSharingWithPeer: false,
+    isLocationPaused: false,
+    joinedAt: '2026-12-04T11:00:00.000Z',
+  };
+
+  const withoutNormalSessionHtml = renderToStaticMarkup(
+    React.createElement(ConversationScreen, {
+      conversation: familyConv,
+      familyRelationship: parentRel,
+      currentUserId: 'parent-1',
+      locationShareSession: null,
+      onSendMessage: async () => true,
+      onEndLocationShare: async () => true,
+      onOpenFamilyMap: () => undefined,
+    })
+  );
+  assert.ok(!withoutNormalSessionHtml.includes('data-testid="conversation-end-location-sharing-btn"'));
+
+  const declinedNormalSessionHtml = renderToStaticMarkup(
+    React.createElement(ConversationScreen, {
+      conversation: familyConv,
+      familyRelationship: parentRel,
+      currentUserId: 'parent-1',
+      locationShareSession: {
+        sessionId: 'sess-declined',
+        peerUserId: 'kid-1',
+        peerUsername: 'leo_kid',
+        peerDisplayName: 'Leo',
+        isFriend: false,
+        requesterId: 'kid-1',
+        recipientId: 'parent-1',
+        status: 'declined',
+        requestedAt: '2026-12-04T11:50:00.000Z',
+        acceptedAt: null,
+        expiresAt: '2099-12-04T12:20:00.000Z',
+        endedAt: '2026-12-04T11:52:00.000Z',
+        endedBy: 'parent-1',
+        canAccept: false,
+        canDecline: false,
+        isActive: false,
+      },
+      onSendMessage: async () => true,
+      onEndLocationShare: async () => true,
+      onOpenFamilyMap: () => undefined,
+    })
+  );
+  assert.ok(!declinedNormalSessionHtml.includes('data-testid="conversation-end-location-sharing-btn"'));
+
+  const activeNormalSessionHtml = renderToStaticMarkup(
+    React.createElement(ConversationScreen, {
+      conversation: familyConv,
+      familyRelationship: { ...parentRel, isLocationPaused: true },
+      currentUserId: 'parent-1',
+      locationShareSession: {
+        sessionId: 'sess-active-fam',
+        peerUserId: 'kid-1',
+        peerUsername: 'leo_kid',
+        peerDisplayName: 'Leo',
+        isFriend: false,
+        requesterId: 'kid-1',
+        recipientId: 'parent-1',
+        status: 'active',
+        requestedAt: '2026-12-04T11:50:00.000Z',
+        acceptedAt: '2026-12-04T11:51:00.000Z',
+        expiresAt: '2099-12-04T12:20:00.000Z',
+        endedAt: null,
+        endedBy: null,
+        canAccept: false,
+        canDecline: false,
+        isActive: true,
+      },
+      onSendMessage: async () => true,
+      onEndLocationShare: async () => true,
+      onOpenFamilyMap: () => undefined,
+    })
+  );
+  assert.ok(activeNormalSessionHtml.includes('data-testid="location-share-active-card"'));
+  assert.ok(activeNormalSessionHtml.includes('data-testid="conversation-end-location-sharing-btn"'));
+  assert.ok(activeNormalSessionHtml.includes('End Sharing'));
+  assert.ok(activeNormalSessionHtml.includes('data-testid="conversation-family-paused-notice"'));
+});
+
+test('SharedLocationMap familyMode supports Pause/Resume overlay even with viewerLocalPosition and normal-share End Sharing', async () => {
+  (globalThis as { self?: unknown }).self ??= globalThis;
+  const { SharedLocationMap } = await import('../chat/SharedLocationMap');
+
+  const pausedClassification = classifyFamilyLocationStatus({
+    snapshot: null,
+    isViewerOnline: true,
+    isLoading: false,
+    error: null,
+    isPaused: true,
+    pausedAt: '2026-12-05T02:00:00.000Z',
+  });
+
+  const pausedMapHtml = renderToStaticMarkup(
+    React.createElement(SharedLocationMap, {
+      theme: 'light',
+      currentUserId: 'parent-1',
+      familyMode: {
+        membershipId: 'mem-p1',
+        peerUserId: 'kid-1',
+        peerUsername: 'leo_kid',
+        peerDisplayName: 'Leo',
+        groupName: 'Rivera Family',
+        classification: pausedClassification,
+        isRefreshing: false,
+        isLocationPaused: true,
+        onRefresh: () => undefined,
+        onTogglePause: () => undefined,
+        normalLocationShare: {
+          session: {
+            sessionId: 'sess-active-fam',
+            peerUserId: 'kid-1',
+            peerUsername: 'leo_kid',
+            peerDisplayName: 'Leo',
+            isFriend: false,
+            requesterId: 'kid-1',
+            recipientId: 'parent-1',
+            status: 'active',
+            requestedAt: '2026-12-05T01:50:00.000Z',
+            acceptedAt: '2026-12-05T01:51:00.000Z',
+            expiresAt: '2099-12-05T02:51:00.000Z',
+            endedAt: null,
+            endedBy: null,
+            canAccept: false,
+            canDecline: false,
+            isActive: true,
+          },
+          isEnding: false,
+          onEnd: async () => true,
+        },
+      },
+      // Parent local marker present even though child coordinates are paused & cleared
+      locations: [
+        {
+          userId: 'parent-1',
+          latitude: 51.5,
+          longitude: -0.1,
+          accuracyMeters: 10,
+          heading: null,
+          speedMetersPerSecond: null,
+          capturedAt: '2026-12-05T02:00:00.000Z',
+          updatedAt: '2026-12-05T02:00:00.000Z',
+        },
+      ],
+      isLoading: false,
+      isPublishing: false,
+      error: null,
+      currentConversationId: 'conv-fam-1',
+      onBack: () => undefined,
+    })
+  );
+
+  assert.ok(pausedMapHtml.includes('data-testid="shared-map-empty-overlay"'));
+  assert.ok(pausedMapHtml.includes('Location paused'));
+  assert.ok(pausedMapHtml.includes('data-testid="family-map-toggle-pause-btn"'));
+  assert.ok(pausedMapHtml.includes('Resume Location'));
+  assert.ok(pausedMapHtml.includes('data-testid="family-map-end-normal-sharing-btn"'));
+  assert.ok(pausedMapHtml.includes('End Sharing'));
+  assert.ok(!pausedMapHtml.includes('data-testid="end-location-sharing-btn"'));
+  assert.ok(!pausedMapHtml.includes('>Pause<'));
 });

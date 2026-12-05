@@ -7,6 +7,8 @@ import {
   Loader2,
   MapPin,
   MessageCircle,
+  Pause,
+  Play,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -60,6 +62,7 @@ export interface FamilyScreenProps {
   onAcceptInviteWithConsent: (invitationId: string, consentAccepted: boolean) => Promise<boolean>;
   onDeclineInvite: (invitationId: string) => Promise<boolean>;
   onRemoveOrLeaveMember: (membershipId: string, mode: 'remove' | 'leave') => Promise<boolean>;
+  onSetMemberLocationPaused?: (membershipId: string, paused: boolean) => Promise<boolean>;
   onOpenFamilyMap: (memberUserId: string) => void;
   onOpenChatWithMember: (member: FamilyMembership) => Promise<void> | void;
   onClearFeedback?: () => void;
@@ -93,6 +96,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
   onAcceptInviteWithConsent,
   onDeclineInvite,
   onRemoveOrLeaveMember,
+  onSetMemberLocationPaused,
   onOpenFamilyMap,
   onOpenChatWithMember,
   onClearFeedback,
@@ -102,12 +106,21 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
   const [reviewingInviteId, setReviewingInviteId] = useState<string | null>(null);
   const [groupNameInput, setGroupNameInput] = useState(group?.name ?? 'My Family');
   const [searchInput, setSearchInput] = useState('');
-  const [pendingConfirm, setPendingConfirm] = useState<{
-    membershipId: string;
-    mode: 'remove' | 'leave';
-    peerLabel: string;
-    groupName: string;
-  } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<
+    | {
+        kind: 'remove_or_leave';
+        membershipId: string;
+        mode: 'remove' | 'leave';
+        peerLabel: string;
+        groupName: string;
+      }
+    | {
+        kind: 'pause_member';
+        membershipId: string;
+        peerLabel: string;
+      }
+    | null
+  >(null);
 
   useEffect(() => {
     setGroupNameInput(group?.name ?? 'My Family');
@@ -585,6 +598,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
               <ul className="space-y-2.5" data-testid="family-parent-members-list">
                 {parentMemberships.map((member) => {
                   const memberName = member.peerDisplayName || `@${member.peerUsername}`;
+                  const isPauseBusy = busyActionKey === `pause:${member.membershipId}`;
                   return (
                     <li
                       key={member.membershipId}
@@ -599,10 +613,24 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
                           <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
                             @{member.peerUsername} · Joined {formatExactTimestamp(member.joinedAt)}
                           </p>
+                          {member.isLocationPaused && (
+                            <p className="w3d-muted mt-1 text-xs text-amber-700 dark:text-amber-300">
+                              Paused{member.locationPausedAt ? ` · ${formatExactTimestamp(member.locationPausedAt)}` : ''}. Resume whenever you want to receive fresh updates again.
+                            </p>
+                          )}
                         </div>
-                        <span className="w3d-badge-success px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/75 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                          One-way viewing active
-                        </span>
+                        {member.isLocationPaused ? (
+                          <span
+                            className="w3d-status-warning px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/75 border border-amber-200 dark:border-amber-800/70 text-[11px] font-semibold text-amber-800 dark:text-amber-200"
+                            data-testid={`family-member-paused-badge-${member.peerUserId}`}
+                          >
+                            Location paused
+                          </span>
+                        ) : (
+                          <span className="w3d-badge-success px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/75 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                            One-way viewing active
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <button
@@ -623,11 +651,51 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
                           <MessageCircle className="w-3.5 h-3.5" />
                           <span>Open Chat</span>
                         </button>
+                        {onSetMemberLocationPaused && (
+                          member.isLocationPaused ? (
+                            <button
+                              type="button"
+                              disabled={isPauseBusy}
+                              onClick={() => void onSetMemberLocationPaused(member.membershipId, false)}
+                              className="w3d-btn-secondary min-h-[38px] px-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:opacity-50 text-xs font-semibold text-emerald-800 dark:text-emerald-200 inline-flex items-center gap-1.5"
+                              data-testid={`family-resume-member-${member.peerUserId}`}
+                            >
+                              {isPauseBusy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Play className="w-3.5 h-3.5" />
+                              )}
+                              <span>{isPauseBusy ? 'Resuming…' : 'Resume Location'}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isPauseBusy}
+                              onClick={() =>
+                                setPendingConfirm({
+                                  kind: 'pause_member',
+                                  membershipId: member.membershipId,
+                                  peerLabel: memberName,
+                                })
+                              }
+                              className="w3d-btn-secondary min-h-[38px] px-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60 disabled:opacity-50 text-xs font-semibold text-amber-800 dark:text-amber-200 inline-flex items-center gap-1.5"
+                              data-testid={`family-pause-member-${member.peerUserId}`}
+                            >
+                              {isPauseBusy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Pause className="w-3.5 h-3.5" />
+                              )}
+                              <span>{isPauseBusy ? 'Pausing…' : 'Pause Location'}</span>
+                            </button>
+                          )
+                        )}
                         <button
                           type="button"
                           disabled={busyActionKey === `member:${member.membershipId}`}
                           onClick={() =>
                             setPendingConfirm({
+                              kind: 'remove_or_leave',
                               membershipId: member.membershipId,
                               mode: 'remove',
                               peerLabel: memberName,
@@ -650,20 +718,30 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
 
         <ConfirmDialog
           open={pendingConfirm !== null}
-          title="Remove Family member?"
-          description={
-            pendingConfirm
-              ? `Remove ${pendingConfirm.peerLabel} from ${pendingConfirm.groupName}? Their one-way Family location authorization will be revoked immediately.`
-              : ''
+          title={
+            pendingConfirm?.kind === 'pause_member'
+              ? `Pause Family location for ${pendingConfirm.peerLabel}?`
+              : 'Remove Family member?'
           }
-          confirmLabel="Remove member"
-          destructive
+          description={
+            pendingConfirm?.kind === 'pause_member'
+              ? `Temporarily pause Family location updates from ${pendingConfirm.peerLabel}? Stored coordinates will be hidden, Family membership and chat remain active, and you can resume at any time.`
+              : pendingConfirm?.kind === 'remove_or_leave'
+                ? `Remove ${pendingConfirm.peerLabel} from ${pendingConfirm.groupName}? Their one-way Family location authorization will be revoked immediately.`
+                : ''
+          }
+          confirmLabel={pendingConfirm?.kind === 'pause_member' ? 'Pause Location' : 'Remove member'}
+          destructive={pendingConfirm?.kind === 'remove_or_leave'}
           onCancel={() => setPendingConfirm(null)}
           onConfirm={() => {
             const action = pendingConfirm;
             setPendingConfirm(null);
             if (!action) return;
-            void onRemoveOrLeaveMember(action.membershipId, action.mode);
+            if (action.kind === 'pause_member') {
+              void onSetMemberLocationPaused?.(action.membershipId, true);
+            } else {
+              void onRemoveOrLeaveMember(action.membershipId, action.mode);
+            }
           }}
         />
       </div>
@@ -789,33 +867,40 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
             </span>
           </div>
 
-          {kidMemberships.length > 0 && (
-            <div
-              className={`p-3 rounded-2xl border text-xs space-y-1 ${
-                publisherError || publisherGpsStage === 'permission_denied'
-                  ? 'w3d-status-warning bg-amber-50/85 dark:bg-amber-950/45 border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-100'
-                  : 'w3d-status-success bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-950 dark:text-emerald-100'
-              }`}
-              data-testid="family-kid-publisher-status"
-            >
-              <p className="font-semibold">
-                {publisherGpsStage === 'permission_denied'
-                  ? 'Location permission needed for Family updates'
-                  : publisherGpsStage === 'active'
-                    ? 'Live Family location publishing active'
-                    : isPublishing
-                      ? 'Preparing Family location updates…'
-                      : 'Family location sharing ready'}
-              </p>
-              <p className="opacity-85">
-                {publisherError
-                  ? publisherError
-                  : lastPublishedAt
-                    ? `Last uploaded fix: ${formatExactTimestamp(lastPublishedAt)}`
-                    : 'Waiting for first valid GPS fix while sharing is active.'}
-              </p>
-            </div>
-          )}
+          {kidMemberships.length > 0 && (() => {
+            const allKidPaused = kidMemberships.every((item) => item.isLocationPaused);
+            return (
+              <div
+                className={`p-3 rounded-2xl border text-xs space-y-1 ${
+                  allKidPaused || publisherError || publisherGpsStage === 'permission_denied'
+                    ? 'w3d-status-warning bg-amber-50/85 dark:bg-amber-950/45 border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-100'
+                    : 'w3d-status-success bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-950 dark:text-emerald-100'
+                }`}
+                data-testid="family-kid-publisher-status"
+              >
+                <p className="font-semibold">
+                  {allKidPaused
+                    ? 'Family location updates paused by organizer'
+                    : publisherGpsStage === 'permission_denied'
+                      ? 'Location permission needed for Family updates'
+                      : publisherGpsStage === 'active'
+                        ? 'Live Family location publishing active'
+                        : isPublishing
+                          ? 'Preparing Family location updates…'
+                          : 'Family location sharing ready'}
+                </p>
+                <p className="opacity-85">
+                  {allKidPaused
+                    ? 'Your Family organizer paused ongoing Family location updates. Family membership and Family chat remain active.'
+                    : publisherError
+                      ? publisherError
+                      : lastPublishedAt
+                        ? `Last uploaded fix: ${formatExactTimestamp(lastPublishedAt)}`
+                        : 'Waiting for first valid GPS fix while sharing is active.'}
+                </p>
+              </div>
+            );
+          })()}
 
           {kidMemberships.length === 0 ? (
             <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
@@ -841,14 +926,23 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
                           {formatExactTimestamp(membership.joinedAt)}
                         </p>
                       </div>
-                      <span className="w3d-badge-success px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/75 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                        Sharing your location (one-way)
-                      </span>
+                      {membership.isLocationPaused ? (
+                        <span
+                          className="w3d-status-warning px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/75 border border-amber-200 dark:border-amber-800/70 text-[11px] font-semibold text-amber-800 dark:text-amber-200"
+                          data-testid={`family-kid-paused-badge-${membership.membershipId}`}
+                        >
+                          Location paused by organizer
+                        </span>
+                      ) : (
+                        <span className="w3d-badge-success px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/75 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          Sharing your location (one-way)
+                        </span>
+                      )}
                     </div>
                     <p className="w3d-muted text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                      {organizerName} can view your available location. You do not automatically see
-                      theirs — use Open Chat to request a separate normal live-location share if
-                      needed.
+                      {membership.isLocationPaused
+                        ? `${organizerName} paused ongoing Family location updates. Your membership and Family chat remain active, and only the Family organizer can resume updates.`
+                        : `${organizerName} can view your available location. You do not automatically see theirs — use Open Chat to request a separate normal live-location share if needed.`}
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
@@ -865,6 +959,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
                         disabled={busyActionKey === `member:${membership.membershipId}`}
                         onClick={() =>
                           setPendingConfirm({
+                            kind: 'remove_or_leave',
                             membershipId: membership.membershipId,
                             mode: 'leave',
                             peerLabel: organizerName,
@@ -887,10 +982,10 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
       </div>
 
       <ConfirmDialog
-        open={pendingConfirm !== null}
+        open={pendingConfirm?.kind === 'remove_or_leave'}
         title="Leave Family group?"
         description={
-          pendingConfirm
+          pendingConfirm?.kind === 'remove_or_leave'
             ? `Leave ${pendingConfirm.groupName} and stop sharing your live location with ${pendingConfirm.peerLabel}? Family membership and location-sharing permissions can be revoked here, subject to guardian or age-related safeguards where applicable.`
             : ''
         }
@@ -900,7 +995,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
         onConfirm={() => {
           const action = pendingConfirm;
           setPendingConfirm(null);
-          if (!action) return;
+          if (!action || action.kind !== 'remove_or_leave') return;
           void onRemoveOrLeaveMember(action.membershipId, action.mode);
         }}
       />
