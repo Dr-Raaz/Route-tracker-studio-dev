@@ -30,6 +30,10 @@ import type { SharedLocationState } from '../../hooks/useSharedLocation';
 import { INITIAL_SHARED_LOCATION_DIAGNOSTICS } from '../../hooks/sharedLocationLogic';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { formatDateShort } from '../../utils/format';
+import {
+  resolveConversationEarthButtonMode,
+  type FamilyPeerRelationship,
+} from '../../services/family/familyLogic';
 import { getConversationLocationShareViewState } from './chatViewModel';
 
 const SharedLocationMap = React.lazy(() =>
@@ -38,6 +42,7 @@ const SharedLocationMap = React.lazy(() =>
 
 export interface ConversationScreenProps {
   conversation?: ConversationListItem | null;
+  familyRelationship?: FamilyPeerRelationship | null;
   peerPresence?: { lastSeenAt: string; isOnline: boolean } | null;
   isOpeningConversation?: boolean;
   currentUserId?: string | null;
@@ -62,10 +67,13 @@ export interface ConversationScreenProps {
   onAcceptLocationShare?: (sessionId: string) => Promise<unknown>;
   onDeclineLocationShare?: (sessionId: string) => Promise<unknown>;
   onEndLocationShare?: (sessionId: string) => Promise<unknown>;
+  onOpenFamilyMap?: (peerUserId: string) => void;
   onClearError?: () => void;
   onClearLocationShareError?: () => void;
   onSharedMapOpenChange?: (open: boolean) => void;
+  showActiveLocationCardInPopup?: boolean;
   onBack?: () => void;
+  onPopupClose?: () => void;
 }
 
 function formatLastSeen(isoTimestamp: string): string {
@@ -101,6 +109,7 @@ function formatMessageTimestampLabel(isoTimestamp: string): string {
 
 export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   conversation = null,
+  familyRelationship = null,
   peerPresence = null,
   isOpeningConversation = false,
   currentUserId = null,
@@ -125,10 +134,13 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   onAcceptLocationShare,
   onDeclineLocationShare,
   onEndLocationShare,
+  onOpenFamilyMap,
   onClearError,
   onClearLocationShareError,
   onSharedMapOpenChange,
+  showActiveLocationCardInPopup = false,
   onBack,
+  onPopupClose,
 }) => {
   const [draft, setDraft] = useState('');
   const [isSharePopupOpen, setIsSharePopupOpen] = useState(false);
@@ -141,6 +153,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const [pendingReplyMessageId, setPendingReplyMessageId] = useState<string | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [locationShareEndedNotice, setLocationShareEndedNotice] = useState<string | null>(null);
   const olderLoadRequestedRef = useRef(false);
   const lastReplyLoadMessageCountRef = useRef<number | null>(null);
   const [swipeDrag, setSwipeDrag] = useState<{ messageId: string; offsetX: number } | null>(null);
@@ -148,6 +161,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     | { kind: 'delete_conversation'; forBoth: boolean }
     | { kind: 'remove_friend'; peerUserId: string; peerUsername: string }
     | { kind: 'delete_message'; messageId: string; forBoth: boolean }
+    | { kind: 'end_location_share'; sessionId: string; peerLabel: string }
     | null
   >(null);
   const messageGestureRef = useRef<{ messageId: string; x: number; y: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
@@ -173,6 +187,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     setReplyTarget(null);
     setPendingReplyMessageId(null);
     setHighlightedMessageId(null);
+    setLocationShareEndedNotice(null);
     setPendingConfirm(null);
   }, [conversationId]);
 
@@ -282,8 +297,18 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     lastTailMessageIdRef.current = tailMessageId;
   }, [conversationId, tailMessageId, messages.length, isMapChatPopupOpen]);
 
+  const isFamilyMember = Boolean(familyRelationship?.isFamilyMember);
+  const isAuthorizedConnection = Boolean(conversation?.isFriend || isFamilyMember);
+  const earthMode = conversation
+    ? resolveConversationEarthButtonMode({
+        isFriend: Boolean(conversation.isFriend),
+        isFamilyMember,
+        canViewPeerFamilyLocation: Boolean(familyRelationship?.canViewPeerLocation),
+      })
+    : 'hidden';
+
   const canCompose =
-    Boolean(conversation) && Boolean(conversation?.isFriend) && !isOpeningConversation && Boolean(onSendMessage);
+    Boolean(conversation) && isAuthorizedConnection && !isOpeningConversation && Boolean(onSendMessage);
 
   const handleReply = (message: ChatMessage) => {
     setReplyTarget(message);
@@ -380,7 +405,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       });
   }, [pendingReplyMessageId, messages, hasMoreMessages, isLoadingOlder, onLoadOlder]);
 
-  const canShowLocationShareButton = Boolean(conversation) && Boolean(conversation?.isFriend);
+  const canShowLocationShareButton = Boolean(conversation) && earthMode !== 'hidden';
   const activeLocationSession = locationShareSession?.isActive && locationShareSession.status === 'active' ? locationShareSession : null;
   const isViewerMapActuallyOpen = isSharedMapOpen && Boolean(activeLocationSession);
 
@@ -411,7 +436,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const shareView = getConversationLocationShareViewState(
     locationShareSession,
     currentUserId,
-    Boolean(conversation?.isFriend)
+    Boolean(conversation?.isFriend),
+    Date.now(),
+    isFamilyMember
   );
 
   const trimmedLength = draft.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '').length;
@@ -444,6 +471,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     if (!onRequestLocationShare || isSubmittingLocationShare || !shareView.canRequest) {
       return;
     }
+    setLocationShareEndedNotice(null);
     // Keep the Earth popup expanded; refreshed session state changes the
     // available action from Request Location to Cancel Location Request.
     await onRequestLocationShare();
@@ -460,6 +488,18 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     // LocationShareSession exposes sessionId (not id).
     // Keep the popup open so the refreshed state restores Request Location.
     await onEndLocationShare(shareView.session.sessionId);
+  };
+
+  const handleEndLocationShareSession = async (sessionId: string, peerLabel: string) => {
+    if (!onEndLocationShare || isSubmittingLocationShare) {
+      return;
+    }
+    const ended = await onEndLocationShare(sessionId);
+    if (ended) {
+      setIsSharedMapOpen(false);
+      setIsSharePopupOpen(false);
+      setLocationShareEndedNotice(`Live location sharing with ${peerLabel} has ended.`);
+    }
   };
 
   const peerTitle = conversation
@@ -494,7 +534,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                 {peerTitle}
               </h2>
-              {conversation && !conversation.isFriend && (
+              {conversation && isFamilyMember && !conversation.isFriend && (
+                <span className="w3d-badge-accent px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950/70 text-[11px] font-medium text-blue-700 dark:text-blue-300 shrink-0" data-testid="conversation-family-badge">
+                  Family
+                </span>
+              )}
+              {conversation && !isAuthorizedConnection && (
                 <span className="w3d-badge-neutral px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 shrink-0">
                   Read-only
                 </span>
@@ -502,7 +547,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </div>
             <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 truncate">
               {conversation
-                ? `@${conversation.peerUsername}${conversation.isFriend ? (peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : formatLastSeen(peerPresence.lastSeenAt)}` : '') : ' · No longer friends'}`
+                ? `@${conversation.peerUsername}${isAuthorizedConnection ? (peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : formatLastSeen(peerPresence.lastSeenAt)}` : '') : ' · No longer friends'}`
                 : 'Choose a friend or conversation to begin'}
             </p>
           </div>
@@ -545,7 +590,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         </div>}
       </div>
 
-      {(conversation && (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing' || (!isMapPopup && shareView.kind === 'active'))) && (
+      {(conversation && (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing' || ((!isMapPopup || showActiveLocationCardInPopup) && shareView.kind === 'active'))) && (
         <div
           className="absolute top-[76px] sm:top-[84px] left-0 right-0 z-20 px-3 sm:px-4 pointer-events-none"
           data-testid="location-share-fixed-banner"
@@ -616,33 +661,55 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       </div>
                     </div>
                   )}
-          </div>
-      {!isMapPopup && conversation && shareView.kind === 'active' && (
-        <div
-          role="region"
-          aria-label="Active location sharing"
-          className="w3d-status-success px-3 py-2 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/50 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-xs text-emerald-950 dark:text-emerald-100 flex items-center gap-2.5 shrink-0"
-          data-testid="location-share-active-card"
-        >
-          <span className="relative flex h-2.5 w-2.5 shrink-0">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="font-semibold">Live location sharing active</p>
-            <p className="text-emerald-900/80 dark:text-emerald-100/80">
-              Location sharing is active with {peerTitle}.
-            </p>
-          </div>
-        </div>
-      )}
 
+                  {(!isMapPopup || showActiveLocationCardInPopup) && conversation && shareView.kind === 'active' && (
+                    <div
+                      role="region"
+                      aria-label="Active location sharing"
+                      className="w3d-status-success px-3 py-2 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/50 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-xs text-emerald-950 dark:text-emerald-100 flex items-center gap-2.5 shrink-0"
+                      data-testid="location-share-active-card"
+                    >
+                      <span className="relative flex h-2.5 w-2.5 shrink-0">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold">Live location sharing active</p>
+                        <p className="text-emerald-900/80 dark:text-emerald-100/80 truncate">
+                          Location sharing is active with {peerTitle}.
+                        </p>
+                      </div>
+                      {activeLocationSession && onEndLocationShare && (
+                        <button
+                          type="button"
+                          disabled={isSubmittingLocationShare}
+                          onClick={() =>
+                            setPendingConfirm({
+                              kind: 'end_location_share',
+                              sessionId: activeLocationSession.sessionId,
+                              peerLabel: peerTitle,
+                            })
+                          }
+                          className="w3d-btn-danger-soft min-h-[34px] px-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/70 disabled:opacity-50 text-xs font-semibold text-rose-700 dark:text-rose-200 inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                          data-testid="conversation-end-location-sharing-btn"
+                        >
+                          {isSubmittingLocationShare ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <X className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isSubmittingLocationShare ? 'Ending…' : 'End Sharing'}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+          </div>
         </div>
       )}
 
       <div
         ref={scrollContainerRef}
-        className={`absolute inset-0 min-h-0 overflow-y-auto overscroll-contain px-3 ${isMapPopup ? ((shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : 'pt-[76px] sm:pt-[84px]') : (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : shareView.kind === 'active' ? 'pt-[156px] sm:pt-[164px]' : 'pt-[76px] sm:pt-[84px]'} pb-[144px] sm:px-4 sm:pb-[148px] flex flex-col gap-2.5`}
+        className={`absolute inset-0 min-h-0 overflow-y-auto overscroll-contain px-3 ${isMapPopup ? ((shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : (showActiveLocationCardInPopup && shareView.kind === 'active') ? 'pt-[156px] sm:pt-[164px]' : 'pt-[76px] sm:pt-[84px]') : (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : shareView.kind === 'active' ? 'pt-[156px] sm:pt-[164px]' : 'pt-[76px] sm:pt-[84px]'} pb-[144px] sm:px-4 sm:pb-[148px] flex flex-col gap-2.5`}
         data-testid="conversation-messages-scroll"
         onPointerDown={(event) => {
           if (event.target === event.currentTarget) messageInputRef.current?.blur();
@@ -688,7 +755,37 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         </div>
       )}
 
-      {conversation && !conversation.isFriend && (
+      {locationShareEndedNotice && shareView.kind !== 'active' && (
+        <div
+          role="status"
+          className="w3d-status-info mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-blue-50/75 dark:bg-blue-950/60 backdrop-blur-xl border border-blue-200/70 dark:border-blue-800/60 text-xs text-blue-950 dark:text-blue-100 flex items-center justify-between gap-2 shrink-0"
+          data-testid="location-share-ended-notice"
+        >
+          <span>{locationShareEndedNotice}</span>
+          <button
+            type="button"
+            onClick={() => setLocationShareEndedNotice(null)}
+            aria-label="Dismiss location-sharing notice"
+            className="w3d-btn-ghost p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {conversation && familyRelationship?.isFamilyMember && familyRelationship.isLocationPaused && (
+        <div
+          role="status"
+          className="w3d-status-warning mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-amber-50/75 dark:bg-amber-950/50 backdrop-blur-xl border border-amber-200/70 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-100 shrink-0"
+          data-testid="conversation-family-paused-notice"
+        >
+          {familyRelationship.canViewPeerLocation
+            ? `Family location updates from ${peerTitle} are currently paused. Resume them from Family settings or the Family live map.`
+            : `Family location updates are paused by ${peerTitle}. Family membership and chat remain active.`}
+        </div>
+      )}
+
+      {conversation && !isAuthorizedConnection && (
         <div
           role="status"
           className="w3d-status-neutral mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-slate-100/75 dark:bg-slate-800/70 backdrop-blur-xl border border-slate-200/70 dark:border-slate-700/60 text-xs text-slate-700 dark:text-slate-300 shrink-0"
@@ -764,7 +861,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                     No messages yet
                   </p>
                   <p className="w3d-canvas-muted mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    {conversation.isFriend
+                    {isAuthorizedConnection
                       ? `Send a message below to start chatting with @${conversation.peerUsername}.`
                       : `There are no saved messages in this conversation with @${conversation.peerUsername}.`}
                   </p>
@@ -895,7 +992,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && !isMapPopup && (
             <div ref={sharePopupContainerRef} className="relative shrink-0 flex flex-col items-center gap-0.5">
-              {typeof document !== 'undefined' &&
+              {earthMode === 'normal_location_share' &&
+                typeof document !== 'undefined' &&
                 createPortal(
                   <div
                     ref={sharePopupOverlayRef}
@@ -1012,6 +1110,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 ref={earthTriggerRef}
                 type="button"
                 onClick={() => {
+                  if (earthMode === 'family_direct_map' && conversation) {
+                    setIsSharePopupOpen(false);
+                    onOpenFamilyMap?.(conversation.peerUserId);
+                    return;
+                  }
                   if (shareView.kind === 'active' && activeLocationSession) {
                     setIsSharePopupOpen(false);
                     openSharedMap();
@@ -1025,25 +1128,33 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   if (rect) setEarthOrigin({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
                   setIsSharePopupOpen(true);
                 }}
-                aria-label="Location sharing"
-                aria-expanded={isSharePopupOpen}
-                title="Location sharing"
+                aria-label={earthMode === 'family_direct_map' ? 'Open Family live map' : 'Location sharing'}
+                aria-expanded={earthMode === 'family_direct_map' ? undefined : isSharePopupOpen}
+                title={earthMode === 'family_direct_map' ? 'Open Family live map' : 'Location sharing'}
                 className={`w3d-btn-pill w-10 h-10 rounded-full border flex items-center justify-center transition-all duration-300 active:scale-90 shrink-0 ${
-                  shareView.kind === 'active'
-                    ? 'w3d-pill-active bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
-                    : shareView.kind === 'pending_outgoing' || shareView.kind === 'pending_incoming'
-                      ? 'w3d-pill-pending bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800'
-                      : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  earthMode === 'family_direct_map'
+                    ? 'w3d-pill-active bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800'
+                    : shareView.kind === 'active'
+                      ? 'w3d-pill-active bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
+                      : shareView.kind === 'pending_outgoing' || shareView.kind === 'pending_incoming'
+                        ? 'w3d-pill-pending bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800'
+                        : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
                 data-testid="location-share-trigger-btn"
               >
-                <span className={`text-[36px] leading-none transition-transform duration-300 ${shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
+                <span className={`text-[36px] leading-none transition-transform duration-300 ${earthMode === 'normal_location_share' && shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
               </button>
-              {shareView.kind === 'active' && (
-                <span className="w3d-badge-success inline-flex items-center gap-1 text-xs font-semibold leading-none text-emerald-700 dark:text-emerald-300 whitespace-nowrap" data-testid="view-shared-map-hint">
-                  View map
-                  <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+              {earthMode === 'family_direct_map' ? (
+                <span className="w3d-badge-accent inline-flex items-center gap-1 text-[10px] font-semibold leading-none text-blue-700 dark:text-blue-300 whitespace-nowrap" data-testid="family-direct-map-hint">
+                  Family map
                 </span>
+              ) : (
+                shareView.kind === 'active' && (
+                  <span className="w3d-badge-success inline-flex items-center gap-1 text-xs font-semibold leading-none text-emerald-700 dark:text-emerald-300 whitespace-nowrap" data-testid="view-shared-map-hint">
+                    View map
+                    <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                  </span>
+                )
               )}
             </div>
           )}
@@ -1063,7 +1174,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             placeholder={
               !conversation
                 ? 'Select a conversation to send a message'
-                : !conversation.isFriend
+                : !isAuthorizedConnection
                   ? 'Sending is disabled because you are no longer friends'
                   : `Message @${conversation.peerUsername}`
             }
@@ -1118,37 +1229,46 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     <ConfirmDialog
       open={pendingConfirm !== null}
       title={
-        pendingConfirm?.kind === 'delete_conversation'
-          ? pendingConfirm.forBoth
-            ? 'Delete chat for both?'
-            : 'Delete chat for you?'
-          : pendingConfirm?.kind === 'remove_friend'
-            ? 'Remove friend?'
-            : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
-              ? 'Delete message for both?'
-              : 'Delete message for you?'
+        pendingConfirm?.kind === 'end_location_share'
+          ? 'End live location sharing?'
+          : pendingConfirm?.kind === 'delete_conversation'
+            ? pendingConfirm.forBoth
+              ? 'Delete chat for both?'
+              : 'Delete chat for you?'
+            : pendingConfirm?.kind === 'remove_friend'
+              ? 'Remove friend?'
+              : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
+                ? 'Delete message for both?'
+                : 'Delete message for you?'
       }
       description={
-        pendingConfirm?.kind === 'delete_conversation'
-          ? pendingConfirm.forBoth
-            ? 'Permanently delete this entire conversation for both accounts? This cannot be undone.'
-            : 'Delete this conversation for you? The other person will keep their chat.'
-          : pendingConfirm?.kind === 'remove_friend'
-            ? `Remove @${pendingConfirm.peerUsername} from your friends? Existing messages stay readable.`
-            : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
-              ? 'Permanently delete this message for both accounts? This cannot be undone.'
-              : 'Delete this message for you only?'
+        pendingConfirm?.kind === 'end_location_share'
+          ? isFamilyMember
+            ? `Stop sharing your live location with ${pendingConfirm.peerLabel}? Coordinates from this chat session will be cleared immediately. Family membership and Family chat stay active.`
+            : `Stop sharing your live location with ${pendingConfirm.peerLabel}? Coordinates from this session will be cleared immediately.`
+          : pendingConfirm?.kind === 'delete_conversation'
+            ? pendingConfirm.forBoth
+              ? 'Permanently delete this entire conversation for both accounts? This cannot be undone.'
+              : 'Delete this conversation for you? The other person will keep their chat.'
+            : pendingConfirm?.kind === 'remove_friend'
+              ? `Remove @${pendingConfirm.peerUsername} from your friends? Existing messages stay readable.`
+              : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
+                ? 'Permanently delete this message for both accounts? This cannot be undone.'
+                : 'Delete this message for you only?'
       }
       confirmLabel={
-        pendingConfirm?.kind === 'remove_friend'
-          ? 'Remove friend'
-          : pendingConfirm?.kind === 'delete_conversation' && pendingConfirm.forBoth
-            ? 'Delete for both'
-            : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
+        pendingConfirm?.kind === 'end_location_share'
+          ? 'End Sharing'
+          : pendingConfirm?.kind === 'remove_friend'
+            ? 'Remove friend'
+            : pendingConfirm?.kind === 'delete_conversation' && pendingConfirm.forBoth
               ? 'Delete for both'
-              : 'Delete'
+              : pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth
+                ? 'Delete for both'
+                : 'Delete'
       }
       destructive={
+        pendingConfirm?.kind === 'end_location_share' ||
         pendingConfirm?.kind === 'remove_friend' ||
         pendingConfirm?.kind === 'delete_conversation' ||
         (pendingConfirm?.kind === 'delete_message' && pendingConfirm.forBoth)
@@ -1158,7 +1278,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         const action = pendingConfirm;
         setPendingConfirm(null);
         if (!action) return;
-        if (action.kind === 'delete_conversation') {
+        if (action.kind === 'end_location_share') {
+          void handleEndLocationShareSession(action.sessionId, action.peerLabel);
+        } else if (action.kind === 'delete_conversation') {
           void handleDeleteConversation(action.forBoth);
         } else if (action.kind === 'remove_friend') {
           void onRemoveFriend?.(action.peerUserId, action.peerUsername);
@@ -1169,6 +1291,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     />
   );
 
+  if (onPopupClose) return <>{renderConversationPanel(true, onPopupClose)}{sharedMapOverlay}{confirmDialog}</>;
   if (!onBack) return <>{renderConversationPanel(false)}{sharedMapOverlay}{confirmDialog}</>;
 
   return (

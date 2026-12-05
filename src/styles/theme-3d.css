@@ -593,7 +593,7 @@ html[data-theme-system="3d"] body,
 
 [data-theme-system="3d"] .w3d-status-success :is(h1, h2, h3, p, strong),
 [data-theme-system="3d"] .w3d-status-success .w3d-btn-ghost,
-[data-theme-system="3d"] .w3d-status-success button:not(.w3d-btn-primary):not(.w3d-btn-secondary):not(.w3d-btn-danger) {
+[data-theme-system="3d"] .w3d-status-success button:not(.w3d-btn-primary):not(.w3d-btn-secondary):not(.w3d-btn-danger):not(.w3d-btn-danger-soft) {
   color: var(--w3d-success-text) !important;
 }
 
@@ -609,7 +609,7 @@ html[data-theme-system="3d"] body,
 
 [data-theme-system="3d"] .w3d-status-warning :is(h1, h2, h3, p, strong),
 [data-theme-system="3d"] .w3d-status-warning .w3d-btn-ghost,
-[data-theme-system="3d"] .w3d-status-warning button:not(.w3d-btn-primary):not(.w3d-btn-secondary):not(.w3d-btn-danger) {
+[data-theme-system="3d"] .w3d-status-warning button:not(.w3d-btn-primary):not(.w3d-btn-secondary):not(.w3d-btn-danger):not(.w3d-btn-danger-soft) {
   color: var(--w3d-warning-text) !important;
 }
 
@@ -625,7 +625,7 @@ html[data-theme-system="3d"] body,
 
 [data-theme-system="3d"] .w3d-status-danger :is(h1, h2, h3, p, strong),
 [data-theme-system="3d"] .w3d-status-danger .w3d-btn-ghost,
-[data-theme-system="3d"] .w3d-status-danger button:not(.w3d-btn-primary):not(.w3d-btn-secondary):not(.w3d-btn-danger) {
+[data-theme-system="3d"] .w3d-status-danger button:not(.w3d-btn-primary):not(.w3d-btn-secondary):not(.w3d-btn-danger):not(.w3d-btn-danger-soft) {
   color: var(--w3d-danger-text) !important;
 }
 

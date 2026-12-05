@@ -5,6 +5,7 @@ import type { Database } from '../supabase/database.types';
 import {
   getUserRealtimeTopic,
   parseChatInvalidationPayload,
+  parseFamilyInvalidationPayload,
   parseFriendInvalidationPayload,
   parseLocationShareInvalidationPayload,
   subscribeToUserRealtimeChannel,
@@ -391,4 +392,43 @@ test('parseChatInvalidationPayload accepts receipt updates', () => {
     parseChatInvalidationPayload({ kind: 'receipt_updated', conversation_id: 'conv-9' }),
     { kind: 'receipt_updated', conversationId: 'conv-9', messageId: null }
   );
+});
+
+test('parseFamilyInvalidationPayload accepts pause/resume and membership kinds without leaking extra fields', () => {
+  const validKinds = [
+    'family_invitation_created',
+    'family_invitation_updated',
+    'family_membership_revoked',
+    'family_location_pause_changed',
+  ] as const;
+
+  for (const kind of validKinds) {
+    assert.deepEqual(
+      parseFamilyInvalidationPayload({
+        event: 'family_invalidation',
+        payload: {
+          kind,
+          invitation_id: 'inv-1',
+          latitude: 51.5,
+        },
+      }),
+      {
+        kind,
+        invitationId: 'inv-1',
+      }
+    );
+  }
+
+  assert.deepEqual(
+    parseFamilyInvalidationPayload({
+      kind: 'family_location_pause_changed',
+    }),
+    {
+      kind: 'family_location_pause_changed',
+      invitationId: null,
+    }
+  );
+
+  assert.equal(parseFamilyInvalidationPayload(null), null);
+  assert.equal(parseFamilyInvalidationPayload({ kind: 'family_unknown' }), null);
 });

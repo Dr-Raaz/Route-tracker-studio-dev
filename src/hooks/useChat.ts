@@ -69,7 +69,8 @@ function isConversationPaneVisible(route: AppRoute): boolean {
 export function useChat(
   auth: AuthState,
   friends: readonly FriendListItem[],
-  activeRoute: AppRoute
+  activeRoute: AppRoute,
+  familyPeerIds: readonly string[] = []
 ) {
   const eligible = canUseChat(auth) && supabaseClient !== null;
   const activeUserId = eligible ? auth.userId : null;
@@ -105,11 +106,23 @@ export function useChat(
   const openRequestRef = useRef(0);
   const locationShareInFlightRef = useRef(false);
   const prevFriendsSignatureRef = useRef<string | null>(null);
+  const selectedConversationRef = useRef<ConversationListItem | null>(null);
 
   selectedConversationIdRef.current = selectedConversationId;
   threadsByIdRef.current = threadsById;
   activeRouteRef.current = activeRoute;
   conversationsRef.current = conversations;
+
+  const familyPeerSignature = useMemo(
+    () => [...new Set(familyPeerIds.filter(Boolean))].sort().join(','),
+    [familyPeerIds]
+  );
+  const familyPeerIdSet = useMemo(
+    () => new Set(familyPeerSignature ? familyPeerSignature.split(',') : []),
+    [familyPeerSignature]
+  );
+  const familyPeerIdSetRef = useRef(familyPeerIdSet);
+  familyPeerIdSetRef.current = familyPeerIdSet;
 
   // Native notification suppression follows the actually visible conversation.
   // Clear the native value on route/background changes so other chats still notify.
@@ -274,7 +287,12 @@ export function useChat(
       return;
     }
 
-    const friendIds = [...new Set(friends.map((friend) => friend.friendUserId).filter(Boolean))];
+    const friendIds = [
+      ...new Set([
+        ...friends.map((friend) => friend.friendUserId),
+        ...familyPeerIdSet,
+      ].filter(Boolean)),
+    ];
     let active = true;
     const applyPresenceRow = (row: { user_id?: string; last_seen_at?: string } | null) => {
       if (!active || !row?.user_id || !row.last_seen_at) return;
@@ -349,12 +367,16 @@ export function useChat(
       document.removeEventListener('visibilitychange', onVisibilityChange);
       void client.removeChannel(channel);
     };
-  }, [activeUserId, eligible, friends]);
+  }, [activeUserId, eligible, friends, familyPeerIdSet]);
 
-  // Keep conversation isFriend flags and location-share state fresh when friends list changes
-  const friendsSignature = useMemo(
-    () => friends.map((item) => item.friendUserId).sort().join(','),
-    [friends]
+  // Keep conversation isFriend flags and location-share state fresh when friends or Family list changes
+  const connectionSignature = useMemo(
+    () =>
+      [
+        friends.map((item) => item.friendUserId).sort().join(','),
+        familyPeerSignature,
+      ].join('|'),
+    [familyPeerSignature, friends]
   );
 
   useEffect(() => {
@@ -363,15 +385,15 @@ export function useChat(
       return;
     }
     if (prevFriendsSignatureRef.current === null) {
-      prevFriendsSignatureRef.current = friendsSignature;
+      prevFriendsSignatureRef.current = connectionSignature;
       return;
     }
-    if (prevFriendsSignatureRef.current !== friendsSignature) {
-      prevFriendsSignatureRef.current = friendsSignature;
+    if (prevFriendsSignatureRef.current !== connectionSignature) {
+      prevFriendsSignatureRef.current = connectionSignature;
       void refreshConversations().catch(() => undefined);
       void refreshLocationShareSessions().catch(() => undefined);
     }
-  }, [eligible, friendsSignature, refreshConversations, refreshLocationShareSessions]);
+  }, [connectionSignature, eligible, refreshConversations, refreshLocationShareSessions]);
 
   // Schedule a targeted refresh when the earliest open pending/active session hits expiresAt
   useEffect(() => {
@@ -501,26 +523,38 @@ export function useChat(
     [eligible, loadLatestMessagesForConversation]
   );
 
-  const openConversationWithFriend = useCallback(
-    async (friendUserId: string): Promise<string | null> => {
+  const openConversationWithPeer = useCallback(
+    async (
+      peerUserId: string,
+      peerMeta?: { username?: string | null; displayName?: string | null; isFriend?: boolean }
+    ): Promise<string | null> => {
       const client = supabaseClient;
-      const friend = friends.find((item) => item.friendUserId === friendUserId);
-      if (!eligible || !client || !friend) return null;
+      const friend = friends.find((item) => item.friendUserId === peerUserId);
+      const isAuthorizedPeer = Boolean(friend) || familyPeerIdSetRef.current.has(peerUserId);
+      if (!eligible || !client || !peerUserId || !isAuthorizedPeer) return null;
+
+      const existingConversation = conversationsRef.current.find(
+        (item) => item.peerUserId === peerUserId
+      );
+      if (existingConversation) {
+        await selectConversation(existingConversation.conversationId);
+        return existingConversation.conversationId;
+      }
 
       openInFlightRef.current = true;
       const requestId = ++openRequestRef.current;
       const generation = generationRef.current;
-      const pendingId = `pending:${friendUserId}`;
+      const pendingId = `pending:${peerUserId}`;
 
       setError(null);
       setLocationShareError(null);
       setIsOpeningConversation(true);
       const pendingConversation: ConversationListItem = {
         conversationId: pendingId,
-        peerUserId: friend.friendUserId,
-        peerUsername: friend.username,
-        peerDisplayName: friend.displayName,
-        isFriend: true,
+        peerUserId,
+        peerUsername: friend?.username ?? peerMeta?.username ?? 'family',
+        peerDisplayName: friend?.displayName ?? peerMeta?.displayName ?? null,
+        isFriend: friend ? true : Boolean(peerMeta?.isFriend),
         lastMessageId: null,
         lastMessageSenderId: null,
         lastMessageBody: null,
@@ -538,7 +572,7 @@ export function useChat(
       setIsLoadingMessages(false);
 
       try {
-        const summary = await getOrCreateConversation(client, friendUserId);
+        const summary = await getOrCreateConversation(client, peerUserId);
         if (
           generation !== generationRef.current ||
           requestId !== openRequestRef.current ||
@@ -586,7 +620,14 @@ export function useChat(
         }
       }
     },
-    [eligible, friends, loadLatestMessagesForConversation, refreshConversations]
+    [eligible, friends, loadLatestMessagesForConversation, refreshConversations, selectConversation]
+  );
+
+  const openConversationWithFriend = useCallback(
+    async (friendUserId: string): Promise<string | null> => {
+      return openConversationWithPeer(friendUserId);
+    },
+    [openConversationWithPeer]
   );
 
   const loadOlderMessages = useCallback(async (): Promise<void> => {
@@ -769,14 +810,18 @@ export function useChat(
   const requestLocationShare = useCallback(async (): Promise<RequestLocationShareResult | null> => {
     const client = supabaseClient;
     const conversationId = selectedConversationIdRef.current;
-    const currentConversation = conversationsRef.current.find(
-      (item) => item.conversationId === conversationId
+    const currentConversation =
+      conversationsRef.current.find((item) => item.conversationId === conversationId) ??
+      selectedConversationRef.current;
+    const isAuthorizedPeer = Boolean(
+      currentConversation &&
+        (currentConversation.isFriend || familyPeerIdSetRef.current.has(currentConversation.peerUserId))
     );
     if (
       !eligible ||
       !client ||
       !currentConversation ||
-      !currentConversation.isFriend ||
+      !isAuthorizedPeer ||
       locationShareInFlightRef.current
     ) {
       return null;
@@ -937,16 +982,17 @@ export function useChat(
   }, []);
 
   const activeLocationShareByPeer = useMemo(
-    () => getActiveLocationShareSessionByPeer(locationShareSessions),
-    [locationShareSessions]
+    () => getActiveLocationShareSessionByPeer(locationShareSessions, Date.now(), familyPeerIdSet),
+    [familyPeerIdSet, locationShareSessions]
   );
 
   const orderedConversations = useMemo(
     () =>
       sortConversationsForList(conversations, {
         activeSessionsByPeer: activeLocationShareByPeer,
+        familyPeerIds: familyPeerIdSet,
       }),
-    [conversations, activeLocationShareByPeer]
+    [activeLocationShareByPeer, conversations, familyPeerIdSet]
   );
 
   const selectedConversation = useMemo(
@@ -955,14 +1001,17 @@ export function useChat(
       (openedConversationFallback?.conversationId === selectedConversationId ? openedConversationFallback : null),
     [openedConversationFallback, orderedConversations, selectedConversationId]
   );
+  selectedConversationRef.current = selectedConversation;
 
   const selectedLocationShareSession = useMemo(
     () =>
       selectConversationLocationShareSession(
         locationShareSessions,
-        selectedConversation?.peerUserId ?? null
+        selectedConversation?.peerUserId ?? null,
+        Date.now(),
+        familyPeerIdSet
       ),
-    [locationShareSessions, selectedConversation?.peerUserId]
+    [familyPeerIdSet, locationShareSessions, selectedConversation?.peerUserId]
   );
 
   const selectedThread = useMemo<ConversationThreadState>(() => {
@@ -996,6 +1045,7 @@ export function useChat(
     locationShareError,
     selectConversation,
     openConversationWithFriend,
+    openConversationWithPeer,
     loadOlderMessages,
     sendMessage,
     deleteMessage,

@@ -4,6 +4,7 @@ import type { AuthState } from '../../services/auth/authState';
 import type { ChatMessage, ConversationListItem } from '../../services/chat/chatService';
 import type { FriendListItem } from '../../services/friends/friendsService';
 import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
+import type { FamilyPeerRelationship } from '../../services/family/familyLogic';
 import type { ThemeMode } from '../../types/settings';
 import type { SharedLocationState } from '../../hooks/useSharedLocation';
 import { formatDateShort } from '../../utils/format';
@@ -22,6 +23,7 @@ export interface ChatScreenProps {
   sharedLocation?: SharedLocationState;
   conversations: readonly ConversationListItem[];
   friends: readonly FriendListItem[];
+  familyPeerLookup?: Record<string, FamilyPeerRelationship>;
   selectedConversationId: string | null;
   selectedConversation: ConversationListItem | null;
   messages: readonly ChatMessage[];
@@ -39,6 +41,10 @@ export interface ChatScreenProps {
   locationShareError?: string | null;
   onSelectConversation: (conversationId: string) => Promise<void>;
   onOpenConversationWithFriend: (friendUserId: string) => Promise<string | null>;
+  onOpenConversationWithPeer?: (
+    peerUserId: string,
+    peerMeta?: { username?: string | null; displayName?: string | null; isFriend?: boolean }
+  ) => Promise<string | null>;
   onLoadOlderMessages: () => Promise<void>;
   onSendMessage: (body: string, replyToMessageId?: string | null) => Promise<boolean>;
   onDeleteMessage: (messageId: string, forBoth: boolean) => Promise<boolean>;
@@ -49,6 +55,7 @@ export interface ChatScreenProps {
   onAcceptLocationShare?: (sessionId: string) => Promise<unknown>;
   onDeclineLocationShare?: (sessionId: string) => Promise<unknown>;
   onEndLocationShare?: (sessionId: string) => Promise<unknown>;
+  onOpenFamilyMap?: (peerUserId: string) => void;
   onClearError?: () => void;
   onClearLocationShareError?: () => void;
   onOpenConversation: () => void;
@@ -107,6 +114,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   sharedLocation,
   conversations,
   friends,
+  familyPeerLookup = {},
   selectedConversationId,
   selectedConversation,
   messages,
@@ -124,6 +132,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   locationShareError = null,
   onSelectConversation,
   onOpenConversationWithFriend,
+  onOpenConversationWithPeer,
   onLoadOlderMessages,
   onSendMessage,
   onDeleteMessage,
@@ -134,6 +143,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   onAcceptLocationShare,
   onDeclineLocationShare,
   onEndLocationShare,
+  onOpenFamilyMap,
   onClearError,
   onClearLocationShareError,
   onOpenConversation,
@@ -163,6 +173,10 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   const access = getChatAccessState(auth);
   const canUse = access.kind === 'ready';
   const currentUserId = auth.userId ?? null;
+  const familyPeerIds = React.useMemo(
+    () => new Set(Object.keys(familyPeerLookup)),
+    [familyPeerLookup]
+  );
   const incomingLocationRequests = canUse && currentUserId
     ? locationShareSessions
         .filter((session) => session.status === 'pending' && session.recipientId === currentUserId && session.canAccept && session.canDecline)
@@ -170,9 +184,14 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
           sessions.findIndex((candidate) => candidate.peerUserId === session.peerUserId) === index
         )
     : [];
-  const activeShareByPeer = getActiveLocationShareSessionByPeer(locationShareSessions);
+  const activeShareByPeer = getActiveLocationShareSessionByPeer(
+    locationShareSessions,
+    Date.now(),
+    familyPeerIds
+  );
   const orderedConversations = sortConversationsForList(conversations, {
     activeSessionsByPeer: activeShareByPeer,
+    familyPeerIds,
   }).slice().sort((a, b) => {
     const aHasRequest = incomingLocationRequests.some((session) => session.peerUserId === a.peerUserId);
     const bHasRequest = incomingLocationRequests.some((session) => session.peerUserId === b.peerUserId);
@@ -187,7 +206,9 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
       ? selectedLocationShareSession
       : selectConversationLocationShareSession(
           locationShareSessions,
-          selectedConversation?.peerUserId ?? null
+          selectedConversation?.peerUserId ?? null,
+          Date.now(),
+          familyPeerIds
         );
 
   const handleRowSelect = (conversationId: string) => {
@@ -368,7 +389,15 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                 type="button"
                                 onClick={() => {
                                   if (!isDesktopLayout()) onOpenConversation();
-                                  void onOpenConversationWithFriend(session.peerUserId);
+                                  if (onOpenConversationWithPeer) {
+                                    void onOpenConversationWithPeer(session.peerUserId, {
+                                      username: session.peerUsername,
+                                      displayName: session.peerDisplayName,
+                                      isFriend: session.isFriend,
+                                    });
+                                  } else {
+                                    void onOpenConversationWithFriend(session.peerUserId);
+                                  }
                                 }}
                                 className="w3d-status-info w-full text-left p-2.5 rounded-2xl border border-blue-200/90 dark:border-blue-800/70 bg-blue-50/85 dark:bg-blue-950/40 shadow-sm flex items-center justify-between gap-3 disabled:opacity-50"
                                 data-testid={`incoming-location-request-${session.sessionId}`}
@@ -389,13 +418,15 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                         })}
                         {orderedConversations.map((conv) => {
                           const isSelected = conv.conversationId === selectedConversationId;
+                          const isFamilyMember = Boolean(familyPeerLookup[conv.peerUserId]?.isFamilyMember);
+                          const isAuthorizedConnection = conv.isFriend || isFamilyMember;
                           const hasActiveLocationShare =
-                            conv.isFriend && activeShareByPeer.has(conv.peerUserId);
+                            isAuthorizedConnection && activeShareByPeer.has(conv.peerUserId);
                           const pendingLocationRequest = incomingLocationRequests.find((session) => session.peerUserId === conv.peerUserId);
                           const timestampLabel = formatConversationTimestamp(
                             conv.lastMessageCreatedAt ?? conv.createdAt
                           );
-                          const peerPresence = conv.isFriend ? presenceByUserId[conv.peerUserId] : undefined;
+                          const peerPresence = isAuthorizedConnection ? presenceByUserId[conv.peerUserId] : undefined;
                           const preview = conv.lastMessageBody
                             ? conv.lastMessageSenderId === currentUserId
                               ? `You: ${conv.lastMessageBody}`
@@ -438,7 +469,12 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                         <span>Sharing</span>
                                       </span>
                                     )}
-                                    {!conv.isFriend && (
+                                    {isFamilyMember && !conv.isFriend && (
+                                      <span className="w3d-badge-accent px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950/80 text-[10px] font-medium text-blue-700 dark:text-blue-300 shrink-0">
+                                        Family
+                                      </span>
+                                    )}
+                                    {!isAuthorizedConnection && (
                                       <span className="w3d-badge-neutral px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-medium text-slate-600 dark:text-slate-300 shrink-0">
                                         Read-only
                                       </span>
@@ -513,7 +549,18 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
           <div className="hidden lg:block min-h-0 h-full">
             <ConversationScreen
               conversation={canUse ? selectedConversation : null}
-              peerPresence={selectedConversation?.isFriend ? presenceByUserId[selectedConversation.peerUserId] ?? null : null}
+              familyRelationship={
+                canUse && selectedConversation
+                  ? familyPeerLookup[selectedConversation.peerUserId] ?? null
+                  : null
+              }
+              peerPresence={
+                selectedConversation &&
+                (selectedConversation.isFriend ||
+                  Boolean(familyPeerLookup[selectedConversation.peerUserId]?.isFamilyMember))
+                  ? presenceByUserId[selectedConversation.peerUserId] ?? null
+                  : null
+              }
               isOpeningConversation={isOpeningConversation}
               currentUserId={currentUserId}
               theme={theme}
@@ -537,6 +584,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
               onAcceptLocationShare={onAcceptLocationShare}
               onDeclineLocationShare={onDeclineLocationShare}
               onEndLocationShare={onEndLocationShare}
+              onOpenFamilyMap={onOpenFamilyMap}
               onClearLocationShareError={onClearLocationShareError}
               onSharedMapOpenChange={onSharedMapOpenChange}
             />

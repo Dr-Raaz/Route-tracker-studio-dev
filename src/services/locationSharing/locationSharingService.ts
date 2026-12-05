@@ -293,7 +293,7 @@ export function getLocationSharingErrorDiagnostics(
     userMessage =
       operation === 'publish_live_location'
         ? 'Location update was rejected for this session. Confirm sharing is active and device time matches server time.'
-        : 'Location sharing is only allowed between active friends with verified accounts.';
+        : 'Location sharing is only allowed between active friends or Family members with verified accounts.';
   } else if (
     status === 401 ||
     ['SESSION_EXPIRED', 'REFRESH_TOKEN_NOT_FOUND', 'REFRESH_TOKEN_ALREADY_USED', 'BAD_JWT', 'PGRST301'].includes(

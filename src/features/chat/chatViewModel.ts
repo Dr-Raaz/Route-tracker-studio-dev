@@ -110,9 +110,11 @@ export function getEffectiveLocationShareStatus(
 
 export function isLocationShareSessionActive(
   session: LocationShareSession,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  familyPeerIds?: ReadonlySet<string>
 ): boolean {
-  if (!session.isFriend || !session.isActive) {
+  const canConnect = session.isFriend || Boolean(familyPeerIds?.has(session.peerUserId));
+  if (!canConnect || !session.isActive) {
     return false;
   }
   return getEffectiveLocationShareStatus(session, nowMs) === 'active';
@@ -120,11 +122,12 @@ export function isLocationShareSessionActive(
 
 export function getActiveLocationShareSessionByPeer(
   sessions: readonly LocationShareSession[],
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  familyPeerIds?: ReadonlySet<string>
 ): Map<string, LocationShareSession> {
   const map = new Map<string, LocationShareSession>();
   for (const session of sessions) {
-    if (isLocationShareSessionActive(session, nowMs) && !map.has(session.peerUserId)) {
+    if (isLocationShareSessionActive(session, nowMs, familyPeerIds) && !map.has(session.peerUserId)) {
       map.set(session.peerUserId, session);
     }
   }
@@ -147,21 +150,24 @@ function compareSessionRecencyDesc(a: LocationShareSession, b: LocationShareSess
 export function selectConversationLocationShareSession(
   sessions: readonly LocationShareSession[],
   peerUserId: string | null | undefined,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  familyPeerIds?: ReadonlySet<string>
 ): LocationShareSession | null {
   if (!peerUserId) return null;
   const peerSessions = sessions.filter((item) => item.peerUserId === peerUserId);
   if (peerSessions.length === 0) return null;
 
   const sorted = [...peerSessions].sort((a, b) => {
-    const aActive = isLocationShareSessionActive(a, nowMs) ? 1 : 0;
-    const bActive = isLocationShareSessionActive(b, nowMs) ? 1 : 0;
+    const aActive = isLocationShareSessionActive(a, nowMs, familyPeerIds) ? 1 : 0;
+    const bActive = isLocationShareSessionActive(b, nowMs, familyPeerIds) ? 1 : 0;
     if (aActive !== bActive) return bActive - aActive;
 
+    const aConnected = a.isFriend || Boolean(familyPeerIds?.has(a.peerUserId));
+    const bConnected = b.isFriend || Boolean(familyPeerIds?.has(b.peerUserId));
     const aPending =
-      a.isFriend && getEffectiveLocationShareStatus(a, nowMs) === 'pending' ? 1 : 0;
+      aConnected && getEffectiveLocationShareStatus(a, nowMs) === 'pending' ? 1 : 0;
     const bPending =
-      b.isFriend && getEffectiveLocationShareStatus(b, nowMs) === 'pending' ? 1 : 0;
+      bConnected && getEffectiveLocationShareStatus(b, nowMs) === 'pending' ? 1 : 0;
     if (aPending !== bPending) return bPending - aPending;
 
     return compareSessionRecencyDesc(a, b);
@@ -174,18 +180,22 @@ export function getConversationLocationShareViewState(
   session: LocationShareSession | null | undefined,
   currentUserId: string | null | undefined,
   isFriend: boolean,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  isFamilyMember = false
 ): ConversationLocationShareViewState {
+  const canConnect = isFriend || isFamilyMember;
+
   if (!session) {
     return {
       kind: 'none',
-      canRequest: isFriend,
+      canRequest: canConnect,
     };
   }
 
   const effectiveStatus = getEffectiveLocationShareStatus(session, nowMs);
+  const sessionPeerAuthorized = session.isFriend || isFamilyMember;
 
-  if (effectiveStatus === 'active' && session.isActive && session.isFriend && isFriend) {
+  if (effectiveStatus === 'active' && session.isActive && sessionPeerAuthorized && canConnect) {
     return {
       kind: 'active',
       session,
@@ -193,7 +203,7 @@ export function getConversationLocationShareViewState(
     };
   }
 
-  if (effectiveStatus === 'pending' && session.isFriend && isFriend) {
+  if (effectiveStatus === 'pending' && sessionPeerAuthorized && canConnect) {
     const isRecipient = Boolean(currentUserId) && session.recipientId === currentUserId;
     if (isRecipient) {
       const canAccept = Boolean(session.canAccept);
@@ -220,7 +230,7 @@ export function getConversationLocationShareViewState(
       kind: 'declined',
       session,
       declinedByCurrentUser: Boolean(currentUserId) && session.endedBy === currentUserId,
-      canRequest: isFriend,
+      canRequest: canConnect,
     };
   }
 
@@ -229,7 +239,7 @@ export function getConversationLocationShareViewState(
     status:
       effectiveStatus === 'ended' || effectiveStatus === 'canceled' ? effectiveStatus : 'expired',
     session,
-    canRequest: isFriend,
+    canRequest: canConnect,
   };
 }
 
@@ -237,14 +247,24 @@ export function sortConversationsForList(
   conversations: readonly ConversationListItem[],
   options?: {
     activeSessionsByPeer?: ReadonlyMap<string, LocationShareSession>;
+    familyPeerIds?: ReadonlySet<string>;
   }
 ): ConversationListItem[] {
   const activeByPeer = options?.activeSessionsByPeer;
+  const familyPeerIds = options?.familyPeerIds;
 
   return [...conversations].sort((a, b) => {
     if (activeByPeer) {
-      const aPinned = a.isFriend && activeByPeer.has(a.peerUserId) ? 1 : 0;
-      const bPinned = b.isFriend && activeByPeer.has(b.peerUserId) ? 1 : 0;
+      const aPinned =
+        (a.isFriend || Boolean(familyPeerIds?.has(a.peerUserId))) &&
+        activeByPeer.has(a.peerUserId)
+          ? 1
+          : 0;
+      const bPinned =
+        (b.isFriend || Boolean(familyPeerIds?.has(b.peerUserId))) &&
+        activeByPeer.has(b.peerUserId)
+          ? 1
+          : 0;
       if (aPinned !== bPinned) {
         return bPinned - aPinned;
       }

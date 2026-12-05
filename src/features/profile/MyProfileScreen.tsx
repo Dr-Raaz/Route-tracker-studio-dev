@@ -10,13 +10,22 @@ import {
   Pencil,
   Settings as SettingsIcon,
   ShieldCheck,
+  Users,
 } from 'lucide-react';
 import { SettingsScreen } from '../settings/SettingsScreen';
 import { AppearanceThemeSettings } from '../settings/AppearanceThemeSettings';
+import { FamilyScreen, type FamilyScreenView } from '../family/FamilyScreen';
 import { ProfileAuthCard } from './ProfileAuthCard';
 import { ProfileEditor } from './ProfileEditor';
+import type { FamilyFeedback, FamilyPublisherGpsStage } from '../../hooks/useFamily';
 import type { UsernameAvailabilityResult } from '../../services/auth/authService';
 import type { AuthState } from '../../services/auth/authState';
+import type {
+  FamilyGroup,
+  FamilyInvitation,
+  FamilyInviteCandidate,
+  FamilyMembership,
+} from '../../services/family/familyService';
 import type { TrackingStateSnapshot } from '../../services/gps/TrackingEngine';
 import type { GpsPermissionStatus } from '../../types/gps';
 import type { AppSettings } from '../../types/settings';
@@ -24,7 +33,46 @@ import { formatDateShort } from '../../utils/format';
 import { isNativeAndroidApp } from '../../utils/platform';
 import { ChaTrackEmblem } from '../../components/ChaTrackBrand';
 
-type ProfileSection = 'overview' | 'settings' | 'theme' | 'privacy' | 'sharing' | 'notifications';
+type ProfileSection =
+  | 'overview'
+  | 'family'
+  | 'settings'
+  | 'theme'
+  | 'privacy'
+  | 'sharing'
+  | 'notifications';
+
+export interface FamilyProfileSectionProps {
+  group: FamilyGroup | null;
+  incomingInvitations: readonly FamilyInvitation[];
+  outgoingInvitations: readonly FamilyInvitation[];
+  parentMemberships: readonly FamilyMembership[];
+  kidMemberships: readonly FamilyMembership[];
+  isLoadingLists: boolean;
+  searchResult: FamilyInviteCandidate | null;
+  lastSearchedUsername: string;
+  isSearching: boolean;
+  searchError: string | null;
+  busyActionKey: string | null;
+  feedback: FamilyFeedback;
+  isPublishing?: boolean;
+  publisherGpsStage?: FamilyPublisherGpsStage;
+  lastPublishedAt?: string | null;
+  publisherError?: string | null;
+  initialView?: FamilyScreenView;
+  onCreateOrRenameGroup: (name?: string) => Promise<FamilyGroup | null>;
+  onSearchCandidate: (username: string) => Promise<void>;
+  onClearSearch: () => void;
+  onSendInvite: (targetUserId: string) => Promise<boolean>;
+  onCancelInvite: (invitationId: string) => Promise<boolean>;
+  onAcceptInviteWithConsent: (invitationId: string, consentAccepted: boolean) => Promise<boolean>;
+  onDeclineInvite: (invitationId: string) => Promise<boolean>;
+  onRemoveOrLeaveMember: (membershipId: string, mode: 'remove' | 'leave') => Promise<boolean>;
+  onSetMemberLocationPaused?: (membershipId: string, paused: boolean) => Promise<boolean>;
+  onOpenFamilyMap: (memberUserId: string) => void;
+  onOpenChatWithMember: (member: FamilyMembership) => Promise<void> | void;
+  onClearFeedback?: () => void;
+}
 
 interface MyProfileScreenProps {
   settings: AppSettings;
@@ -43,15 +91,17 @@ interface MyProfileScreenProps {
   onSignOut: () => Promise<boolean>;
   onRetryProfileLoad: () => Promise<boolean>;
   onClearAuthError?: () => void;
+  family?: FamilyProfileSectionProps;
 }
 
 const PreferenceRow: React.FC<{
   icon: React.ComponentType<{ className?: string }>;
   title: string;
   description: string;
+  testId?: string;
   onClick: () => void;
-}> = ({ icon: Icon, title, description, onClick }) => (
-  <button type="button" onClick={onClick} className="w3d-list-row w-full min-h-[64px] px-3 py-2.5 flex items-center gap-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
+}> = ({ icon: Icon, title, description, testId, onClick }) => (
+  <button type="button" onClick={onClick} data-testid={testId} className="w3d-list-row w-full min-h-[64px] px-3 py-2.5 flex items-center gap-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
     <span className="w3d-icon-badge w-8 h-8 rounded-xl bg-blue-50/80 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
       <Icon className="w-4 h-4" />
     </span>
@@ -64,7 +114,7 @@ const PreferenceRow: React.FC<{
 );
 
 function ProfileSubsection({ section, onBack, permissionStatus, settings, onUpdateSettings }: {
-  section: Exclude<ProfileSection, 'overview' | 'settings' | 'theme'>;
+  section: Exclude<ProfileSection, 'overview' | 'family' | 'settings' | 'theme'>;
   onBack: () => void;
   permissionStatus: GpsPermissionStatus;
   settings: AppSettings;
@@ -176,9 +226,48 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
   onSignOut,
   onRetryProfileLoad,
   onClearAuthError,
+  family,
 }) => {
   const [section, setSection] = useState<ProfileSection>('overview');
   const [isEditingProfile, setIsEditingProfile] = useState(false);
+
+  if (section === 'family') {
+    return (
+      <FamilyScreen
+        auth={auth}
+        group={family?.group ?? null}
+        incomingInvitations={family?.incomingInvitations ?? []}
+        outgoingInvitations={family?.outgoingInvitations ?? []}
+        parentMemberships={family?.parentMemberships ?? []}
+        kidMemberships={family?.kidMemberships ?? []}
+        isLoadingLists={family?.isLoadingLists ?? false}
+        searchResult={family?.searchResult ?? null}
+        lastSearchedUsername={family?.lastSearchedUsername ?? ''}
+        isSearching={family?.isSearching ?? false}
+        searchError={family?.searchError ?? null}
+        busyActionKey={family?.busyActionKey ?? null}
+        feedback={family?.feedback ?? null}
+        isPublishing={family?.isPublishing ?? false}
+        publisherGpsStage={family?.publisherGpsStage ?? 'idle'}
+        lastPublishedAt={family?.lastPublishedAt ?? null}
+        publisherError={family?.publisherError ?? null}
+        initialView={family?.initialView}
+        onCreateOrRenameGroup={family?.onCreateOrRenameGroup ?? (async () => null)}
+        onSearchCandidate={family?.onSearchCandidate ?? (async () => undefined)}
+        onClearSearch={family?.onClearSearch ?? (() => undefined)}
+        onSendInvite={family?.onSendInvite ?? (async () => false)}
+        onCancelInvite={family?.onCancelInvite ?? (async () => false)}
+        onAcceptInviteWithConsent={family?.onAcceptInviteWithConsent ?? (async () => false)}
+        onDeclineInvite={family?.onDeclineInvite ?? (async () => false)}
+        onRemoveOrLeaveMember={family?.onRemoveOrLeaveMember ?? (async () => false)}
+        onSetMemberLocationPaused={family?.onSetMemberLocationPaused}
+        onOpenFamilyMap={family?.onOpenFamilyMap ?? (() => undefined)}
+        onOpenChatWithMember={family?.onOpenChatWithMember ?? (() => undefined)}
+        onClearFeedback={family?.onClearFeedback}
+        onBack={() => setSection('overview')}
+      />
+    );
+  }
 
   if (section === 'settings') {
     return (
@@ -332,6 +421,17 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
         )}
 
         <section className="w3d-card rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden" aria-label="Profile and application settings">
+          <PreferenceRow
+            icon={Users}
+            title="Family"
+            description={
+              family && family.incomingInvitations.length > 0
+                ? `${family.incomingInvitations.length} pending Family ${family.incomingInvitations.length === 1 ? 'invitation' : 'invitations'} · For Parents & For Kids`
+                : 'For Parents & For Kids · One-way safety sharing'
+            }
+            testId="profile-family-row"
+            onClick={() => setSection('family')}
+          />
           <PreferenceRow
             icon={Palette}
             title="Appearance / Theme"

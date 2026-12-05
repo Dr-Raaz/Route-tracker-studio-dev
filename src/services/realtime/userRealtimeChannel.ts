@@ -34,10 +34,22 @@ export interface LocationShareInvalidationEvent {
   sessionId: string;
 }
 
+export type FamilyInvalidationKind =
+  | 'family_invitation_created'
+  | 'family_invitation_updated'
+  | 'family_membership_revoked'
+  | 'family_location_pause_changed';
+
+export interface FamilyInvalidationEvent {
+  kind: FamilyInvalidationKind;
+  invitationId: string | null;
+}
+
 export interface UserRealtimeCallbacks {
   onChatInvalidation: (event: ChatInvalidationEvent) => void;
   onFriendInvalidation?: (event: FriendInvalidationEvent) => void;
   onLocationShareInvalidation?: (event: LocationShareInvalidationEvent) => void;
+  onFamilyInvalidation?: (event: FamilyInvalidationEvent) => void;
   onSubscribed?: () => void;
 }
 
@@ -138,6 +150,32 @@ export function parseLocationShareInvalidationPayload(
   };
 }
 
+export function parseFamilyInvalidationPayload(raw: unknown): FamilyInvalidationEvent | null {
+  const outer = asRecord(raw);
+  if (!outer) return null;
+
+  const payload = asRecord(outer.payload) ?? outer;
+  const kind = payload.kind;
+  if (
+    kind !== 'family_invitation_created' &&
+    kind !== 'family_invitation_updated' &&
+    kind !== 'family_membership_revoked' &&
+    kind !== 'family_location_pause_changed'
+  ) {
+    return null;
+  }
+
+  const invitationId =
+    typeof payload.invitation_id === 'string' && payload.invitation_id.trim().length > 0
+      ? payload.invitation_id.trim()
+      : null;
+
+  return {
+    kind,
+    invitationId,
+  };
+}
+
 export function subscribeToUserRealtimeChannel(
   client: SupabaseClient<Database>,
   userId: string,
@@ -173,6 +211,16 @@ export function subscribeToUserRealtimeChannel(
       const parsed = parseLocationShareInvalidationPayload(rawPayload);
       if (parsed) {
         callbacks.onLocationShareInvalidation?.(parsed);
+      }
+    });
+  }
+
+  if (callbacks.onFamilyInvalidation) {
+    channel.on('broadcast', { event: 'family_invalidation' }, (rawPayload) => {
+      if (!active) return;
+      const parsed = parseFamilyInvalidationPayload(rawPayload);
+      if (parsed) {
+        callbacks.onFamilyInvalidation?.(parsed);
       }
     });
   }
