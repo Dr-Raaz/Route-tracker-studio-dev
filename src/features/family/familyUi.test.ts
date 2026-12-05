@@ -275,8 +275,8 @@ test('FamilyScreen renders hub (For Parents / For Kids), Parents management view
       initialParentSection: 'members',
     })
   );
-  assert.ok(parentsMembersHtml.includes('data-testid="family-parents-section-back-btn"'));
-  assert.ok(parentsMembersHtml.includes('Back to For Parents'));
+  assert.ok(parentsMembersHtml.includes('data-testid="family-group-card"'));
+  assert.ok(parentsMembersHtml.includes('data-testid="family-parent-tabs"'));
   assert.ok(parentsMembersHtml.includes('data-testid="family-parents-members-view"'));
   assert.ok(parentsMembersHtml.includes('data-testid="family-parent-tab-members"'));
   assert.ok(parentsMembersHtml.includes('data-testid="family-parent-tab-invitations"'));
@@ -291,7 +291,8 @@ test('FamilyScreen renders hub (For Parents / For Kids), Parents management view
       initialParentSection: 'invitations',
     })
   );
-  assert.ok(parentsInvitationsHtml.includes('data-testid="family-parents-section-back-btn"'));
+  assert.ok(parentsInvitationsHtml.includes('data-testid="family-group-card"'));
+  assert.ok(parentsInvitationsHtml.includes('data-testid="family-parent-tabs"'));
   assert.ok(parentsInvitationsHtml.includes('data-testid="family-parents-invitations-view"'));
   assert.ok(parentsInvitationsHtml.includes('data-testid="family-parent-tab-members"'));
   assert.ok(parentsInvitationsHtml.includes('data-testid="family-parent-tab-invitations"'));
