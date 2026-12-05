@@ -258,7 +258,8 @@ test('FamilyScreen renders hub (For Parents / For Kids), Parents management view
   assert.ok(!parentsOverviewWithGroupHtml.includes('data-testid="family-parents-nav-grid"'));
   assert.ok(!parentsOverviewWithGroupHtml.includes('data-testid="family-parents-nav-settings"'));
   assert.ok(!parentsOverviewWithGroupHtml.includes('data-testid="family-search-input"'));
-  assert.ok(!parentsOverviewWithGroupHtml.includes('data-testid="family-parent-members-list"'));
+  assert.ok(parentsOverviewWithGroupHtml.includes('data-testid="family-parents-members-view"'));
+  assert.ok(parentsOverviewWithGroupHtml.includes('data-testid="family-parent-members-list"'));
 
   const parentsOverviewNoGroupHtml = renderToStaticMarkup(
     React.createElement(FamilyScreen, { ...baseProps, group: null, initialView: 'parents' })
