@@ -251,10 +251,12 @@ test('FamilyScreen renders hub (For Parents / For Kids), Parents management view
   assert.ok(parentsOverviewWithGroupHtml.includes('Rivera Family'));
   assert.ok(parentsOverviewWithGroupHtml.includes('data-testid="family-group-invite-btn"'));
   assert.ok(parentsOverviewWithGroupHtml.includes('data-testid="family-group-manage-btn"'));
-  assert.ok(parentsOverviewWithGroupHtml.includes('data-testid="family-parents-nav-grid"'));
-  assert.ok(parentsOverviewWithGroupHtml.includes('data-testid="family-parents-nav-members"'));
-  assert.ok(parentsOverviewWithGroupHtml.includes('data-testid="family-parents-nav-invitations"'));
-  assert.ok(parentsOverviewWithGroupHtml.includes('data-testid="family-parents-nav-settings"'));
+  assert.ok(parentsOverviewWithGroupHtml.includes('data-testid="family-parent-tabs"'));
+  assert.ok(parentsOverviewWithGroupHtml.includes('data-testid="family-parent-tab-members"'));
+  assert.ok(parentsOverviewWithGroupHtml.includes('data-testid="family-parent-tab-invitations"'));
+  assert.ok(parentsOverviewWithGroupHtml.includes('role="tablist"'));
+  assert.ok(!parentsOverviewWithGroupHtml.includes('data-testid="family-parents-nav-grid"'));
+  assert.ok(!parentsOverviewWithGroupHtml.includes('data-testid="family-parents-nav-settings"'));
   assert.ok(!parentsOverviewWithGroupHtml.includes('data-testid="family-search-input"'));
   assert.ok(!parentsOverviewWithGroupHtml.includes('data-testid="family-parent-members-list"'));
 
@@ -264,7 +266,7 @@ test('FamilyScreen renders hub (For Parents / For Kids), Parents management view
   assert.ok(parentsOverviewNoGroupHtml.includes('Create Family Group'));
   assert.ok(parentsOverviewNoGroupHtml.includes('data-testid="family-group-name-input"'));
   assert.ok(parentsOverviewNoGroupHtml.includes('data-testid="family-group-save-btn"'));
-  assert.ok(parentsOverviewNoGroupHtml.includes('data-testid="family-parents-nav-grid"'));
+  assert.ok(parentsOverviewNoGroupHtml.includes('data-testid="family-parent-tabs"'));
 
   const parentsMembersHtml = renderToStaticMarkup(
     React.createElement(FamilyScreen, {
@@ -276,6 +278,8 @@ test('FamilyScreen renders hub (For Parents / For Kids), Parents management view
   assert.ok(parentsMembersHtml.includes('data-testid="family-parents-section-back-btn"'));
   assert.ok(parentsMembersHtml.includes('Back to For Parents'));
   assert.ok(parentsMembersHtml.includes('data-testid="family-parents-members-view"'));
+  assert.ok(parentsMembersHtml.includes('data-testid="family-parent-tab-members"'));
+  assert.ok(parentsMembersHtml.includes('data-testid="family-parent-tab-invitations"'));
   assert.ok(parentsMembersHtml.includes('data-testid="family-view-map-kid-1"'));
   assert.ok(parentsMembersHtml.includes('data-testid="family-open-chat-kid-1"'));
   assert.ok(parentsMembersHtml.includes('data-testid="family-remove-member-mem-p1"'));
@@ -289,6 +293,8 @@ test('FamilyScreen renders hub (For Parents / For Kids), Parents management view
   );
   assert.ok(parentsInvitationsHtml.includes('data-testid="family-parents-section-back-btn"'));
   assert.ok(parentsInvitationsHtml.includes('data-testid="family-parents-invitations-view"'));
+  assert.ok(parentsInvitationsHtml.includes('data-testid="family-parent-tab-members"'));
+  assert.ok(parentsInvitationsHtml.includes('data-testid="family-parent-tab-invitations"'));
   assert.ok(parentsInvitationsHtml.includes('data-testid="family-search-input"'));
 
   const parentsSettingsHtml = renderToStaticMarkup(
