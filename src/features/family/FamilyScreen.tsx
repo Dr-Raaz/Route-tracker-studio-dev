@@ -415,6 +415,50 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
       </form>
     );
 
+    const renderParentTabs = () => {
+      const activeTab = parentSection === 'invitations' ? 'invitations' : 'members';
+      return (
+        <div className="space-y-3" data-testid="family-parent-tabs">
+          <div
+            className="w3d-segmented-track relative isolate grid grid-cols-2 gap-1 rounded-2xl border border-white/70 dark:border-white/10 bg-white/55 dark:bg-white/[0.06] backdrop-blur-2xl p-1 shadow-lg shadow-slate-900/5"
+            role="tablist"
+            aria-label="Family sections"
+          >
+            <span
+              aria-hidden="true"
+              className="w3d-segmented-indicator pointer-events-none absolute left-1 top-1 bottom-1 z-0 w-[calc((100%-12px)/2)] rounded-xl border border-slate-300/80 dark:border-white/10 bg-gradient-to-br from-slate-200/95 to-blue-100/90 dark:from-white/16 dark:to-blue-400/10 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_3px_12px_rgba(59,130,246,0.16)] transition-transform duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+              style={{ transform: `translateX(${activeTab === 'members' ? 0 : 100}%)` }}
+            />
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'members'}
+              onClick={() => openParentSection('members')}
+              className={`relative z-10 min-h-[46px] rounded-xl px-2 text-xs sm:text-sm font-semibold transition-colors duration-300 ${activeTab === 'members' ? 'w3d-segmented-tab-active text-blue-700 dark:text-white' : 'w3d-segmented-tab-idle text-slate-600 dark:text-slate-300'}`}
+              data-testid="family-parent-tab-members"
+            >
+              <span className="block">Members</span>
+              <span className="text-[10px] opacity-70">{parentMemberships.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'invitations'}
+              onClick={() => openParentSection('invitations')}
+              className={`relative z-10 min-h-[46px] rounded-xl px-2 text-xs sm:text-sm font-semibold transition-colors duration-300 ${activeTab === 'invitations' ? 'w3d-segmented-tab-active text-blue-700 dark:text-white' : 'w3d-segmented-tab-idle text-slate-600 dark:text-slate-300'}`}
+              data-testid="family-parent-tab-invitations"
+            >
+              <span className="block">Invitations</span>
+              <span className="text-[10px] opacity-70">{outgoingInvitations.length}</span>
+              {outgoingInvitations.length > 0 && (
+                <span className="w3d-accent-dot absolute top-1.5 right-2 w-1.5 h-1.5 rounded-full bg-blue-500" />
+              )}
+            </button>
+          </div>
+        </div>
+      );
+    };
+
     return (
       <div
         className="w3d-screen h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950"
@@ -524,73 +568,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
                 )}
               </section>
 
-              {/* Section B: Three horizontal Parent navigation cards */}
-              <section
-                aria-label="Parent navigation"
-                className="grid grid-cols-3 gap-2.5 sm:gap-3.5"
-                data-testid="family-parents-nav-grid"
-              >
-                <button
-                  type="button"
-                  onClick={() => openParentSection('members')}
-                  className="w3d-card w3d-btn-secondary group relative w-full min-h-[104px] sm:min-h-[116px] rounded-2xl sm:rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg hover:border-blue-300 dark:hover:border-blue-700 active:scale-[0.98] p-3 sm:p-4 flex flex-col items-center justify-center text-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                  data-testid="family-parents-nav-members"
-                >
-                  <span className="w3d-icon-badge w-10 h-10 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                    <Users className="w-5 h-5" />
-                  </span>
-                  <div className="min-w-0 w-full space-y-0.5">
-                    <span className="block text-xs sm:text-sm font-semibold text-slate-900 dark:text-white leading-tight truncate">
-                      Members
-                    </span>
-                    <span className="w3d-muted block text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {parentMemberships.length === 0
-                        ? 'None yet'
-                        : `${parentMemberships.length} joined`}
-                    </span>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => openParentSection('invitations')}
-                  className="w3d-card w3d-btn-secondary group relative w-full min-h-[104px] sm:min-h-[116px] rounded-2xl sm:rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg hover:border-blue-300 dark:hover:border-blue-700 active:scale-[0.98] p-3 sm:p-4 flex flex-col items-center justify-center text-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                  data-testid="family-parents-nav-invitations"
-                >
-                  <span className="w3d-icon-badge w-10 h-10 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                    <UserPlus className="w-5 h-5" />
-                  </span>
-                  <div className="min-w-0 w-full space-y-0.5">
-                    <span className="block text-xs sm:text-sm font-semibold text-slate-900 dark:text-white leading-tight truncate">
-                      Invitations
-                    </span>
-                    <span className="w3d-muted block text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {outgoingInvitations.length === 0
-                        ? 'Send invite'
-                        : `${outgoingInvitations.length} pending`}
-                    </span>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => openParentSection('settings')}
-                  className="w3d-card w3d-btn-secondary group relative w-full min-h-[104px] sm:min-h-[116px] rounded-2xl sm:rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg hover:border-blue-300 dark:hover:border-blue-700 active:scale-[0.98] p-3 sm:p-4 flex flex-col items-center justify-center text-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                  data-testid="family-parents-nav-settings"
-                >
-                  <span className="w3d-icon-badge w-10 h-10 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
-                    <Settings className="w-5 h-5" />
-                  </span>
-                  <div className="min-w-0 w-full space-y-0.5">
-                    <span className="block text-xs sm:text-sm font-semibold text-slate-900 dark:text-white leading-tight truncate">
-                      Settings
-                    </span>
-                    <span className="w3d-muted block text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {group ? 'Group & info' : 'Setup & info'}
-                    </span>
-                  </div>
-                </button>
-              </section>
+              {renderParentTabs()}
             </>
           ) : (
             <>
@@ -614,6 +592,8 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
 
               {renderAuthGate()}
               {renderFeedback()}
+
+              {renderParentTabs()}
 
               {parentSection === 'members' && (
                 <section
