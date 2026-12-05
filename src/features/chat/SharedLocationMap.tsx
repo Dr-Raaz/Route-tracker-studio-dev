@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowLeft, Crosshair, Loader2, MapPin, WifiOff, Route, MessageCircle, Send, Reply, Trash2, X, Pause, Play } from 'lucide-react';
+import { ArrowLeft, Crosshair, Loader2, MapPin, WifiOff, Route, MessageCircle, Send, X, Pause, Play, RefreshCw } from 'lucide-react';
 import { MESSAGE_MAX_LENGTH, type ChatMessage } from '../../services/chat/chatService';
 import {
   Map as MapLibreMap,
@@ -11,6 +11,11 @@ import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import type { ThemeMode } from '../../types/settings';
 import type { GpsPermissionStatus } from '../../types/gps';
 import type { LiveLocation, LocationShareSession } from '../../services/locationSharing/locationSharingService';
+import {
+  formatExactTimestamp,
+  formatRelativeAgeLabel,
+  type FamilyLocationClassification,
+} from '../../services/family/familyLogic';
 import {
   deriveSharedLocationOverlayNotice,
   INITIAL_SHARED_LOCATION_DIAGNOSTICS,
@@ -33,10 +38,21 @@ import { areGeoCoordinatesEqual } from '../../utils/geo';
 
 setWorkerUrl(maplibreWorkerUrl);
 
+export interface SharedLocationMapFamilyMode {
+  peerUserId: string;
+  peerUsername: string;
+  peerDisplayName: string | null;
+  groupName: string;
+  classification: FamilyLocationClassification;
+  isRefreshing: boolean;
+  onRefresh: () => void;
+}
+
 export interface SharedLocationMapProps {
   theme: ThemeMode;
   currentUserId: string;
-  session: LocationShareSession;
+  session?: LocationShareSession;
+  familyMode?: SharedLocationMapFamilyMode;
   locations: readonly LiveLocation[];
   isLoading: boolean;
   isPublishing: boolean;
@@ -133,6 +149,7 @@ export function SharedLocationMap({
   theme,
   currentUserId,
   session,
+  familyMode,
   locations,
   isLoading,
   isPublishing,
@@ -170,8 +187,8 @@ export function SharedLocationMap({
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [chatDraft, setChatDraft] = useState('');
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
-  const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
-  const [swipeDrag, setSwipeDrag] = useState<{ messageId: string; offsetX: number } | null>(null);
+  const [, setActiveMessageId] = useState<string | null>(null);
+  const [, setSwipeDrag] = useState<{ messageId: string; offsetX: number } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
     | { kind: 'end_sharing' }
     | { kind: 'delete_message'; messageId: string; forBoth: boolean }
@@ -180,8 +197,6 @@ export function SharedLocationMap({
   const routeRequestRef = useRef<AbortController | null>(null);
   const lastRouteRequestRef = useRef<{ ownLat: number; ownLng: number; peerLat: number; peerLng: number; at: number } | null>(null);
   const chatListRef = useRef<HTMLDivElement | null>(null);
-  const messageSwipeStartRef = useRef<{ messageId: string; x: number; y: number } | null>(null);
-  const swipedMessageIdRef = useRef<string | null>(null);
   const hasSeededChatMessagesRef = useRef(false);
   const seenChatMessageIdsRef = useRef(new Set<string>());
 
@@ -189,7 +204,7 @@ export function SharedLocationMap({
     setPendingConfirm(null);
     autoFitCountRef.current = 0;
     userInteractedRef.current = false;
-  }, [session.sessionId]);
+  }, [session?.sessionId, familyMode?.peerUserId]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -356,7 +371,10 @@ export function SharedLocationMap({
 
     validLocations.forEach((location) => {
       const own = location.userId === currentUserId;
-      const labelText = own ? 'You' : session.peerDisplayName || `@${session.peerUsername}`;
+      const peerLabel = familyMode
+        ? familyMode.peerDisplayName || `@${familyMode.peerUsername}`
+        : session?.peerDisplayName || `@${session?.peerUsername ?? 'peer'}`;
+      const labelText = own ? 'You' : peerLabel;
       const offset = own ? offsets.own : offsets.peer;
       let marker = markersRef.current.get(location.userId);
       if (!marker) {
@@ -413,7 +431,14 @@ export function SharedLocationMap({
         duration: 500,
       });
     }
-  }, [currentUserId, locations, session.peerDisplayName, session.peerUsername]);
+  }, [
+    currentUserId,
+    familyMode?.peerDisplayName,
+    familyMode?.peerUsername,
+    locations,
+    session?.peerDisplayName,
+    session?.peerUsername,
+  ]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -514,7 +539,9 @@ export function SharedLocationMap({
     }
   };
 
-  const peerName = session.peerDisplayName || `@${session.peerUsername}`;
+  const peerName = familyMode
+    ? familyMode.peerDisplayName || `@${familyMode.peerUsername}`
+    : session?.peerDisplayName || `@${session?.peerUsername ?? 'friend'}`;
 
   const submitChat = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -525,30 +552,53 @@ export function SharedLocationMap({
   };
 
   return (
-    <section className="w3d-screen fixed inset-0 z-[120] bg-slate-100 dark:bg-slate-950 flex flex-col" data-testid="shared-location-map">
+    <section
+      className="w3d-screen fixed inset-0 z-[120] bg-slate-100 dark:bg-slate-950 flex flex-col"
+      data-testid={familyMode ? 'family-live-map' : 'shared-location-map'}
+    >
       <div aria-hidden="true" className="w3d-mobile-fade pointer-events-none absolute top-0 left-0 right-0 z-30 h-[10mm] min-h-[10mm] bg-[linear-gradient(to_bottom,rgba(51,65,85,0.35)_0%,rgba(51,65,85,0.35)_50%,transparent_100%)] dark:bg-[linear-gradient(to_bottom,rgba(30,41,59,0.45)_0%,rgba(30,41,59,0.45)_50%,transparent_100%)] backdrop-blur-xl shadow-[0_3px_14px_rgba(15,23,42,0.08)]" />
       <header className="relative z-20 shrink-0 px-3 pt-[calc(10mm+8px)] pb-2 flex items-center gap-2">
-        <button type="button" onClick={onBack} aria-label="Back to conversation" className="w3d-btn-pill w-11 h-11 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white/90 dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0">
+        <button type="button" onClick={onBack} aria-label={familyMode ? 'Back' : 'Back to conversation'} className="w3d-btn-pill w-11 h-11 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white/90 dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0" data-testid="shared-map-back-btn">
           <ArrowLeft className="w-5 h-5" />
         </button>
         <div className="w3d-card-pill min-w-0 min-h-[46px] flex-1 px-3.5 rounded-full border border-white/70 dark:border-white/10 bg-white/76 dark:bg-slate-900/76 backdrop-blur-2xl shadow-[0_6px_20px_rgba(15,23,42,0.10)] flex flex-col justify-center">
-          <h2 className="text-[13px] font-semibold text-slate-900 dark:text-white leading-tight">Shared live map</h2>
-          <p className="w3d-muted text-[10px] text-slate-500 dark:text-slate-400 truncate">You and {peerName}</p>
+          <h2 className="text-[13px] font-semibold text-slate-900 dark:text-white leading-tight">
+            {familyMode ? 'Family live map' : 'Shared live map'}
+          </h2>
+          <p className="w3d-muted text-[10px] text-slate-500 dark:text-slate-400 truncate">
+            {familyMode ? `Viewing ${peerName} · ${familyMode.groupName}` : `You and ${peerName}`}
+          </p>
         </div>
-        <button
-          type="button"
-          disabled={isEnding || !onEndLocationShare}
-          onClick={() => {
-            if (!onEndLocationShare || isEnding) return;
-            setPendingConfirm({ kind: 'end_sharing' });
-          }}
-          className="w3d-btn-danger-soft shrink-0 min-h-[42px] px-3.5 rounded-full bg-gradient-to-br from-rose-100/90 via-rose-200/65 to-white/35 dark:from-rose-500/30 dark:via-rose-600/20 dark:to-white/5 backdrop-blur-2xl border border-rose-300/75 dark:border-rose-300/30 shadow-[0_8px_24px_rgba(225,29,72,0.18),inset_0_1px_0_rgba(255,255,255,0.8)] text-rose-800 dark:text-rose-100 hover:from-rose-200/95 hover:via-rose-300/70 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition-all inline-flex items-center justify-center gap-1.5"
-          aria-label="End location sharing"
-          data-testid="end-location-sharing-btn"
-        >
-          {isEnding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className="w-3.5 h-3.5" />}
-          <span className="text-[11px] font-semibold whitespace-nowrap">{isEnding ? 'Ending…' : 'End sharing'}</span>
-        </button>
+        {familyMode ? (
+          <button
+            type="button"
+            disabled={familyMode.isRefreshing}
+            onClick={familyMode.onRefresh}
+            className="w3d-btn-secondary shrink-0 min-h-[42px] px-3.5 rounded-full bg-white/85 dark:bg-slate-900/85 border border-white/70 dark:border-white/10 shadow-[0_6px_20px_rgba(15,23,42,0.10)] text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800 active:scale-[0.97] disabled:opacity-60 transition-all inline-flex items-center justify-center gap-1.5"
+            aria-label="Refresh Family location"
+            data-testid="family-map-refresh-btn"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${familyMode.isRefreshing ? 'animate-spin' : ''}`} />
+            <span className="text-[11px] font-semibold whitespace-nowrap">
+              {familyMode.isRefreshing ? 'Refreshing…' : 'Refresh'}
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={isEnding || !onEndLocationShare}
+            onClick={() => {
+              if (!onEndLocationShare || isEnding) return;
+              setPendingConfirm({ kind: 'end_sharing' });
+            }}
+            className="w3d-btn-danger-soft shrink-0 min-h-[42px] px-3.5 rounded-full bg-gradient-to-br from-rose-100/90 via-rose-200/65 to-white/35 dark:from-rose-500/30 dark:via-rose-600/20 dark:to-white/5 backdrop-blur-2xl border border-rose-300/75 dark:border-rose-300/30 shadow-[0_8px_24px_rgba(225,29,72,0.18),inset_0_1px_0_rgba(255,255,255,0.8)] text-rose-800 dark:text-rose-100 hover:from-rose-200/95 hover:via-rose-300/70 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition-all inline-flex items-center justify-center gap-1.5"
+            aria-label="End location sharing"
+            data-testid="end-location-sharing-btn"
+          >
+            {isEnding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className="w-3.5 h-3.5" />}
+            <span className="text-[11px] font-semibold whitespace-nowrap">{isEnding ? 'Ending…' : 'End sharing'}</span>
+          </button>
+        )}
       </header>
 
       <div className="w3d-map-well relative flex-1 min-h-0 overflow-hidden bg-slate-100 dark:bg-slate-900">
@@ -559,14 +609,14 @@ export function SharedLocationMap({
         <div className="absolute inset-0">
           <div ref={mapElementRef} className="w-full h-full" />
         </div>
-        {(permissionStatus === 'denied' || permissionStatus === 'approximate' || isOffline || tilesUnavailable) && (
+        {((!familyMode && (permissionStatus === 'denied' || permissionStatus === 'approximate')) || isOffline || tilesUnavailable) && (
           <div className="absolute top-3 left-3 right-16 z-10 space-y-2 pointer-events-none">
-            {permissionStatus === 'denied' && (
+            {!familyMode && permissionStatus === 'denied' && (
               <div role="status" className="w3d-status-danger p-2.5 rounded-xl bg-rose-50/95 dark:bg-rose-950/90 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100 shadow-md">
                 Location permission is blocked. Enable Location access in your device or browser settings to share your position.
               </div>
             )}
-            {permissionStatus === 'approximate' && (
+            {!familyMode && permissionStatus === 'approximate' && (
               <div role="status" className="w3d-status-warning p-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/90 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 shadow-md">
                 Approximate location is enabled. Your friend may see a less precise position. Enable Precise location in Android app permissions for better accuracy.
               </div>
@@ -582,7 +632,26 @@ export function SharedLocationMap({
         <button type="button" onClick={fitAll} className="w3d-map-btn absolute right-3 top-3 z-10 w-11 h-11 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-md flex items-center justify-center" aria-label="Fit all shared locations">
           <Crosshair className="w3d-accent-icon w-5 h-5 text-blue-600 dark:text-blue-400" />
         </button>
-        {locations.length === 0 && (() => {
+        {locations.length === 0 && (familyMode ? (
+          <div
+            className="w3d-card absolute inset-x-5 top-1/2 -translate-y-1/2 z-10 mx-auto max-w-xs p-4 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-white/10 shadow-xl text-center"
+            data-testid="shared-map-empty-overlay"
+          >
+            {isLoading ? (
+              <Loader2 className="w3d-accent-icon w-6 h-6 animate-spin mx-auto text-blue-600" />
+            ) : familyMode.classification.status === 'offline' ? (
+              <WifiOff className="w3d-warning-icon w-6 h-6 mx-auto text-amber-500" />
+            ) : (
+              <MapPin className="w3d-muted w-6 h-6 mx-auto text-slate-400" />
+            )}
+            <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">
+              {familyMode.classification.label}
+            </p>
+            <p className="w3d-muted mt-1 text-xs text-slate-600 dark:text-slate-300">
+              {familyMode.classification.description}
+            </p>
+          </div>
+        ) : (() => {
           const overlay = deriveSharedLocationOverlayNotice({
             isLoading,
             isOwnLocationPaused,
@@ -616,84 +685,144 @@ export function SharedLocationMap({
               )}
             </div>
           );
-        })()}
+        })())}
       </div>
 
       <footer className="w3d-topbar w3d-topbar-footer shrink-0 p-3 pb-[max(12px,env(safe-area-inset-bottom))] bg-white/90 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200 dark:border-white/10 space-y-2">
-        <div className="grid grid-cols-3 gap-2">
-          <button type="button" disabled={!ownLocation || !peerLocation} onClick={() => setShowRoute((value) => !value)} className="w3d-status-info min-h-11 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/90 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"><Route className="w-4 h-4" />{routeLoading ? 'Routing…' : showRoute ? 'Hide route' : 'Show route'}</button>
-          <button type="button" disabled={!onSetLocationPaused} onClick={() => void onSetLocationPaused?.(!isOwnLocationPaused)} className="w3d-status-warning min-h-11 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/90 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50">{isOwnLocationPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}{isOwnLocationPaused ? 'Continue' : 'Pause'}</button>
-          <button type="button" onClick={openMapChat} className="w3d-status-success relative min-h-11 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5"><MessageCircle className="w-4 h-4" />Chat{unreadChatCount > 0 && <span className="w3d-badge-danger absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-rose-600 text-white text-[10px] leading-5 text-center shadow-md">{unreadChatCount > 99 ? '99+' : unreadChatCount}</span>}</button>
-        </div>
-        {routeError && <p role="status" className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">{routeError}</p>}
-        {routeSummary && showRoute && <p className="w3d-muted text-[10px] text-slate-500 dark:text-slate-400">{routeSummary} · shortest among returned road alternatives</p>}
-        {pauseStates[`${session.sessionId}:${session.peerUserId}`] && <p className="w3d-warning-text text-[10px] text-amber-700 dark:text-amber-300">{peerName} paused location updates. Their last position remains visible.</p>}
-        <div className="grid grid-cols-2 gap-2">
-          <div className="w3d-status-info rounded-xl p-2.5 bg-blue-50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900/60 min-w-0">
-            <p className="w3d-info-text text-[11px] font-semibold text-blue-800 dark:text-blue-200 truncate">You</p>
-            <LocationFreshnessText
-              capturedAt={ownLocation?.capturedAt}
-              pausedText={isOwnLocationPaused ? 'Paused · last position' : undefined}
-              fallbackText={
-                permissionStatus === 'denied' || diagnostics.gpsStage === 'permission_denied'
-                  ? 'Location permission needed'
-                  : diagnostics.gpsError
-                    ? diagnostics.gpsError.message
-                    : diagnostics.publishError
-                      ? `Upload failed (${diagnostics.publishError.diagnosticTag ?? 'error'})`
-                      : diagnostics.gpsStage === 'active' && isPublishing
-                        ? 'Uploading GPS fix…'
-                        : isPublishing
-                          ? 'Acquiring GPS…'
-                          : 'No location yet'
-              }
-              className="w3d-info-text text-[10px] text-blue-700/80 dark:text-blue-300/80 truncate opacity-90"
-            />
-          </div>
-          <div className="w3d-status-success rounded-xl p-2.5 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-100 dark:border-emerald-900/60 min-w-0">
-            <p className="w3d-success-text text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 truncate">{peerName}</p>
-            <LocationFreshnessText
-              capturedAt={peerLocation?.capturedAt}
-              fallbackText={
-                diagnostics.retrievalError
-                  ? `Fetch failed (${diagnostics.retrievalError.diagnosticTag ?? 'error'})`
-                  : diagnostics.retrievalStage === 'empty'
-                    ? 'No peer coordinates yet'
-                    : 'Waiting for their GPS…'
-              }
-              className="w3d-success-text text-[10px] text-emerald-700/80 dark:text-emerald-300/80 truncate opacity-90"
-            />
-          </div>
-        </div>
-        {(diagnostics.gpsError || diagnostics.publishError || diagnostics.retrievalError || diagnostics.pauseError) ? (
-          <div role="status" className="space-y-1" data-testid="shared-map-stage-errors">
-            {diagnostics.gpsError && (
-              <p className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">
-                GPS: {diagnostics.gpsError.message}
-                {diagnostics.gpsError.diagnosticTag ? ` (${diagnostics.gpsError.diagnosticTag})` : ''}
+        {familyMode ? (
+          <>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={!ownLocation || !peerLocation}
+                onClick={() => setShowRoute((value) => !value)}
+                className="w3d-status-info min-h-11 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/90 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                <Route className="w-4 h-4" />
+                {routeLoading ? 'Routing…' : showRoute ? 'Hide route' : 'Show route'}
+              </button>
+              <button
+                type="button"
+                onClick={openMapChat}
+                className="w3d-status-success relative min-h-11 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5"
+                data-testid="family-map-chat-btn"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Chat
+                {unreadChatCount > 0 && (
+                  <span className="w3d-badge-danger absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-rose-600 text-white text-[10px] leading-5 text-center shadow-md">
+                    {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                  </span>
+                )}
+              </button>
+            </div>
+            {routeError && <p role="status" className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">{routeError}</p>}
+            {routeSummary && showRoute && <p className="w3d-muted text-[10px] text-slate-500 dark:text-slate-400">{routeSummary} · shortest among returned road alternatives</p>}
+            <div
+              className={`rounded-2xl p-3 border space-y-1 ${
+                familyMode.classification.status === 'current'
+                  ? 'w3d-status-success bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-900/60 text-emerald-950 dark:text-emerald-100'
+                  : familyMode.classification.status === 'stale' || familyMode.classification.status === 'offline'
+                    ? 'w3d-status-warning bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-900/60 text-amber-950 dark:text-amber-100'
+                    : 'w3d-status-neutral bg-slate-100 dark:bg-slate-800/75 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+              }`}
+              data-testid="family-map-status-card"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold" data-testid="family-map-status-label">
+                  {peerName} · {familyMode.classification.label}
+                </span>
+                <span className="text-[11px] font-medium opacity-85" data-testid="family-map-age-label">
+                  {formatRelativeAgeLabel(familyMode.classification.ageSeconds)}
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed opacity-90">
+                {familyMode.classification.description}
               </p>
-            )}
-            {diagnostics.publishError && (
-              <p className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">
-                Upload: {diagnostics.publishError.message}
-                {diagnostics.publishError.diagnosticTag ? ` (${diagnostics.publishError.diagnosticTag})` : ''}
+              <p className="text-[11px] font-medium opacity-85" data-testid="family-map-last-updated">
+                Last update: {formatExactTimestamp(familyMode.classification.lastUpdatedIso)}
               </p>
-            )}
-            {diagnostics.retrievalError && (
-              <p className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">
-                Fetch: {diagnostics.retrievalError.message}
-                {diagnostics.retrievalError.diagnosticTag ? ` (${diagnostics.retrievalError.diagnosticTag})` : ''}
-              </p>
-            )}
-            {diagnostics.pauseError && (
-              <p className="w3d-warning-text text-[11px] text-amber-700 dark:text-amber-300">
-                Pause sync: {diagnostics.pauseError.message}
-                {diagnostics.pauseError.diagnosticTag ? ` (${diagnostics.pauseError.diagnosticTag})` : ''}
-              </p>
-            )}
-          </div>
+            </div>
+            {error && <p role="status" className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">{error}</p>}
+          </>
         ) : (
-          error && <p role="status" className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">{error}</p>
+          <>
+            <div className="grid grid-cols-3 gap-2">
+              <button type="button" disabled={!ownLocation || !peerLocation} onClick={() => setShowRoute((value) => !value)} className="w3d-status-info min-h-11 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/90 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"><Route className="w-4 h-4" />{routeLoading ? 'Routing…' : showRoute ? 'Hide route' : 'Show route'}</button>
+              <button type="button" disabled={!onSetLocationPaused} onClick={() => void onSetLocationPaused?.(!isOwnLocationPaused)} className="w3d-status-warning min-h-11 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/90 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50">{isOwnLocationPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}{isOwnLocationPaused ? 'Continue' : 'Pause'}</button>
+              <button type="button" onClick={openMapChat} className="w3d-status-success relative min-h-11 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5"><MessageCircle className="w-4 h-4" />Chat{unreadChatCount > 0 && <span className="w3d-badge-danger absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-rose-600 text-white text-[10px] leading-5 text-center shadow-md">{unreadChatCount > 99 ? '99+' : unreadChatCount}</span>}</button>
+            </div>
+            {routeError && <p role="status" className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">{routeError}</p>}
+            {routeSummary && showRoute && <p className="w3d-muted text-[10px] text-slate-500 dark:text-slate-400">{routeSummary} · shortest among returned road alternatives</p>}
+            {session && pauseStates[`${session.sessionId}:${session.peerUserId}`] && <p className="w3d-warning-text text-[10px] text-amber-700 dark:text-amber-300">{peerName} paused location updates. Their last position remains visible.</p>}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="w3d-status-info rounded-xl p-2.5 bg-blue-50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900/60 min-w-0">
+                <p className="w3d-info-text text-[11px] font-semibold text-blue-800 dark:text-blue-200 truncate">You</p>
+                <LocationFreshnessText
+                  capturedAt={ownLocation?.capturedAt}
+                  pausedText={isOwnLocationPaused ? 'Paused · last position' : undefined}
+                  fallbackText={
+                    permissionStatus === 'denied' || diagnostics.gpsStage === 'permission_denied'
+                      ? 'Location permission needed'
+                      : diagnostics.gpsError
+                        ? diagnostics.gpsError.message
+                        : diagnostics.publishError
+                          ? `Upload failed (${diagnostics.publishError.diagnosticTag ?? 'error'})`
+                          : diagnostics.gpsStage === 'active' && isPublishing
+                            ? 'Uploading GPS fix…'
+                            : isPublishing
+                              ? 'Acquiring GPS…'
+                              : 'No location yet'
+                  }
+                  className="w3d-info-text text-[10px] text-blue-700/80 dark:text-blue-300/80 truncate opacity-90"
+                />
+              </div>
+              <div className="w3d-status-success rounded-xl p-2.5 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-100 dark:border-emerald-900/60 min-w-0">
+                <p className="w3d-success-text text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 truncate">{peerName}</p>
+                <LocationFreshnessText
+                  capturedAt={peerLocation?.capturedAt}
+                  fallbackText={
+                    diagnostics.retrievalError
+                      ? `Fetch failed (${diagnostics.retrievalError.diagnosticTag ?? 'error'})`
+                      : diagnostics.retrievalStage === 'empty'
+                        ? 'No peer coordinates yet'
+                        : 'Waiting for their GPS…'
+                  }
+                  className="w3d-success-text text-[10px] text-emerald-700/80 dark:text-emerald-300/80 truncate opacity-90"
+                />
+              </div>
+            </div>
+            {(diagnostics.gpsError || diagnostics.publishError || diagnostics.retrievalError || diagnostics.pauseError) ? (
+              <div role="status" className="space-y-1" data-testid="shared-map-stage-errors">
+                {diagnostics.gpsError && (
+                  <p className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">
+                    GPS: {diagnostics.gpsError.message}
+                    {diagnostics.gpsError.diagnosticTag ? ` (${diagnostics.gpsError.diagnosticTag})` : ''}
+                  </p>
+                )}
+                {diagnostics.publishError && (
+                  <p className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">
+                    Upload: {diagnostics.publishError.message}
+                    {diagnostics.publishError.diagnosticTag ? ` (${diagnostics.publishError.diagnosticTag})` : ''}
+                  </p>
+                )}
+                {diagnostics.retrievalError && (
+                  <p className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">
+                    Fetch: {diagnostics.retrievalError.message}
+                    {diagnostics.retrievalError.diagnosticTag ? ` (${diagnostics.retrievalError.diagnosticTag})` : ''}
+                  </p>
+                )}
+                {diagnostics.pauseError && (
+                  <p className="w3d-warning-text text-[11px] text-amber-700 dark:text-amber-300">
+                    Pause sync: {diagnostics.pauseError.message}
+                    {diagnostics.pauseError.diagnosticTag ? ` (${diagnostics.pauseError.diagnosticTag})` : ''}
+                  </p>
+                )}
+              </div>
+            ) : (
+              error && <p role="status" className="w3d-danger-text text-[11px] text-rose-600 dark:text-rose-300">{error}</p>
+            )}
+          </>
         )}
       </footer>
       <div
@@ -764,7 +893,7 @@ export function SharedLocationMap({
           setPendingConfirm(null);
           if (!action) return;
           if (action.kind === 'end_sharing') {
-            if (!onEndLocationShare || isEnding) return;
+            if (!onEndLocationShare || isEnding || !session) return;
             void onEndLocationShare(session.sessionId).then((result) => {
               if (result) onBack();
             });

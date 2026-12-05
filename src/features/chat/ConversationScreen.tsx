@@ -30,6 +30,10 @@ import type { SharedLocationState } from '../../hooks/useSharedLocation';
 import { INITIAL_SHARED_LOCATION_DIAGNOSTICS } from '../../hooks/sharedLocationLogic';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { formatDateShort } from '../../utils/format';
+import {
+  resolveConversationEarthButtonMode,
+  type FamilyPeerRelationship,
+} from '../../services/family/familyLogic';
 import { getConversationLocationShareViewState } from './chatViewModel';
 
 const SharedLocationMap = React.lazy(() =>
@@ -38,6 +42,7 @@ const SharedLocationMap = React.lazy(() =>
 
 export interface ConversationScreenProps {
   conversation?: ConversationListItem | null;
+  familyRelationship?: FamilyPeerRelationship | null;
   peerPresence?: { lastSeenAt: string; isOnline: boolean } | null;
   isOpeningConversation?: boolean;
   currentUserId?: string | null;
@@ -62,10 +67,12 @@ export interface ConversationScreenProps {
   onAcceptLocationShare?: (sessionId: string) => Promise<unknown>;
   onDeclineLocationShare?: (sessionId: string) => Promise<unknown>;
   onEndLocationShare?: (sessionId: string) => Promise<unknown>;
+  onOpenFamilyMap?: (peerUserId: string) => void;
   onClearError?: () => void;
   onClearLocationShareError?: () => void;
   onSharedMapOpenChange?: (open: boolean) => void;
   onBack?: () => void;
+  onPopupClose?: () => void;
 }
 
 function formatLastSeen(isoTimestamp: string): string {
@@ -101,6 +108,7 @@ function formatMessageTimestampLabel(isoTimestamp: string): string {
 
 export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   conversation = null,
+  familyRelationship = null,
   peerPresence = null,
   isOpeningConversation = false,
   currentUserId = null,
@@ -125,10 +133,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   onAcceptLocationShare,
   onDeclineLocationShare,
   onEndLocationShare,
+  onOpenFamilyMap,
   onClearError,
   onClearLocationShareError,
   onSharedMapOpenChange,
   onBack,
+  onPopupClose,
 }) => {
   const [draft, setDraft] = useState('');
   const [isSharePopupOpen, setIsSharePopupOpen] = useState(false);
@@ -282,8 +292,18 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     lastTailMessageIdRef.current = tailMessageId;
   }, [conversationId, tailMessageId, messages.length, isMapChatPopupOpen]);
 
+  const isFamilyMember = Boolean(familyRelationship?.isFamilyMember);
+  const isAuthorizedConnection = Boolean(conversation?.isFriend || isFamilyMember);
+  const earthMode = conversation
+    ? resolveConversationEarthButtonMode({
+        isFriend: Boolean(conversation.isFriend),
+        isFamilyMember,
+        canViewPeerFamilyLocation: Boolean(familyRelationship?.canViewPeerLocation),
+      })
+    : 'hidden';
+
   const canCompose =
-    Boolean(conversation) && Boolean(conversation?.isFriend) && !isOpeningConversation && Boolean(onSendMessage);
+    Boolean(conversation) && isAuthorizedConnection && !isOpeningConversation && Boolean(onSendMessage);
 
   const handleReply = (message: ChatMessage) => {
     setReplyTarget(message);
@@ -380,7 +400,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       });
   }, [pendingReplyMessageId, messages, hasMoreMessages, isLoadingOlder, onLoadOlder]);
 
-  const canShowLocationShareButton = Boolean(conversation) && Boolean(conversation?.isFriend);
+  const canShowLocationShareButton = Boolean(conversation) && earthMode !== 'hidden';
   const activeLocationSession = locationShareSession?.isActive && locationShareSession.status === 'active' ? locationShareSession : null;
   const isViewerMapActuallyOpen = isSharedMapOpen && Boolean(activeLocationSession);
 
@@ -411,7 +431,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const shareView = getConversationLocationShareViewState(
     locationShareSession,
     currentUserId,
-    Boolean(conversation?.isFriend)
+    Boolean(conversation?.isFriend),
+    Date.now(),
+    isFamilyMember
   );
 
   const trimmedLength = draft.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '').length;
@@ -494,7 +516,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                 {peerTitle}
               </h2>
-              {conversation && !conversation.isFriend && (
+              {conversation && isFamilyMember && !conversation.isFriend && (
+                <span className="w3d-badge-accent px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950/70 text-[11px] font-medium text-blue-700 dark:text-blue-300 shrink-0" data-testid="conversation-family-badge">
+                  Family
+                </span>
+              )}
+              {conversation && !isAuthorizedConnection && (
                 <span className="w3d-badge-neutral px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 shrink-0">
                   Read-only
                 </span>
@@ -502,7 +529,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </div>
             <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 truncate">
               {conversation
-                ? `@${conversation.peerUsername}${conversation.isFriend ? (peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : formatLastSeen(peerPresence.lastSeenAt)}` : '') : ' · No longer friends'}`
+                ? `@${conversation.peerUsername}${isAuthorizedConnection ? (peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : formatLastSeen(peerPresence.lastSeenAt)}` : '') : ' · No longer friends'}`
                 : 'Choose a friend or conversation to begin'}
             </p>
           </div>
@@ -688,7 +715,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         </div>
       )}
 
-      {conversation && !conversation.isFriend && (
+      {conversation && !isAuthorizedConnection && (
         <div
           role="status"
           className="w3d-status-neutral mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-slate-100/75 dark:bg-slate-800/70 backdrop-blur-xl border border-slate-200/70 dark:border-slate-700/60 text-xs text-slate-700 dark:text-slate-300 shrink-0"
@@ -764,7 +791,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                     No messages yet
                   </p>
                   <p className="w3d-canvas-muted mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    {conversation.isFriend
+                    {isAuthorizedConnection
                       ? `Send a message below to start chatting with @${conversation.peerUsername}.`
                       : `There are no saved messages in this conversation with @${conversation.peerUsername}.`}
                   </p>
@@ -895,7 +922,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && !isMapPopup && (
             <div ref={sharePopupContainerRef} className="relative shrink-0 flex flex-col items-center gap-0.5">
-              {typeof document !== 'undefined' &&
+              {earthMode === 'normal_location_share' &&
+                typeof document !== 'undefined' &&
                 createPortal(
                   <div
                     ref={sharePopupOverlayRef}
@@ -1012,6 +1040,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 ref={earthTriggerRef}
                 type="button"
                 onClick={() => {
+                  if (earthMode === 'family_direct_map' && conversation) {
+                    setIsSharePopupOpen(false);
+                    onOpenFamilyMap?.(conversation.peerUserId);
+                    return;
+                  }
                   if (shareView.kind === 'active' && activeLocationSession) {
                     setIsSharePopupOpen(false);
                     openSharedMap();
@@ -1025,25 +1058,33 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   if (rect) setEarthOrigin({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
                   setIsSharePopupOpen(true);
                 }}
-                aria-label="Location sharing"
-                aria-expanded={isSharePopupOpen}
-                title="Location sharing"
+                aria-label={earthMode === 'family_direct_map' ? 'Open Family live map' : 'Location sharing'}
+                aria-expanded={earthMode === 'family_direct_map' ? undefined : isSharePopupOpen}
+                title={earthMode === 'family_direct_map' ? 'Open Family live map' : 'Location sharing'}
                 className={`w3d-btn-pill w-10 h-10 rounded-full border flex items-center justify-center transition-all duration-300 active:scale-90 shrink-0 ${
-                  shareView.kind === 'active'
-                    ? 'w3d-pill-active bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
-                    : shareView.kind === 'pending_outgoing' || shareView.kind === 'pending_incoming'
-                      ? 'w3d-pill-pending bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800'
-                      : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  earthMode === 'family_direct_map'
+                    ? 'w3d-pill-active bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800'
+                    : shareView.kind === 'active'
+                      ? 'w3d-pill-active bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
+                      : shareView.kind === 'pending_outgoing' || shareView.kind === 'pending_incoming'
+                        ? 'w3d-pill-pending bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800'
+                        : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
                 data-testid="location-share-trigger-btn"
               >
-                <span className={`text-[36px] leading-none transition-transform duration-300 ${shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
+                <span className={`text-[36px] leading-none transition-transform duration-300 ${earthMode === 'normal_location_share' && shareView.kind === 'active' ? 'animate-pulse' : ''}`} aria-hidden="true">🌎</span>
               </button>
-              {shareView.kind === 'active' && (
-                <span className="w3d-badge-success inline-flex items-center gap-1 text-xs font-semibold leading-none text-emerald-700 dark:text-emerald-300 whitespace-nowrap" data-testid="view-shared-map-hint">
-                  View map
-                  <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+              {earthMode === 'family_direct_map' ? (
+                <span className="w3d-badge-accent inline-flex items-center gap-1 text-[10px] font-semibold leading-none text-blue-700 dark:text-blue-300 whitespace-nowrap" data-testid="family-direct-map-hint">
+                  Family map
                 </span>
+              ) : (
+                shareView.kind === 'active' && (
+                  <span className="w3d-badge-success inline-flex items-center gap-1 text-xs font-semibold leading-none text-emerald-700 dark:text-emerald-300 whitespace-nowrap" data-testid="view-shared-map-hint">
+                    View map
+                    <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                  </span>
+                )
               )}
             </div>
           )}
@@ -1063,7 +1104,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             placeholder={
               !conversation
                 ? 'Select a conversation to send a message'
-                : !conversation.isFriend
+                : !isAuthorizedConnection
                   ? 'Sending is disabled because you are no longer friends'
                   : `Message @${conversation.peerUsername}`
             }
@@ -1169,6 +1210,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     />
   );
 
+  if (onPopupClose) return <>{renderConversationPanel(true, onPopupClose)}{sharedMapOverlay}{confirmDialog}</>;
   if (!onBack) return <>{renderConversationPanel(false)}{sharedMapOverlay}{confirmDialog}</>;
 
   return (

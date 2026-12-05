@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NavShell, type AppRoute } from './components/NavShell';
 import { ChatScreen } from './features/chat/ChatScreen';
 import { ConversationScreen } from './features/chat/ConversationScreen';
@@ -15,6 +15,7 @@ import { LiveTrackingScreen } from './features/tracking/LiveTrackingScreen';
 import { useJourneys } from './hooks/useJourneys';
 import { useAuth } from './hooks/useAuth';
 import { useChat } from './hooks/useChat';
+import { useFamily } from './hooks/useFamily';
 import { useFriends } from './hooks/useFriends';
 import { useNotifications } from './hooks/useNotifications';
 import { useSettings } from './hooks/useSettings';
@@ -25,6 +26,13 @@ import { Capacitor } from '@capacitor/core';
 import { addAndroidPushNotificationTapListener, consumeAndroidPushLaunchNotification } from './services/notifications/androidPushRegistration';
 import { getAndroidPushNotificationDestination, type AndroidPushNotificationPayload } from './services/notifications/notificationNavigation';
 import { useDevGpsTestMode } from './services/gps/devTestModeAccess';
+import { hasValidFamilyCoordinates } from './services/family/familyLogic';
+import type { FamilyMembership } from './services/family/familyService';
+import type { LiveLocation } from './services/locationSharing/locationSharingService';
+
+const SharedLocationMap = lazy(() =>
+  import('./features/chat/SharedLocationMap').then((mod) => ({ default: mod.SharedLocationMap }))
+);
 
 export default function App() {
   const auth = useAuth();
@@ -60,7 +68,8 @@ export default function App() {
   const chatScrollPositionRef = useRef({ pageScrollTop: 0, conversationsScrollTop: 0 });
   const [selectedJourneyId, setSelectedJourneyId] = useState<string | null>(null);
   const [isSharedMapOpen, setIsSharedMapOpen] = useState(false);
-  const chat = useChat(auth.state, friends.friends, activeRoute);
+  const family = useFamily(auth.state);
+  const chat = useChat(auth.state, friends.friends, activeRoute, family.familyPeerIds);
   const isSharedMapVisible =
     isSharedMapOpen &&
     (activeRoute === 'conversation' || activeRoute === 'chat') &&
@@ -81,6 +90,10 @@ export default function App() {
     activeRoute,
     chat,
     friends,
+    family: {
+      reconcile: family.reconcile,
+      familyPeerIds: family.familyPeerIds,
+    },
   });
 
   const isRecording =
@@ -168,6 +181,11 @@ export default function App() {
     setActiveRoute('chat');
   }, []);
 
+  const isFamilyMapOpenRef = useRef(false);
+  isFamilyMapOpenRef.current = Boolean(family.viewer.viewedMemberUserId);
+  const closeFamilyMapRef = useRef(family.closeFamilyMap);
+  closeFamilyMapRef.current = family.closeFamilyMap;
+
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
 
@@ -175,6 +193,11 @@ export default function App() {
     let cancelled = false;
 
     void CapacitorApp.addListener('backButton', ({ canGoBack }) => {
+      if (isFamilyMapOpenRef.current) {
+        closeFamilyMapRef.current();
+        return;
+      }
+
       if (activeRouteRef.current === 'conversation') {
         handleBackFromConversation();
         return;
@@ -239,6 +262,64 @@ export default function App() {
     },
     [chat, handleOpenConversationRoute]
   );
+
+  const handleOpenChatWithFamilyMember = useCallback(
+    async (member: FamilyMembership) => {
+      const conversationId = await chat.openConversationWithPeer(member.peerUserId, {
+        username: member.peerUsername,
+        displayName: member.peerDisplayName,
+        isFriend: false,
+      });
+      if (conversationId) {
+        handleOpenConversationRoute();
+      } else {
+        setActiveRoute('chat');
+      }
+    },
+    [chat, handleOpenConversationRoute]
+  );
+
+  const familyMapMember = family.viewer.viewedMember ?? (
+    family.viewer.viewedMemberUserId
+      ? family.parentMemberships.find((item) => item.peerUserId === family.viewer.viewedMemberUserId) ?? null
+      : null
+  );
+
+  const familyViewerLocations = useMemo<LiveLocation[]>(() => {
+    if (!family.viewer.viewedMemberUserId) return [];
+    const list: LiveLocation[] = [];
+    const snap = family.viewer.snapshot;
+    if (snap && hasValidFamilyCoordinates(snap)) {
+      list.push({
+        userId: snap.subjectUserId,
+        latitude: snap.latitude!,
+        longitude: snap.longitude!,
+        accuracyMeters: snap.accuracyMeters ?? null,
+        heading: snap.heading,
+        speedMetersPerSecond: snap.speedMetersPerSecond,
+        capturedAt: snap.capturedAt ?? snap.updatedAt ?? snap.serverNow,
+        updatedAt: snap.updatedAt ?? snap.serverNow,
+      });
+    }
+    if (auth.state.userId && family.viewer.viewerLocalPosition) {
+      list.push({
+        userId: auth.state.userId,
+        latitude: family.viewer.viewerLocalPosition.latitude,
+        longitude: family.viewer.viewerLocalPosition.longitude,
+        accuracyMeters: family.viewer.viewerLocalPosition.accuracyMeters,
+        heading: null,
+        speedMetersPerSecond: null,
+        capturedAt: family.viewer.viewerLocalPosition.capturedAt,
+        updatedAt: family.viewer.viewerLocalPosition.capturedAt,
+      });
+    }
+    return list;
+  }, [
+    auth.state.userId,
+    family.viewer.snapshot,
+    family.viewer.viewedMemberUserId,
+    family.viewer.viewerLocalPosition,
+  ]);
 
   return (
     <NavShell
@@ -312,6 +393,7 @@ export default function App() {
           sharedLocation={sharedLocation}
           conversations={chat.conversations}
           friends={friends.friends}
+          familyPeerLookup={family.familyPeerLookup}
           presenceByUserId={chat.presenceByUserId}
           selectedConversationId={chat.selectedConversationId}
           selectedConversation={chat.selectedConversation}
@@ -329,6 +411,7 @@ export default function App() {
           locationShareError={chat.locationShareError}
           onSelectConversation={chat.selectConversation}
           onOpenConversationWithFriend={chat.openConversationWithFriend}
+          onOpenConversationWithPeer={chat.openConversationWithPeer}
           onLoadOlderMessages={chat.loadOlderMessages}
           onSendMessage={chat.sendMessage}
           onDeleteMessage={chat.deleteMessage}
@@ -339,6 +422,7 @@ export default function App() {
           onAcceptLocationShare={chat.acceptLocationShare}
           onDeclineLocationShare={chat.declineLocationShare}
           onEndLocationShare={chat.endLocationShare}
+          onOpenFamilyMap={family.openFamilyMap}
           onClearError={chat.clearError}
           onClearLocationShareError={chat.clearLocationShareError}
           scrollPosition={chatScrollPositionRef.current}
@@ -355,7 +439,18 @@ export default function App() {
       {activeRoute === 'conversation' && (
         <ConversationScreen
           conversation={chat.selectedConversation}
-          peerPresence={chat.selectedConversation?.isFriend ? chat.presenceByUserId[chat.selectedConversation.peerUserId] ?? null : null}
+          familyRelationship={
+            chat.selectedConversation
+              ? family.familyPeerLookup[chat.selectedConversation.peerUserId] ?? null
+              : null
+          }
+          peerPresence={
+            chat.selectedConversation &&
+            (chat.selectedConversation.isFriend ||
+              Boolean(family.familyPeerLookup[chat.selectedConversation.peerUserId]?.isFamilyMember))
+              ? chat.presenceByUserId[chat.selectedConversation.peerUserId] ?? null
+              : null
+          }
           isOpeningConversation={chat.isOpeningConversation}
           currentUserId={auth.state.userId}
           theme={settings.theme}
@@ -379,6 +474,7 @@ export default function App() {
           onAcceptLocationShare={chat.acceptLocationShare}
           onDeclineLocationShare={chat.declineLocationShare}
           onEndLocationShare={chat.endLocationShare}
+          onOpenFamilyMap={family.openFamilyMap}
           onClearError={chat.clearError}
           onClearLocationShareError={chat.clearLocationShareError}
           onSharedMapOpenChange={setIsSharedMapOpen}
@@ -428,7 +524,110 @@ export default function App() {
           onSignOut={auth.signOut}
           onRetryProfileLoad={auth.retryProfileLoad}
           onClearAuthError={auth.clearError}
+          family={{
+            group: family.group,
+            incomingInvitations: family.incomingInvitations,
+            outgoingInvitations: family.outgoingInvitations,
+            parentMemberships: family.parentMemberships,
+            kidMemberships: family.kidMemberships,
+            isLoadingLists: family.isLoadingLists,
+            searchResult: family.searchResult,
+            lastSearchedUsername: family.lastSearchedUsername,
+            isSearching: family.isSearching,
+            searchError: family.searchError,
+            busyActionKey: family.busyActionKey,
+            feedback: family.feedback,
+            isPublishing: family.isPublishing,
+            publisherGpsStage: family.publisherGpsStage,
+            lastPublishedAt: family.lastPublishedAt,
+            publisherError: family.publisherError,
+            onCreateOrRenameGroup: family.createOrRenameGroup,
+            onSearchCandidate: family.searchCandidate,
+            onClearSearch: family.clearSearch,
+            onSendInvite: family.sendInvite,
+            onCancelInvite: family.cancelInvite,
+            onAcceptInviteWithConsent: family.acceptInviteWithConsent,
+            onDeclineInvite: family.declineInvite,
+            onRemoveOrLeaveMember: family.removeOrLeaveMember,
+            onOpenFamilyMap: family.openFamilyMap,
+            onOpenChatWithMember: handleOpenChatWithFamilyMember,
+            onClearFeedback: family.clearFeedback,
+          }}
         />
+      )}
+
+      {family.viewer.viewedMemberUserId && (
+        <Suspense fallback={null}>
+          <SharedLocationMap
+            theme={settings.theme}
+            currentUserId={auth.state.userId ?? ''}
+            familyMode={{
+              peerUserId: family.viewer.viewedMemberUserId,
+              peerUsername: familyMapMember?.peerUsername ?? 'member',
+              peerDisplayName: familyMapMember?.peerDisplayName ?? null,
+              groupName: familyMapMember?.groupName ?? 'Family',
+              classification: family.viewer.classification,
+              isRefreshing: family.viewer.isLoading,
+              onRefresh: () => void family.refreshViewedMemberLocation(),
+            }}
+            locations={familyViewerLocations}
+            isLoading={family.viewer.isLoading}
+            isPublishing={false}
+            error={family.viewer.error}
+            messages={chat.messages}
+            isSending={chat.isSending}
+            onSendMessage={chat.sendMessage}
+            onDeleteMessage={chat.deleteMessage}
+            currentConversationId={chat.selectedConversationId ?? ''}
+            onBack={family.closeFamilyMap}
+            onChatPopupOpenChange={(open) => {
+              if (
+                open &&
+                family.viewer.viewedMemberUserId &&
+                chat.selectedConversation?.peerUserId !== family.viewer.viewedMemberUserId
+              ) {
+                void chat.openConversationWithPeer(family.viewer.viewedMemberUserId, {
+                  username: familyMapMember?.peerUsername,
+                  displayName: familyMapMember?.peerDisplayName,
+                  isFriend: false,
+                });
+              }
+            }}
+            renderChatContent={(onClose) => (
+              <ConversationScreen
+                conversation={
+                  chat.selectedConversation?.peerUserId === family.viewer.viewedMemberUserId
+                    ? chat.selectedConversation
+                    : null
+                }
+                familyRelationship={
+                  family.familyPeerLookup[family.viewer.viewedMemberUserId!] ?? null
+                }
+                peerPresence={
+                  chat.presenceByUserId[family.viewer.viewedMemberUserId!] ?? null
+                }
+                isOpeningConversation={chat.isOpeningConversation}
+                currentUserId={auth.state.userId}
+                theme={settings.theme}
+                messages={
+                  chat.selectedConversation?.peerUserId === family.viewer.viewedMemberUserId
+                    ? chat.messages
+                    : []
+                }
+                isLoadingMessages={chat.isLoadingMessages}
+                isLoadingOlder={chat.isLoadingOlder}
+                hasMoreMessages={chat.hasMoreMessages}
+                isSending={chat.isSending}
+                error={chat.error}
+                onLoadOlder={chat.loadOlderMessages}
+                onSendMessage={chat.sendMessage}
+                onDeleteMessage={chat.deleteMessage}
+                onClearError={chat.clearError}
+                onPopupClose={onClose}
+              />
+            )}
+          />
+        </Suspense>
       )}
     </NavShell>
   );

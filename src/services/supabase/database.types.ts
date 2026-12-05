@@ -300,6 +300,216 @@ export interface Database {
         };
         Relationships: [];
       };
+      family_groups: {
+        Row: {
+          id: string;
+          organizer_user_id: string;
+          name: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          organizer_user_id: string;
+          name?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          organizer_user_id?: string;
+          name?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      family_invitations: {
+        Row: {
+          id: string;
+          group_id: string;
+          inviter_user_id: string;
+          recipient_user_id: string;
+          status: 'pending' | 'accepted' | 'declined' | 'canceled' | 'expired';
+          created_at: string;
+          updated_at: string;
+          expires_at: string;
+          responded_at: string | null;
+        };
+        Insert: {
+          id?: string;
+          group_id: string;
+          inviter_user_id: string;
+          recipient_user_id: string;
+          status?: 'pending' | 'accepted' | 'declined' | 'canceled' | 'expired';
+          created_at?: string;
+          updated_at?: string;
+          expires_at?: string;
+          responded_at?: string | null;
+        };
+        Update: {
+          id?: string;
+          group_id?: string;
+          inviter_user_id?: string;
+          recipient_user_id?: string;
+          status?: 'pending' | 'accepted' | 'declined' | 'canceled' | 'expired';
+          created_at?: string;
+          updated_at?: string;
+          expires_at?: string;
+          responded_at?: string | null;
+        };
+        Relationships: [];
+      };
+      family_memberships: {
+        Row: {
+          id: string;
+          group_id: string;
+          organizer_user_id: string;
+          member_user_id: string;
+          invitation_id: string | null;
+          role: 'member';
+          status: 'active' | 'revoked';
+          joined_at: string;
+          revoked_at: string | null;
+          revoked_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          group_id: string;
+          organizer_user_id: string;
+          member_user_id: string;
+          invitation_id?: string | null;
+          role?: 'member';
+          status?: 'active' | 'revoked';
+          joined_at?: string;
+          revoked_at?: string | null;
+          revoked_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          group_id?: string;
+          organizer_user_id?: string;
+          member_user_id?: string;
+          invitation_id?: string | null;
+          role?: 'member';
+          status?: 'active' | 'revoked';
+          joined_at?: string;
+          revoked_at?: string | null;
+          revoked_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      family_consent_records: {
+        Row: {
+          id: string;
+          invitation_id: string;
+          membership_id: string;
+          group_id: string;
+          inviter_user_id: string;
+          recipient_user_id: string;
+          consent_version: string;
+          consent_summary: string;
+          accepted_at: string;
+        };
+        Insert: {
+          id?: string;
+          invitation_id: string;
+          membership_id: string;
+          group_id: string;
+          inviter_user_id: string;
+          recipient_user_id: string;
+          consent_version: string;
+          consent_summary: string;
+          accepted_at?: string;
+        };
+        Update: {
+          id?: string;
+          invitation_id?: string;
+          membership_id?: string;
+          group_id?: string;
+          inviter_user_id?: string;
+          recipient_user_id?: string;
+          consent_version?: string;
+          consent_summary?: string;
+          accepted_at?: string;
+        };
+        Relationships: [];
+      };
+      family_location_authorizations: {
+        Row: {
+          id: string;
+          membership_id: string;
+          group_id: string;
+          viewer_user_id: string;
+          subject_user_id: string;
+          status: 'active' | 'revoked';
+          granted_at: string;
+          revoked_at: string | null;
+          revoked_by: string | null;
+        };
+        Insert: {
+          id?: string;
+          membership_id: string;
+          group_id: string;
+          viewer_user_id: string;
+          subject_user_id: string;
+          status?: 'active' | 'revoked';
+          granted_at?: string;
+          revoked_at?: string | null;
+          revoked_by?: string | null;
+        };
+        Update: {
+          id?: string;
+          membership_id?: string;
+          group_id?: string;
+          viewer_user_id?: string;
+          subject_user_id?: string;
+          status?: 'active' | 'revoked';
+          granted_at?: string;
+          revoked_at?: string | null;
+          revoked_by?: string | null;
+        };
+        Relationships: [];
+      };
+      family_live_locations: {
+        Row: {
+          user_id: string;
+          latitude: number;
+          longitude: number;
+          accuracy_m: number | null;
+          heading: number | null;
+          speed: number | null;
+          captured_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          user_id: string;
+          latitude: number;
+          longitude: number;
+          accuracy_m?: number | null;
+          heading?: number | null;
+          speed?: number | null;
+          captured_at: string;
+          updated_at?: string;
+        };
+        Update: {
+          user_id?: string;
+          latitude?: number;
+          longitude?: number;
+          accuracy_m?: number | null;
+          heading?: number | null;
+          speed?: number | null;
+          captured_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -587,6 +797,130 @@ export interface Database {
       cleanup_expired_location_shares: {
         Args: Record<string, never>;
         Returns: number;
+      };
+      create_or_get_my_family_group: {
+        Args: { p_name?: string };
+        Returns: Array<{
+          group_id: string;
+          organizer_user_id: string;
+          name: string;
+          created_at: string;
+          updated_at: string;
+        }>;
+      };
+      get_my_family_group: {
+        Args: Record<string, never>;
+        Returns: Array<{
+          group_id: string;
+          organizer_user_id: string;
+          name: string;
+          created_at: string;
+          updated_at: string;
+        }>;
+      };
+      lookup_family_invite_candidate: {
+        Args: { candidate_username: string };
+        Returns: Array<{
+          user_id: string;
+          username: string;
+          display_name: string | null;
+          invite_status: 'self' | 'already_member' | 'pending_invited' | 'eligible';
+          pending_invitation_id: string | null;
+        }>;
+      };
+      invite_family_member: {
+        Args: { target_user_id: string };
+        Returns: Array<{
+          invitation_id: string;
+          group_id: string;
+          outcome: 'created' | 'already_pending';
+          status: 'pending' | 'accepted' | 'declined' | 'canceled' | 'expired';
+          inviter_user_id: string;
+          recipient_user_id: string;
+          created_at: string;
+          expires_at: string;
+        }>;
+      };
+      respond_family_invitation: {
+        Args: {
+          p_invitation_id: string;
+          p_decision: 'accept' | 'decline' | 'cancel';
+          p_consent_version?: string | null;
+          p_consent_summary?: string | null;
+        };
+        Returns: Array<{
+          invitation_id: string;
+          status: 'accepted' | 'declined' | 'canceled';
+          membership_id: string | null;
+          responded_at: string;
+        }>;
+      };
+      list_family_invitations: {
+        Args: Record<string, never>;
+        Returns: Array<{
+          invitation_id: string;
+          group_id: string;
+          group_name: string;
+          direction: 'incoming' | 'outgoing';
+          inviter_user_id: string;
+          inviter_username: string;
+          inviter_display_name: string | null;
+          recipient_user_id: string;
+          recipient_username: string;
+          recipient_display_name: string | null;
+          status: 'pending';
+          created_at: string;
+          expires_at: string;
+        }>;
+      };
+      list_family_memberships: {
+        Args: Record<string, never>;
+        Returns: Array<{
+          membership_id: string;
+          group_id: string;
+          group_name: string;
+          my_role: 'organizer' | 'member';
+          peer_user_id: string;
+          peer_username: string;
+          peer_display_name: string | null;
+          can_view_peer_location: boolean;
+          is_sharing_with_peer: boolean;
+          joined_at: string;
+          consent_version: string | null;
+          consent_accepted_at: string | null;
+        }>;
+      };
+      remove_family_member: {
+        Args: { p_membership_id: string };
+        Returns: boolean;
+      };
+      publish_family_live_location: {
+        Args: {
+          latitude: number;
+          longitude: number;
+          accuracy_m?: number | null;
+          heading?: number | null;
+          speed?: number | null;
+          captured_at: string;
+        };
+        Returns: string;
+      };
+      get_family_member_location: {
+        Args: { p_subject_user_id: string };
+        Returns: Array<{
+          subject_user_id: string;
+          subject_username: string;
+          subject_display_name: string | null;
+          latitude: number | null;
+          longitude: number | null;
+          accuracy_m: number | null;
+          heading: number | null;
+          speed: number | null;
+          captured_at: string | null;
+          updated_at: string | null;
+          peer_last_seen_at: string | null;
+          server_now: string;
+        }>;
       };
     };
     Enums: Record<string, never>;

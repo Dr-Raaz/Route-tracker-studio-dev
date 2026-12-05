@@ -65,6 +65,10 @@ export interface UseNotificationsParams {
     hasLoadedLists: boolean;
     reconcileLists: () => void;
   };
+  family?: {
+    reconcile: () => void;
+    familyPeerIds?: readonly string[];
+  };
 }
 
 export interface NotificationIndicatorState {
@@ -80,6 +84,7 @@ export function useNotifications({
   activeRoute,
   chat,
   friends,
+  family,
 }: UseNotificationsParams): NotificationIndicatorState {
   const activeUserId =
     auth.phase === 'authenticated' && auth.userId && supabaseClient ? auth.userId : null;
@@ -131,6 +136,7 @@ export function useNotifications({
   // Own the single shared user:<uid> private Realtime channel + reconnect reconciliation.
   const { handleChatInvalidation, handleLocationShareInvalidation, reconcileActiveState } = chat;
   const { reconcileLists } = friends;
+  const reconcileFamily = family?.reconcile;
 
   useEffect(() => {
     const client = supabaseClient;
@@ -139,6 +145,7 @@ export function useNotifications({
     const reconcileAll = () => {
       reconcileActiveState();
       reconcileLists();
+      reconcileFamily?.();
     };
 
     const unsubscribe = subscribeToUserRealtimeChannel(client, activeUserId, {
@@ -156,6 +163,10 @@ export function useNotifications({
       },
       onLocationShareInvalidation: (event) => {
         handleLocationShareInvalidation(event);
+      },
+      onFamilyInvalidation: () => {
+        reconcileFamily?.();
+        reconcileActiveState();
       },
     });
 
@@ -190,6 +201,7 @@ export function useNotifications({
     handleChatInvalidation,
     handleLocationShareInvalidation,
     reconcileActiveState,
+    reconcileFamily,
     reconcileLists,
   ]);
 
@@ -218,6 +230,8 @@ export function useNotifications({
     }
   }, [activeUserId, friends.hasLoadedLists, friends.requests]);
 
+  const familyPeerIdSet = new Set(family?.familyPeerIds ?? []);
+
   return {
     hasUnreadChat: Boolean(activeUserId) && hasUnreadIncomingMessages(chat.conversations),
     hasPendingFriendRequests:
@@ -231,6 +245,8 @@ export function useNotifications({
         ).length
       : 0,
     hasActiveLocationSharing: Boolean(activeUserId) &&
-      chat.locationShareSessions.some((session) => isLocationShareSessionActive(session)),
+      chat.locationShareSessions.some((session) =>
+        isLocationShareSessionActive(session, Date.now(), familyPeerIdSet)
+      ),
   };
 }
