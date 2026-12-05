@@ -10,6 +10,7 @@ import {
   Pause,
   Play,
   Search,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   UserCheck,
@@ -34,6 +35,7 @@ import type {
 import { FamilyConsentScreen } from './FamilyConsentScreen';
 
 export type FamilyScreenView = 'hub' | 'parents' | 'kids';
+export type FamilyParentSection = 'overview' | 'members' | 'invitations' | 'settings';
 
 export interface FamilyScreenProps {
   auth: AuthState;
@@ -54,6 +56,7 @@ export interface FamilyScreenProps {
   lastPublishedAt?: string | null;
   publisherError?: string | null;
   initialView?: FamilyScreenView;
+  initialParentSection?: FamilyParentSection;
   onCreateOrRenameGroup: (name?: string) => Promise<FamilyGroup | null>;
   onSearchCandidate: (username: string) => Promise<void>;
   onClearSearch: () => void;
@@ -88,6 +91,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
   lastPublishedAt = null,
   publisherError = null,
   initialView = 'hub',
+  initialParentSection = 'overview',
   onCreateOrRenameGroup,
   onSearchCandidate,
   onClearSearch,
@@ -103,6 +107,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
   onBack,
 }) => {
   const [view, setView] = useState<FamilyScreenView>(initialView);
+  const [parentSection, setParentSection] = useState<FamilyParentSection>(initialParentSection);
   const [reviewingInviteId, setReviewingInviteId] = useState<string | null>(null);
   const [groupNameInput, setGroupNameInput] = useState(group?.name ?? 'My Family');
   const [searchInput, setSearchInput] = useState('');
@@ -277,6 +282,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
               type="button"
               onClick={() => {
                 onClearFeedback?.();
+                setParentSection('overview');
                 setView('parents');
               }}
               className="w3d-card w-full text-left rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-4 hover:border-blue-300 dark:hover:border-blue-700 transition-colors flex flex-col justify-between gap-4"
@@ -361,359 +367,588 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
 
   if (view === 'parents') {
     const isSavingGroup = busyActionKey === 'group';
+    const openParentSection = (nextSection: FamilyParentSection) => {
+      onClearFeedback?.();
+      setParentSection(nextSection);
+    };
+
+    const parentSectionMeta: Record<
+      Exclude<FamilyParentSection, 'overview'>,
+      { title: string; description: string }
+    > = {
+      members: {
+        title: 'Members',
+        description: "View accepted members' live locations, open Family chat, or pause updates.",
+      },
+      invitations: {
+        title: 'Invitations',
+        description: 'Search by exact ChaTrack username and manage pending outgoing invitations.',
+      },
+      settings: {
+        title: 'Family Settings',
+        description: 'Manage your Family group name and review one-way safety disclosures.',
+      },
+    };
+
+    const renderGroupForm = () => (
+      <form onSubmit={(event) => void handleGroupSubmit(event)} className="flex flex-col sm:flex-row gap-2.5">
+        <input
+          type="text"
+          value={groupNameInput}
+          onChange={(event) => setGroupNameInput(event.target.value)}
+          maxLength={48}
+          disabled={!canUse || isSavingGroup}
+          placeholder="My Family"
+          aria-label="Family group name"
+          className="w3d-input flex-1 min-h-[42px] px-3.5 rounded-xl bg-white/85 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+          data-testid="family-group-name-input"
+        />
+        <button
+          type="submit"
+          disabled={!canUse || isSavingGroup || groupNameInput.trim().length < 2}
+          className="w3d-btn-primary min-h-[42px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 shrink-0"
+          data-testid="family-group-save-btn"
+        >
+          {isSavingGroup && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+          <span>{group ? 'Update Group Name' : 'Create Family Group'}</span>
+        </button>
+      </form>
+    );
+
     return (
       <div
         className="w3d-screen h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950"
         data-testid="family-parents-screen"
       >
         <div className="max-w-3xl mx-auto px-3 sm:px-6 pt-[10mm] pb-[calc(66px+36px+env(safe-area-inset-bottom,0px))] md:py-7 space-y-4">
-          <div>
-            <button
-              type="button"
-              onClick={() => {
-                onClearFeedback?.();
-                setView('hub');
-              }}
-              className="w3d-btn-ghost mb-2 min-h-[36px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors"
-              data-testid="family-parents-back-btn"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Back to Family</span>
-            </button>
-            <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-              For Parents
-            </h1>
-            <p className="w3d-canvas-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-              Invite Family members by username and monitor accepted members&apos; live locations.
-            </p>
-          </div>
-
-          {renderAuthGate()}
-          {renderFeedback()}
-
-          <div
-            role="note"
-            className="w3d-status-info px-3.5 py-2.5 rounded-2xl bg-blue-50/75 dark:bg-blue-950/45 border border-blue-200/70 dark:border-blue-800/60 text-xs text-blue-950 dark:text-blue-100 flex items-start gap-2.5"
-          >
-            <Info className="w-4 h-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
-            <span>
-              {FAMILY_CONSENT_NON_CLAIM} One-way viewing starts only after the invited person
-              accepts the Family consent screen.
-            </span>
-          </div>
-
-          <section className="w3d-card rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Your Family group
-              </h2>
-              {group && (
-                <span className="w3d-badge-success px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                  Active
-                </span>
-              )}
-            </div>
-            <form onSubmit={(event) => void handleGroupSubmit(event)} className="flex flex-col sm:flex-row gap-2.5">
-              <input
-                type="text"
-                value={groupNameInput}
-                onChange={(event) => setGroupNameInput(event.target.value)}
-                maxLength={48}
-                disabled={!canUse || isSavingGroup}
-                placeholder="My Family"
-                aria-label="Family group name"
-                className="w3d-input flex-1 min-h-[42px] px-3.5 rounded-xl bg-white/85 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
-                data-testid="family-group-name-input"
-              />
-              <button
-                type="submit"
-                disabled={!canUse || isSavingGroup || groupNameInput.trim().length < 2}
-                className="w3d-btn-primary min-h-[42px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 shrink-0"
-                data-testid="family-group-save-btn"
-              >
-                {isSavingGroup && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{group ? 'Update Group Name' : 'Create Family Group'}</span>
-              </button>
-            </form>
-          </section>
-
-          <section className="w3d-card rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-4 space-y-3">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Invite a ChaTrack user
-              </h2>
-              <p className="w3d-muted mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Search by exact ChaTrack username to send a Family invitation.
-              </p>
-            </div>
-            <form onSubmit={(event) => void handleSearchSubmit(event)} className="flex flex-col sm:flex-row gap-2.5">
-              <div className="relative flex-1">
-                <Search className="w3d-muted w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchInput}
-                  onChange={(event) => {
-                    setSearchInput(event.target.value);
-                    if (event.target.value.trim() === '') onClearSearch();
+          {parentSection === 'overview' ? (
+            <>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearFeedback?.();
+                    setParentSection('overview');
+                    setView('hub');
                   }}
-                  disabled={!canUse || isSearching}
-                  placeholder="Enter exact username"
-                  aria-label="Search ChaTrack username for Family invite"
-                  className="w3d-input w-full min-h-[42px] pl-9 pr-3.5 rounded-xl bg-white/85 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
-                  data-testid="family-search-input"
-                />
+                  className="w3d-btn-ghost mb-2 min-h-[36px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors"
+                  data-testid="family-parents-back-btn"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>Back to Family</span>
+                </button>
+                <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+                  For Parents
+                </h1>
+                <p className="w3d-canvas-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                  Manage your Family group, invitations, and accepted members&apos; live locations.
+                </p>
               </div>
-              <button
-                type="submit"
-                disabled={!canUse || isSearching || searchInput.trim().length < 3}
-                className="w3d-btn-secondary min-h-[42px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center justify-center gap-2 shrink-0"
-                data-testid="family-search-btn"
+
+              {renderAuthGate()}
+              {renderFeedback()}
+
+              {/* Section A: Primary Family Group card */}
+              <section
+                aria-label="Family group"
+                className="w3d-card rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-4 sm:p-5 space-y-3.5"
+                data-testid="family-group-card"
               >
-                {isSearching && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Search</span>
-              </button>
-            </form>
-
-            {searchError && (
-              <div
-                role="alert"
-                className="w3d-status-danger p-2.5 rounded-xl bg-rose-50/85 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100"
-              >
-                {searchError}
-              </div>
-            )}
-
-            {!isSearching && !searchError && lastSearchedUsername && !searchResult && (
-              <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400" data-testid="family-search-not-found">
-                No ChaTrack user found for @{lastSearchedUsername}.
-              </p>
-            )}
-
-            {searchResult && (
-              <div
-                className="w3d-row-card p-3 rounded-2xl bg-slate-50/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                data-testid="family-search-result"
-              >
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                    {searchResult.displayName || `@${searchResult.username}`}
-                  </p>
-                  <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                    @{searchResult.username}
-                  </p>
-                </div>
-                {searchResult.inviteStatus === 'self' ? (
-                  <span className="w3d-badge-neutral px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Your account
-                  </span>
-                ) : searchResult.inviteStatus === 'already_member' ? (
-                  <span className="w3d-badge-success px-2.5 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 text-xs font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
-                    <UserCheck className="w-3.5 h-3.5" /> Already a member
-                  </span>
-                ) : searchResult.inviteStatus === 'pending_invited' ? (
-                  <span className="w3d-badge-accent px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/70 text-xs font-semibold text-amber-800 dark:text-amber-300 inline-flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5" /> Invitation pending
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busyActionKey === `invite:${searchResult.userId}`}
-                    onClick={() => void onSendInvite(searchResult.userId)}
-                    className="w3d-btn-primary min-h-[40px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 shrink-0"
-                    data-testid="family-send-invite-btn"
-                  >
-                    {busyActionKey === `invite:${searchResult.userId}` ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <UserPlus className="w-3.5 h-3.5" />
-                    )}
-                    <span>Send Family Invitation</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
-
-          <section className="w3d-card rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Pending outgoing invitations
-              </h2>
-              <span className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                {outgoingInvitations.length}
-              </span>
-            </div>
-            {outgoingInvitations.length === 0 ? (
-              <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                No pending Family invitations.
-              </p>
-            ) : (
-              <ul className="space-y-2" data-testid="family-outgoing-invitations-list">
-                {outgoingInvitations.map((inv) => (
-                  <li
-                    key={inv.invitationId}
-                    className="w3d-row-card p-3 rounded-2xl bg-slate-50/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <span className="w3d-icon-badge w-10 h-10 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                      {group ? <ShieldCheck className="w-5 h-5" /> : <Users className="w-5 h-5" />}
+                    </span>
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                        {inv.recipientDisplayName || `@${inv.recipientUsername}`}
+                      <p className="w3d-muted text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Family Group
                       </p>
-                      <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                        @{inv.recipientUsername} · Waiting for explicit consent
+                      <h2
+                        className="mt-0.5 text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate"
+                        data-testid="family-group-card-name"
+                      >
+                        {group ? group.name : 'Create your Family group'}
+                      </h2>
+                      <p className="w3d-muted mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                        {group
+                          ? `${parentMemberships.length} ${parentMemberships.length === 1 ? 'member' : 'members'} · ${outgoingInvitations.length} pending ${outgoingInvitations.length === 1 ? 'invitation' : 'invitations'}`
+                          : 'Set up your group to invite accounts by exact ChaTrack username.'}
                       </p>
                     </div>
+                  </div>
+                  {group && (
+                    <span className="w3d-badge-success px-2.5 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
+                      Active
+                    </span>
+                  )}
+                </div>
+
+                {group ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
-                      disabled={busyActionKey === `cancel:${inv.invitationId}`}
-                      onClick={() => void onCancelInvite(inv.invitationId)}
-                      className="w3d-btn-secondary min-h-[38px] px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 shrink-0"
-                      data-testid={`family-cancel-invite-${inv.invitationId}`}
+                      onClick={() => openParentSection('invitations')}
+                      className="w3d-btn-primary min-h-[40px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5"
+                      data-testid="family-group-invite-btn"
                     >
-                      {busyActionKey === `cancel:${inv.invitationId}` ? 'Canceling…' : 'Cancel Invite'}
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Invite Member</span>
                     </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
-          <section className="w3d-card rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Accepted Family members
-              </h2>
-              {isLoadingLists ? (
-                <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-              ) : (
-                <span className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                  {parentMemberships.length}
-                </span>
-              )}
-            </div>
-            {parentMemberships.length === 0 ? (
-              <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                Accepted members will appear here with one-way live map and Family chat shortcuts.
-              </p>
-            ) : (
-              <ul className="space-y-2.5" data-testid="family-parent-members-list">
-                {parentMemberships.map((member) => {
-                  const memberName = member.peerDisplayName || `@${member.peerUsername}`;
-                  const isPauseBusy = busyActionKey === `pause:${member.membershipId}`;
-                  return (
-                    <li
-                      key={member.membershipId}
-                      className="w3d-row-card p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-3"
-                      data-testid={`family-parent-member-${member.peerUserId}`}
+                    <button
+                      type="button"
+                      onClick={() => openParentSection('settings')}
+                      className="w3d-btn-secondary min-h-[40px] px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center justify-center gap-1.5"
+                      data-testid="family-group-manage-btn"
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
+                      <Settings className="w-3.5 h-3.5" />
+                      <span>Manage Group</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 pt-1">
+                    {renderGroupForm()}
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="w3d-muted text-[11px] text-slate-500 dark:text-slate-400">
+                        You can also open username search anytime.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openParentSection('invitations')}
+                        className="w3d-accent-link text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline shrink-0"
+                        data-testid="family-group-invite-btn"
+                      >
+                        Go to Invitations
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Section B: Three horizontal Parent navigation cards */}
+              <section
+                aria-label="Parent navigation"
+                className="grid grid-cols-3 gap-2.5 sm:gap-3.5"
+                data-testid="family-parents-nav-grid"
+              >
+                <button
+                  type="button"
+                  onClick={() => openParentSection('members')}
+                  className="w3d-card w3d-btn-secondary group relative w-full min-h-[104px] sm:min-h-[116px] rounded-2xl sm:rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg hover:border-blue-300 dark:hover:border-blue-700 active:scale-[0.98] p-3 sm:p-4 flex flex-col items-center justify-center text-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  data-testid="family-parents-nav-members"
+                >
+                  <span className="w3d-icon-badge w-10 h-10 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                    <Users className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0 w-full space-y-0.5">
+                    <span className="block text-xs sm:text-sm font-semibold text-slate-900 dark:text-white leading-tight truncate">
+                      Members
+                    </span>
+                    <span className="w3d-muted block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {parentMemberships.length === 0
+                        ? 'None yet'
+                        : `${parentMemberships.length} joined`}
+                    </span>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openParentSection('invitations')}
+                  className="w3d-card w3d-btn-secondary group relative w-full min-h-[104px] sm:min-h-[116px] rounded-2xl sm:rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg hover:border-blue-300 dark:hover:border-blue-700 active:scale-[0.98] p-3 sm:p-4 flex flex-col items-center justify-center text-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  data-testid="family-parents-nav-invitations"
+                >
+                  <span className="w3d-icon-badge w-10 h-10 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                    <UserPlus className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0 w-full space-y-0.5">
+                    <span className="block text-xs sm:text-sm font-semibold text-slate-900 dark:text-white leading-tight truncate">
+                      Invitations
+                    </span>
+                    <span className="w3d-muted block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {outgoingInvitations.length === 0
+                        ? 'Send invite'
+                        : `${outgoingInvitations.length} pending`}
+                    </span>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openParentSection('settings')}
+                  className="w3d-card w3d-btn-secondary group relative w-full min-h-[104px] sm:min-h-[116px] rounded-2xl sm:rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg hover:border-blue-300 dark:hover:border-blue-700 active:scale-[0.98] p-3 sm:p-4 flex flex-col items-center justify-center text-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  data-testid="family-parents-nav-settings"
+                >
+                  <span className="w3d-icon-badge w-10 h-10 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
+                    <Settings className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0 w-full space-y-0.5">
+                    <span className="block text-xs sm:text-sm font-semibold text-slate-900 dark:text-white leading-tight truncate">
+                      Settings
+                    </span>
+                    <span className="w3d-muted block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {group ? 'Group & info' : 'Setup & info'}
+                    </span>
+                  </div>
+                </button>
+              </section>
+            </>
+          ) : (
+            <>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => openParentSection('overview')}
+                  className="w3d-btn-ghost mb-2 min-h-[36px] px-1 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2 transition-colors"
+                  data-testid="family-parents-section-back-btn"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>Back to For Parents</span>
+                </button>
+                <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+                  {parentSectionMeta[parentSection].title}
+                </h1>
+                <p className="w3d-canvas-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                  {parentSectionMeta[parentSection].description}
+                </p>
+              </div>
+
+              {renderAuthGate()}
+              {renderFeedback()}
+
+              {parentSection === 'members' && (
+                <section
+                  className="w3d-card rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-4 space-y-3"
+                  data-testid="family-parents-members-view"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Accepted Family members
+                    </h2>
+                    {isLoadingLists ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                    ) : (
+                      <span className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
+                        {parentMemberships.length}
+                      </span>
+                    )}
+                  </div>
+                  {parentMemberships.length === 0 ? (
+                    <div className="space-y-3">
+                      <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
+                        Accepted members will appear here with one-way live map and Family chat shortcuts.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => openParentSection('invitations')}
+                        className="w3d-btn-secondary min-h-[38px] px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>Invite a ChaTrack user</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <ul className="space-y-2.5" data-testid="family-parent-members-list">
+                      {parentMemberships.map((member) => {
+                        const memberName = member.peerDisplayName || `@${member.peerUsername}`;
+                        const isPauseBusy = busyActionKey === `pause:${member.membershipId}`;
+                        return (
+                          <li
+                            key={member.membershipId}
+                            className="w3d-row-card p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-3"
+                            data-testid={`family-parent-member-${member.peerUserId}`}
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                                  {memberName}
+                                </p>
+                                <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
+                                  @{member.peerUsername} · Joined {formatExactTimestamp(member.joinedAt)}
+                                </p>
+                                {member.isLocationPaused && (
+                                  <p className="w3d-muted mt-1 text-xs text-amber-700 dark:text-amber-300">
+                                    Paused{member.locationPausedAt ? ` · ${formatExactTimestamp(member.locationPausedAt)}` : ''}. Resume whenever you want to receive fresh updates again.
+                                  </p>
+                                )}
+                              </div>
+                              {member.isLocationPaused ? (
+                                <span
+                                  className="w3d-status-warning px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/75 border border-amber-200 dark:border-amber-800/70 text-[11px] font-semibold text-amber-800 dark:text-amber-200"
+                                  data-testid={`family-member-paused-badge-${member.peerUserId}`}
+                                >
+                                  Location paused
+                                </span>
+                              ) : (
+                                <span className="w3d-badge-success px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/75 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                  One-way viewing active
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => onOpenFamilyMap(member.peerUserId)}
+                                className="w3d-btn-primary min-h-[38px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white inline-flex items-center gap-1.5"
+                                data-testid={`family-view-map-${member.peerUserId}`}
+                              >
+                                <MapPin className="w-3.5 h-3.5" />
+                                <span>View Live Map</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void onOpenChatWithMember(member)}
+                                className="w3d-btn-secondary min-h-[38px] px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5"
+                                data-testid={`family-open-chat-${member.peerUserId}`}
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                <span>Open Chat</span>
+                              </button>
+                              {onSetMemberLocationPaused && (
+                                member.isLocationPaused ? (
+                                  <button
+                                    type="button"
+                                    disabled={isPauseBusy}
+                                    onClick={() => void onSetMemberLocationPaused(member.membershipId, false)}
+                                    className="w3d-btn-secondary min-h-[38px] px-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:opacity-50 text-xs font-semibold text-emerald-800 dark:text-emerald-200 inline-flex items-center gap-1.5"
+                                    data-testid={`family-resume-member-${member.peerUserId}`}
+                                  >
+                                    {isPauseBusy ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Play className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{isPauseBusy ? 'Resuming…' : 'Resume Location'}</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={isPauseBusy}
+                                    onClick={() =>
+                                      setPendingConfirm({
+                                        kind: 'pause_member',
+                                        membershipId: member.membershipId,
+                                        peerLabel: memberName,
+                                      })
+                                    }
+                                    className="w3d-btn-secondary min-h-[38px] px-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60 disabled:opacity-50 text-xs font-semibold text-amber-800 dark:text-amber-200 inline-flex items-center gap-1.5"
+                                    data-testid={`family-pause-member-${member.peerUserId}`}
+                                  >
+                                    {isPauseBusy ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Pause className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{isPauseBusy ? 'Pausing…' : 'Pause Location'}</span>
+                                  </button>
+                                )
+                              )}
+                              <button
+                                type="button"
+                                disabled={busyActionKey === `member:${member.membershipId}`}
+                                onClick={() =>
+                                  setPendingConfirm({
+                                    kind: 'remove_or_leave',
+                                    membershipId: member.membershipId,
+                                    mode: 'remove',
+                                    peerLabel: memberName,
+                                    groupName: member.groupName,
+                                  })
+                                }
+                                className="w3d-btn-danger-soft min-h-[38px] px-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-xs font-semibold text-rose-700 dark:text-rose-200 inline-flex items-center gap-1.5 ml-auto"
+                                data-testid={`family-remove-member-${member.membershipId}`}
+                              >
+                                <span>Remove</span>
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </section>
+              )}
+
+              {parentSection === 'invitations' && (
+                <div className="space-y-4" data-testid="family-parents-invitations-view">
+                  <section className="w3d-card rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-4 space-y-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                        Invite a ChaTrack user
+                      </h2>
+                      <p className="w3d-muted mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        Search by exact ChaTrack username to send a Family invitation.
+                      </p>
+                    </div>
+                    <form onSubmit={(event) => void handleSearchSubmit(event)} className="flex flex-col sm:flex-row gap-2.5">
+                      <div className="relative flex-1">
+                        <Search className="w3d-muted w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={searchInput}
+                          onChange={(event) => {
+                            setSearchInput(event.target.value);
+                            if (event.target.value.trim() === '') onClearSearch();
+                          }}
+                          disabled={!canUse || isSearching}
+                          placeholder="Enter exact username"
+                          aria-label="Search ChaTrack username for Family invite"
+                          className="w3d-input w-full min-h-[42px] pl-9 pr-3.5 rounded-xl bg-white/85 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                          data-testid="family-search-input"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={!canUse || isSearching || searchInput.trim().length < 3}
+                        className="w3d-btn-secondary min-h-[42px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center justify-center gap-2 shrink-0"
+                        data-testid="family-search-btn"
+                      >
+                        {isSearching && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>Search</span>
+                      </button>
+                    </form>
+
+                    {searchError && (
+                      <div
+                        role="alert"
+                        className="w3d-status-danger p-2.5 rounded-xl bg-rose-50/85 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100"
+                      >
+                        {searchError}
+                      </div>
+                    )}
+
+                    {!isSearching && !searchError && lastSearchedUsername && !searchResult && (
+                      <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400" data-testid="family-search-not-found">
+                        No ChaTrack user found for @{lastSearchedUsername}.
+                      </p>
+                    )}
+
+                    {searchResult && (
+                      <div
+                        className="w3d-row-card p-3 rounded-2xl bg-slate-50/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        data-testid="family-search-result"
+                      >
                         <div className="min-w-0">
                           <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                            {memberName}
+                            {searchResult.displayName || `@${searchResult.username}`}
                           </p>
                           <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                            @{member.peerUsername} · Joined {formatExactTimestamp(member.joinedAt)}
+                            @{searchResult.username}
                           </p>
-                          {member.isLocationPaused && (
-                            <p className="w3d-muted mt-1 text-xs text-amber-700 dark:text-amber-300">
-                              Paused{member.locationPausedAt ? ` · ${formatExactTimestamp(member.locationPausedAt)}` : ''}. Resume whenever you want to receive fresh updates again.
-                            </p>
-                          )}
                         </div>
-                        {member.isLocationPaused ? (
-                          <span
-                            className="w3d-status-warning px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/75 border border-amber-200 dark:border-amber-800/70 text-[11px] font-semibold text-amber-800 dark:text-amber-200"
-                            data-testid={`family-member-paused-badge-${member.peerUserId}`}
-                          >
-                            Location paused
+                        {searchResult.inviteStatus === 'self' ? (
+                          <span className="w3d-badge-neutral px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300">
+                            Your account
+                          </span>
+                        ) : searchResult.inviteStatus === 'already_member' ? (
+                          <span className="w3d-badge-success px-2.5 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 text-xs font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
+                            <UserCheck className="w-3.5 h-3.5" /> Already a member
+                          </span>
+                        ) : searchResult.inviteStatus === 'pending_invited' ? (
+                          <span className="w3d-badge-accent px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/70 text-xs font-semibold text-amber-800 dark:text-amber-300 inline-flex items-center gap-1">
+                            <Clock className="w-3.5 h-3.5" /> Invitation pending
                           </span>
                         ) : (
-                          <span className="w3d-badge-success px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/75 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                            One-way viewing active
-                          </span>
+                          <button
+                            type="button"
+                            disabled={busyActionKey === `invite:${searchResult.userId}`}
+                            onClick={() => void onSendInvite(searchResult.userId)}
+                            className="w3d-btn-primary min-h-[40px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 shrink-0"
+                            data-testid="family-send-invite-btn"
+                          >
+                            {busyActionKey === `invite:${searchResult.userId}` ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <UserPlus className="w-3.5 h-3.5" />
+                            )}
+                            <span>Send Family Invitation</span>
+                          </button>
                         )}
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onOpenFamilyMap(member.peerUserId)}
-                          className="w3d-btn-primary min-h-[38px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white inline-flex items-center gap-1.5"
-                          data-testid={`family-view-map-${member.peerUserId}`}
-                        >
-                          <MapPin className="w-3.5 h-3.5" />
-                          <span>View Live Map</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onOpenChatWithMember(member)}
-                          className="w3d-btn-secondary min-h-[38px] px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5"
-                          data-testid={`family-open-chat-${member.peerUserId}`}
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>Open Chat</span>
-                        </button>
-                        {onSetMemberLocationPaused && (
-                          member.isLocationPaused ? (
+                    )}
+                  </section>
+
+                  <section className="w3d-card rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                        Pending outgoing invitations
+                      </h2>
+                      <span className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
+                        {outgoingInvitations.length}
+                      </span>
+                    </div>
+                    {outgoingInvitations.length === 0 ? (
+                      <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
+                        No pending Family invitations.
+                      </p>
+                    ) : (
+                      <ul className="space-y-2" data-testid="family-outgoing-invitations-list">
+                        {outgoingInvitations.map((inv) => (
+                          <li
+                            key={inv.invitationId}
+                            className="w3d-row-card p-3 rounded-2xl bg-slate-50/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                                {inv.recipientDisplayName || `@${inv.recipientUsername}`}
+                              </p>
+                              <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
+                                @{inv.recipientUsername} · Waiting for explicit consent
+                              </p>
+                            </div>
                             <button
                               type="button"
-                              disabled={isPauseBusy}
-                              onClick={() => void onSetMemberLocationPaused(member.membershipId, false)}
-                              className="w3d-btn-secondary min-h-[38px] px-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:opacity-50 text-xs font-semibold text-emerald-800 dark:text-emerald-200 inline-flex items-center gap-1.5"
-                              data-testid={`family-resume-member-${member.peerUserId}`}
+                              disabled={busyActionKey === `cancel:${inv.invitationId}`}
+                              onClick={() => void onCancelInvite(inv.invitationId)}
+                              className="w3d-btn-secondary min-h-[38px] px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 shrink-0"
+                              data-testid={`family-cancel-invite-${inv.invitationId}`}
                             >
-                              {isPauseBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Play className="w-3.5 h-3.5" />
-                              )}
-                              <span>{isPauseBusy ? 'Resuming…' : 'Resume Location'}</span>
+                              {busyActionKey === `cancel:${inv.invitationId}` ? 'Canceling…' : 'Cancel Invite'}
                             </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={isPauseBusy}
-                              onClick={() =>
-                                setPendingConfirm({
-                                  kind: 'pause_member',
-                                  membershipId: member.membershipId,
-                                  peerLabel: memberName,
-                                })
-                              }
-                              className="w3d-btn-secondary min-h-[38px] px-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60 disabled:opacity-50 text-xs font-semibold text-amber-800 dark:text-amber-200 inline-flex items-center gap-1.5"
-                              data-testid={`family-pause-member-${member.peerUserId}`}
-                            >
-                              {isPauseBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Pause className="w-3.5 h-3.5" />
-                              )}
-                              <span>{isPauseBusy ? 'Pausing…' : 'Pause Location'}</span>
-                            </button>
-                          )
-                        )}
-                        <button
-                          type="button"
-                          disabled={busyActionKey === `member:${member.membershipId}`}
-                          onClick={() =>
-                            setPendingConfirm({
-                              kind: 'remove_or_leave',
-                              membershipId: member.membershipId,
-                              mode: 'remove',
-                              peerLabel: memberName,
-                              groupName: member.groupName,
-                            })
-                          }
-                          className="w3d-btn-danger-soft min-h-[38px] px-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-xs font-semibold text-rose-700 dark:text-rose-200 inline-flex items-center gap-1.5 ml-auto"
-                          data-testid={`family-remove-member-${member.membershipId}`}
-                        >
-                          <span>Remove</span>
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+                </div>
+              )}
+
+              {parentSection === 'settings' && (
+                <div className="space-y-4" data-testid="family-parents-settings-view">
+                  <section className="w3d-card rounded-3xl bg-white/80 dark:bg-slate-950/75 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                        Your Family group
+                      </h2>
+                      {group && (
+                        <span className="w3d-badge-success px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          Active
+                        </span>
+                      )}
+                    </div>
+                    {renderGroupForm()}
+                    {group && (
+                      <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
+                        Created {formatExactTimestamp(group.createdAt)} · {parentMemberships.length}{' '}
+                        {parentMemberships.length === 1 ? 'accepted member' : 'accepted members'}
+                      </p>
+                    )}
+                  </section>
+
+                  <div
+                    role="note"
+                    className="w3d-status-info px-3.5 py-2.5 rounded-2xl bg-blue-50/75 dark:bg-blue-950/45 border border-blue-200/70 dark:border-blue-800/60 text-xs text-blue-950 dark:text-blue-100 flex items-start gap-2.5"
+                    data-testid="family-parents-non-claim-notice"
+                  >
+                    <Info className="w-4 h-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
+                    <span>
+                      {FAMILY_CONSENT_NON_CLAIM} One-way viewing starts only after the invited person
+                      accepts the Family consent screen.
+                    </span>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </div>
 
         <ConfirmDialog
