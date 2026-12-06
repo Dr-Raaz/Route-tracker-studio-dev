@@ -935,7 +935,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         </button>
                       )}
                       <div
-                        className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3 py-2 whitespace-pre-wrap break-words ${
+                        className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3 ${isOwn ? 'pt-2 pb-1' : 'py-2'} whitespace-pre-wrap break-words ${
                           isOwn
                             ? 'w3d-chat-bubble-sent bg-blue-600 text-white rounded-br-md'
                             : 'w3d-chat-bubble-received bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-md'
