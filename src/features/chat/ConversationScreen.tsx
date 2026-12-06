@@ -935,13 +935,32 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         </button>
                       )}
                       <div
-                        className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
+                        className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3 py-2 whitespace-pre-wrap break-words ${
                           isOwn
                             ? 'w3d-chat-bubble-sent bg-blue-600 text-white rounded-br-md'
                             : 'w3d-chat-bubble-received bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-md'
                         }`}
                       >
-                        {message.body}
+                        <div className="text-[15px] leading-5">{message.body}</div>
+                        <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] leading-none">
+                          {isOwn && message.deliveryState && (
+                            <span
+                              className={`inline-flex items-center gap-0.5 ${message.deliveryState === 'read' ? 'w3d-accent-on-canvas text-blue-200' : 'text-white/70'}`}
+                              data-testid={`message-receipt-${message.id}`}
+                              aria-label={message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}
+                            >
+                              {message.deliveryState === 'sent' ? <Check className="w-3 h-3" /> : <CheckCheck className="w-3 h-3" />}
+                              <span>{message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}</span>
+                            </span>
+                          )}
+                          <time
+                            dateTime={message.createdAt}
+                            title={formatMessageTimestampLabel(message.createdAt)}
+                            className={`w3d-canvas-muted ${isOwn ? 'text-white/70' : 'text-slate-400 dark:text-slate-500'}`}
+                          >
+                            {formatMessageTime(message.createdAt)}
+                          </time>
+                        </div>
                       </div>
                       <div
                         className={`grid transition-[grid-template-rows,margin] duration-200 ease-out ${activeMessageId === message.id ? 'grid-rows-[1fr] mt-1' : 'grid-rows-[0fr]'}`}
@@ -959,19 +978,6 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                           </div>
                         </div>
                       </div>
-                      {isOwn && message.deliveryState && (
-                        <span className={`inline-flex items-center gap-1 mt-1 px-1 text-[10px] ${message.deliveryState === 'read' ? 'w3d-accent-on-canvas text-blue-500' : 'w3d-canvas-muted text-slate-400 dark:text-slate-500'}`} data-testid={`message-receipt-${message.id}`} aria-label={message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}>
-                          {message.deliveryState === 'sent' ? <Check className="w-3 h-3" /> : <CheckCheck className="w-3 h-3" />}
-                          <span>{message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}</span>
-                        </span>
-                      )}
-                      <time
-                        dateTime={message.createdAt}
-                        title={formatMessageTimestampLabel(message.createdAt)}
-                        className="w3d-canvas-muted mt-1 px-1 text-[11px] text-slate-400 dark:text-slate-500"
-                      >
-                        {formatMessageTime(message.createdAt)}
-                      </time>
                     </li>
                   );
                 })}
