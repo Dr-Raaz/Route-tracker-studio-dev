@@ -32,6 +32,7 @@ import type { AppSettings } from '../../types/settings';
 import { formatDateShort } from '../../utils/format';
 import { isNativeAndroidApp } from '../../utils/platform';
 import { ChaTrackEmblem } from '../../components/ChaTrackBrand';
+import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
 
 type ProfileSection =
   | 'overview'
@@ -230,6 +231,19 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
 }) => {
   const [section, setSection] = useState<ProfileSection>('overview');
   const [isEditingProfile, setIsEditingProfile] = useState(false);
+
+  useAndroidBackHandler(() => {
+    if (isEditingProfile) {
+      setIsEditingProfile(false);
+      onClearAuthError?.();
+      return true;
+    }
+    if (section !== 'overview' && section !== 'family') {
+      setSection('overview');
+      return true;
+    }
+    return false;
+  }, true, 10);
 
   if (section === 'family') {
     return (

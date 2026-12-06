@@ -709,7 +709,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
       <div
         ref={scrollContainerRef}
-        className={`absolute inset-0 min-h-0 overflow-y-auto overscroll-contain px-3 ${isMapPopup ? ((shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : (showActiveLocationCardInPopup && shareView.kind === 'active') ? 'pt-[156px] sm:pt-[164px]' : 'pt-[76px] sm:pt-[84px]') : (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : shareView.kind === 'active' ? 'pt-[156px] sm:pt-[164px]' : 'pt-[76px] sm:pt-[84px]'} pb-[144px] sm:px-4 sm:pb-[148px] flex flex-col gap-2.5`}
+        className={`absolute inset-0 min-h-0 overflow-y-auto overscroll-contain px-3 ${isMapPopup ? ((shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : (showActiveLocationCardInPopup && shareView.kind === 'active') ? 'pt-[156px] sm:pt-[164px]' : 'pt-[76px] sm:pt-[84px]') : (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing') ? 'pt-[220px] sm:pt-[228px]' : shareView.kind === 'active' ? 'pt-[156px] sm:pt-[164px]' : 'pt-[76px] sm:pt-[84px]'} ${replyTarget ? 'pb-[144px] sm:pb-[148px]' : 'pb-[88px] sm:pb-[92px]'} sm:px-4 flex flex-col gap-2.5`}
         data-testid="conversation-messages-scroll"
         onPointerDown={(event) => {
           if (event.target === event.currentTarget) messageInputRef.current?.blur();
@@ -868,7 +868,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 </div>
               </div>
             ) : (
-              <ul className="space-y-2" data-testid="conversation-messages-list">
+              <ul className="space-y-1" data-testid="conversation-messages-list">
                 {messages.map((message) => {
                   const isOwn = currentUserId !== null && message.senderId === currentUserId;
                   return (
@@ -935,13 +935,51 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         </button>
                       )}
                       <div
-                        className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
+                        className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3 ${isOwn ? 'pt-2 pb-1' : 'py-2'} whitespace-pre-wrap break-words ${
                           isOwn
                             ? 'w3d-chat-bubble-sent bg-blue-600 text-white rounded-br-md'
                             : 'w3d-chat-bubble-received bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-md'
                         }`}
                       >
-                        {message.body}
+                        {isOwn ? (
+                          <>
+                            <div className="text-[15px] leading-5 whitespace-pre-wrap break-words">
+                              {message.body}
+                            </div>
+                            <div className="mt-1 flex items-center justify-end gap-1 whitespace-nowrap text-[10px] leading-none">
+                              <time
+                                dateTime={message.createdAt}
+                                title={formatMessageTimestampLabel(message.createdAt)}
+                                className="w3d-canvas-muted text-white/70"
+                              >
+                                {formatMessageTime(message.createdAt)}
+                              </time>
+                              {message.deliveryState && (
+                                <span
+                                  className={`inline-flex items-center ${message.deliveryState === 'read' ? 'w3d-accent-on-canvas text-blue-200' : 'text-white/70'}`}
+                                  data-testid={`message-receipt-${message.id}`}
+                                  aria-label={message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}
+                                  title={message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}
+                                >
+                                  {message.deliveryState === 'sent' ? <Check className="w-3 h-3" /> : <CheckCheck className="w-3 h-3" />}
+                                </span>
+                              )}
+                            </div>
+                          </>
+                        ) : (
+                          <div className="text-[15px] leading-5 whitespace-pre-wrap break-words">
+                            {message.body}
+                            <span className="inline-flex relative top-[5px] ml-1.5 whitespace-nowrap align-baseline text-[10px] leading-none">
+                              <time
+                                dateTime={message.createdAt}
+                                title={formatMessageTimestampLabel(message.createdAt)}
+                                className="w3d-canvas-muted text-slate-400 dark:text-slate-500"
+                              >
+                                {formatMessageTime(message.createdAt)}
+                              </time>
+                            </span>
+                          </div>
+                        )}
                       </div>
                       <div
                         className={`grid transition-[grid-template-rows,margin] duration-200 ease-out ${activeMessageId === message.id ? 'grid-rows-[1fr] mt-1' : 'grid-rows-[0fr]'}`}
@@ -959,19 +997,6 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                           </div>
                         </div>
                       </div>
-                      {isOwn && message.deliveryState && (
-                        <span className={`inline-flex items-center gap-1 mt-1 px-1 text-[10px] ${message.deliveryState === 'read' ? 'w3d-accent-on-canvas text-blue-500' : 'w3d-canvas-muted text-slate-400 dark:text-slate-500'}`} data-testid={`message-receipt-${message.id}`} aria-label={message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}>
-                          {message.deliveryState === 'sent' ? <Check className="w-3 h-3" /> : <CheckCheck className="w-3 h-3" />}
-                          <span>{message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}</span>
-                        </span>
-                      )}
-                      <time
-                        dateTime={message.createdAt}
-                        title={formatMessageTimestampLabel(message.createdAt)}
-                        className="w3d-canvas-muted mt-1 px-1 text-[11px] text-slate-400 dark:text-slate-500"
-                      >
-                        {formatMessageTime(message.createdAt)}
-                      </time>
                     </li>
                   );
                 })}
@@ -981,7 +1006,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         )}
       </div>
 
-      <div className={`absolute ${isMapPopup ? 'bottom-2' : 'bottom-[calc(66px+24px+env(safe-area-inset-bottom,0px))] md:bottom-2'} left-1 right-1 z-30 mx-1`}>
+      <div className={`absolute ${isMapPopup ? 'bottom-2' : 'bottom-[calc(16px+env(safe-area-inset-bottom,0px))] md:bottom-2'} left-1 right-1 z-30 mx-1`}>
         {replyTarget && (
           <div className="w3d-card mb-2 px-3 py-2 rounded-2xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200 dark:border-blue-900 flex items-center gap-2">
             <Reply className="w3d-accent-icon w-4 h-4 text-blue-500 shrink-0" />

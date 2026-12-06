@@ -30,6 +30,7 @@ import { selectConversationLocationShareSession } from './features/chat/chatView
 import { hasValidFamilyCoordinates } from './services/family/familyLogic';
 import type { FamilyMembership } from './services/family/familyService';
 import type { LiveLocation } from './services/locationSharing/locationSharingService';
+import { dispatchAndroidBack } from './utils/androidBackNavigation';
 
 const SharedLocationMap = lazy(() =>
   import('./features/chat/SharedLocationMap').then((mod) => ({ default: mod.SharedLocationMap }))
@@ -204,6 +205,16 @@ export default function App() {
         return;
       }
 
+      if (dispatchAndroidBack()) {
+        return;
+      }
+
+      if (activeRouteRef.current === 'details') {
+        setActiveRoute('history');
+        setSelectedJourneyId(null);
+        return;
+      }
+
       if (canGoBack) {
         window.history.back();
       } else {
@@ -351,6 +362,7 @@ export default function App() {
   return (
     <NavShell
       activeRoute={activeRoute}
+      hideNavigation={activeRoute === 'conversation'}
       isRecording={isRecording}
       journeyCount={journeys.length}
       hasUnreadChat={notifications.hasUnreadChat}
