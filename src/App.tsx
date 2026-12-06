@@ -351,6 +351,7 @@ export default function App() {
   return (
     <NavShell
       activeRoute={activeRoute}
+      hideNavigation={activeRoute === 'conversation'}
       isRecording={isRecording}
       journeyCount={journeys.length}
       hasUnreadChat={notifications.hasUnreadChat}
