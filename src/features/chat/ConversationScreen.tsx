@@ -941,10 +941,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             : 'w3d-chat-bubble-received bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-md'
                         }`}
                       >
-                        <div className="text-[15px] leading-5 whitespace-pre-wrap break-words">
-                          {message.body}
-                          {isOwn ? (
-                            <span className="inline-flex flex-col items-end gap-0.5 ml-1.5 whitespace-nowrap align-baseline text-[10px] leading-none">
+                        {isOwn ? (
+                          <div className="flex items-end gap-1">
+                            <div className="min-w-0 flex-1 text-[15px] leading-5 whitespace-pre-wrap break-words">
+                              {message.body}
+                            </div>
+                            <div className="shrink-0 flex flex-col items-end gap-0.5 whitespace-nowrap text-[10px] leading-none">
                               <time
                                 dateTime={message.createdAt}
                                 title={formatMessageTimestampLabel(message.createdAt)}
@@ -962,8 +964,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                                   <span>{message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}</span>
                                 </span>
                               )}
-                            </span>
-                          ) : (
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="text-[15px] leading-5 whitespace-pre-wrap break-words">
+                            {message.body}
                             <span className="inline-flex ml-1.5 whitespace-nowrap align-baseline text-[10px] leading-none">
                               <time
                                 dateTime={message.createdAt}
@@ -973,8 +978,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                                 {formatMessageTime(message.createdAt)}
                               </time>
                             </span>
-                          )}
-                        </div>
+                          </div>
+                        )}
                       </div>
                       <div
                         className={`grid transition-[grid-template-rows,margin] duration-200 ease-out ${activeMessageId === message.id ? 'grid-rows-[1fr] mt-1' : 'grid-rows-[0fr]'}`}
