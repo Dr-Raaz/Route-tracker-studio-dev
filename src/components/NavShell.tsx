@@ -179,6 +179,8 @@ export const NavShell: React.FC<NavShellProps> = ({
         </div>
       </header>
 
+      </>}
+
       <main className="flex-1 min-h-0 relative overflow-hidden pb-0">
         {children}
         {/* Fixed glass fade: scrolling content moves underneath and blends through it. */}
@@ -188,6 +190,7 @@ export const NavShell: React.FC<NavShellProps> = ({
         />
       </main>
 
+      {!hideNavigation && <>
       {/* Floating glass navigation pill; safe-area spacing keeps it above Android system navigation. */}
       <nav
         aria-label="Mobile navigation"
