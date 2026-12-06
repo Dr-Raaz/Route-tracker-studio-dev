@@ -19,7 +19,7 @@ export function registerAndroidBackHandler(handler: AndroidBackHandler, priority
 }
 
 /**
- * Dispatches Back to the most recently mounted active screen first.
+ * Dispatches Back to active screens in descending priority order.
  * Returns true when a screen handled the action.
  */
 export function dispatchAndroidBack(): boolean {
