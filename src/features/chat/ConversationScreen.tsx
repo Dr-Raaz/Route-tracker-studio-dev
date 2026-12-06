@@ -941,25 +941,27 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             : 'w3d-chat-bubble-received bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-md'
                         }`}
                       >
-                        <div className="text-[15px] leading-5">{message.body}</div>
-                        <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] leading-none">
-                          {isOwn && message.deliveryState && (
-                            <span
-                              className={`inline-flex items-center gap-0.5 ${message.deliveryState === 'read' ? 'w3d-accent-on-canvas text-blue-200' : 'text-white/70'}`}
-                              data-testid={`message-receipt-${message.id}`}
-                              aria-label={message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}
+                        <div className="text-[15px] leading-5 whitespace-pre-wrap break-words">
+                          {message.body}
+                          <span className="inline-flex items-center gap-1.5 ml-1.5 whitespace-nowrap align-baseline text-[10px] leading-none">
+                            {isOwn && message.deliveryState && (
+                              <span
+                                className={`inline-flex items-center gap-0.5 ${message.deliveryState === 'read' ? 'w3d-accent-on-canvas text-blue-200' : 'text-white/70'}`}
+                                data-testid={`message-receipt-${message.id}`}
+                                aria-label={message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}
+                              >
+                                {message.deliveryState === 'sent' ? <Check className="w-3 h-3" /> : <CheckCheck className="w-3 h-3" />}
+                                <span>{message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}</span>
+                              </span>
+                            )}
+                            <time
+                              dateTime={message.createdAt}
+                              title={formatMessageTimestampLabel(message.createdAt)}
+                              className={`w3d-canvas-muted ${isOwn ? 'text-white/70' : 'text-slate-400 dark:text-slate-500'}`}
                             >
-                              {message.deliveryState === 'sent' ? <Check className="w-3 h-3" /> : <CheckCheck className="w-3 h-3" />}
-                              <span>{message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}</span>
-                            </span>
-                          )}
-                          <time
-                            dateTime={message.createdAt}
-                            title={formatMessageTimestampLabel(message.createdAt)}
-                            className={`w3d-canvas-muted ${isOwn ? 'text-white/70' : 'text-slate-400 dark:text-slate-500'}`}
-                          >
-                            {formatMessageTime(message.createdAt)}
-                          </time>
+                              {formatMessageTime(message.createdAt)}
+                            </time>
+                          </span>
                         </div>
                       </div>
                       <div
