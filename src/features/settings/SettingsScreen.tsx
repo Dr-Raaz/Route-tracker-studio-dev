@@ -57,7 +57,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   return (
     <div
-      className="w3d-screen h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950"
+      className="w3d-screen h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-0 bg-slate-50 dark:bg-slate-950"
       data-testid="settings-screen"
     >
       <div className="max-w-3xl mx-auto px-3 sm:px-6 py-4 sm:py-7 space-y-4">
