@@ -969,7 +969,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         ) : (
                           <div className="text-[15px] leading-5 whitespace-pre-wrap break-words">
                             {message.body}
-                            <span className="inline-flex ml-1.5 whitespace-nowrap align-baseline text-[10px] leading-none">
+                            <span className="inline-flex relative top-[2px] ml-1.5 whitespace-nowrap align-baseline text-[10px] leading-none">
                               <time
                                 dateTime={message.createdAt}
                                 title={formatMessageTimestampLabel(message.createdAt)}
