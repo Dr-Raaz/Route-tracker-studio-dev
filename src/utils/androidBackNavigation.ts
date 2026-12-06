@@ -2,16 +2,16 @@ import { useEffect, useRef } from 'react';
 
 type AndroidBackHandler = () => boolean;
 
-const handlers = new Map<number, AndroidBackHandler>();
+const handlers = new Map<number, { priority: number; handler: AndroidBackHandler }>();
 let nextHandlerId = 0;
 
 /**
  * Registers a screen-level Android Back action.
  * Return true from the handler when the current screen consumed the Back action.
  */
-export function registerAndroidBackHandler(handler: AndroidBackHandler): () => void {
+export function registerAndroidBackHandler(handler: AndroidBackHandler, priority = 0): () => void {
   const id = ++nextHandlerId;
-  handlers.set(id, handler);
+  handlers.set(id, { priority, handler });
 
   return () => {
     handlers.delete(id);
@@ -23,10 +23,11 @@ export function registerAndroidBackHandler(handler: AndroidBackHandler): () => v
  * Returns true when a screen handled the action.
  */
 export function dispatchAndroidBack(): boolean {
-  const activeHandlers = Array.from(handlers.entries()).reverse();
+  const activeHandlers = Array.from(handlers.values())
+    .sort((a, b) => b.priority - a.priority);
 
-  for (const [, handler] of activeHandlers) {
-    if (handler()) return true;
+  for (const entry of activeHandlers) {
+    if (entry.handler()) return true;
   }
 
   return false;
@@ -37,13 +38,14 @@ export function dispatchAndroidBack(): boolean {
  */
 export function useAndroidBackHandler(
   handler: AndroidBackHandler,
-  enabled = true
+  enabled = true,
+  priority = 0
 ): void {
   const handlerRef = useRef(handler);
   handlerRef.current = handler;
 
   useEffect(() => {
     if (!enabled) return;
-    return registerAndroidBackHandler(() => handlerRef.current());
-  }, [enabled]);
+    return registerAndroidBackHandler(() => handlerRef.current(), priority);
+  }, [enabled, priority]);
 }
