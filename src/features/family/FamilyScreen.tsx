@@ -33,6 +33,7 @@ import type {
   FamilyMembership,
 } from '../../services/family/familyService';
 import { FamilyConsentScreen } from './FamilyConsentScreen';
+import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
 
 export type FamilyScreenView = 'hub' | 'parents' | 'kids';
 export type FamilyParentSection = 'overview' | 'members' | 'invitations' | 'settings';
@@ -126,6 +127,36 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
       }
     | null
   >(null);
+
+  useAndroidBackHandler(() => {
+    if (pendingConfirm) {
+      setPendingConfirm(null);
+      return true;
+    }
+    if (reviewingInviteId) {
+      onClearFeedback?.();
+      setReviewingInviteId(null);
+      return true;
+    }
+    if (view === 'parents') {
+      if (parentSection === 'settings') {
+        setParentSection('overview');
+      } else {
+        setParentSection('overview');
+        setView('hub');
+      }
+      return true;
+    }
+    if (view === 'kids') {
+      setView('hub');
+      return true;
+    }
+    if (view === 'hub') {
+      onBack();
+      return true;
+    }
+    return false;
+  }, true, 20);
 
   useEffect(() => {
     setGroupNameInput(group?.name ?? 'My Family');
