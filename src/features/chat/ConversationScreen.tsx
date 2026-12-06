@@ -943,28 +943,28 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       >
                         {isOwn ? (
                           <>
-                            <div className="flow-root text-[15px] leading-5 whitespace-pre-wrap break-words">
+                            <div className="text-[15px] leading-5 whitespace-pre-wrap break-words">
                               {message.body}
+                            </div>
+                            <div className="mt-1 flex items-center justify-end gap-1 whitespace-nowrap text-[10px] leading-none">
                               <time
                                 dateTime={message.createdAt}
                                 title={formatMessageTimestampLabel(message.createdAt)}
-                                className="float-right ml-1 mt-1 whitespace-nowrap text-[10px] leading-none w3d-canvas-muted text-white/70"
+                                className="w3d-canvas-muted text-white/70"
                               >
                                 {formatMessageTime(message.createdAt)}
                               </time>
-                            </div>
-                            {message.deliveryState && (
-                              <div className="mt-1 flex justify-end whitespace-nowrap text-[10px] leading-none">
+                              {message.deliveryState && (
                                 <span
-                                  className={`inline-flex items-center gap-0.5 ${message.deliveryState === 'read' ? 'w3d-accent-on-canvas text-blue-200' : 'text-white/70'}`}
+                                  className={`inline-flex items-center ${message.deliveryState === 'read' ? 'w3d-accent-on-canvas text-blue-200' : 'text-white/70'}`}
                                   data-testid={`message-receipt-${message.id}`}
                                   aria-label={message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}
+                                  title={message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}
                                 >
                                   {message.deliveryState === 'sent' ? <Check className="w-3 h-3" /> : <CheckCheck className="w-3 h-3" />}
-                                  <span>{message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}</span>
                                 </span>
-                              </div>
-                            )}
+                              )}
+                            </div>
                           </>
                         ) : (
                           <div className="text-[15px] leading-5 whitespace-pre-wrap break-words">
