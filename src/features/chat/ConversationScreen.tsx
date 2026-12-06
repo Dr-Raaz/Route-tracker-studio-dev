@@ -943,8 +943,28 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       >
                         <div className="text-[15px] leading-5 whitespace-pre-wrap break-words">
                           {message.body}
-                          <span className="inline-flex items-center gap-1.5 ml-1.5 whitespace-nowrap align-baseline text-[10px] leading-none">
-                            {isOwn && message.deliveryState && (
+                          {!isOwn && (
+                            <span className="inline-flex ml-1.5 whitespace-nowrap align-baseline text-[10px] leading-none">
+                              <time
+                                dateTime={message.createdAt}
+                                title={formatMessageTimestampLabel(message.createdAt)}
+                                className="w3d-canvas-muted text-slate-400 dark:text-slate-500"
+                              >
+                                {formatMessageTime(message.createdAt)}
+                              </time>
+                            </span>
+                          )}
+                        </div>
+                        {isOwn && (
+                          <div className="mt-1 flex flex-col items-end gap-0.5 whitespace-nowrap text-[10px] leading-none">
+                            <time
+                              dateTime={message.createdAt}
+                              title={formatMessageTimestampLabel(message.createdAt)}
+                              className="w3d-canvas-muted text-white/70"
+                            >
+                              {formatMessageTime(message.createdAt)}
+                            </time>
+                            {message.deliveryState && (
                               <span
                                 className={`inline-flex items-center gap-0.5 ${message.deliveryState === 'read' ? 'w3d-accent-on-canvas text-blue-200' : 'text-white/70'}`}
                                 data-testid={`message-receipt-${message.id}`}
@@ -954,15 +974,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                                 <span>{message.deliveryState === 'read' ? 'Read' : message.deliveryState === 'delivered' ? 'Delivered' : 'Sent'}</span>
                               </span>
                             )}
-                            <time
-                              dateTime={message.createdAt}
-                              title={formatMessageTimestampLabel(message.createdAt)}
-                              className={`w3d-canvas-muted ${isOwn ? 'text-white/70' : 'text-slate-400 dark:text-slate-500'}`}
-                            >
-                              {formatMessageTime(message.createdAt)}
-                            </time>
-                          </span>
-                        </div>
+                          </div>
+                        )}
                       </div>
                       <div
                         className={`grid transition-[grid-template-rows,margin] duration-200 ease-out ${activeMessageId === message.id ? 'grid-rows-[1fr] mt-1' : 'grid-rows-[0fr]'}`}
