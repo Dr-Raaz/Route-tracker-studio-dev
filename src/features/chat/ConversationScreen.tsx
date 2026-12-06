@@ -943,7 +943,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       >
                         {isOwn ? (
                           <>
-                            <div className="text-[15px] leading-[19px] whitespace-pre-wrap break-words">
+                            <div className="text-[15px] leading-[18px] whitespace-pre-wrap break-words">
                               {message.body}
                             </div>
                             <div className="mt-1 flex items-center justify-end gap-1 whitespace-nowrap text-[10px] leading-none">
@@ -967,7 +967,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             </div>
                           </>
                         ) : (
-                          <div className="text-[15px] leading-[19px] whitespace-pre-wrap break-words">
+                          <div className="text-[15px] leading-[18px] whitespace-pre-wrap break-words">
                             {message.body}
                             <span className="inline-flex ml-1.5 whitespace-nowrap align-baseline text-[10px] leading-none">
                               <time
