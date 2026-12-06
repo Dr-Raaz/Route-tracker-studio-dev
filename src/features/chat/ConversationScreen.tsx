@@ -969,7 +969,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         ) : (
                           <div className="text-[15px] leading-5 whitespace-pre-wrap break-words">
                             {message.body}
-                            <span className="inline-flex relative top-[2px] ml-1.5 whitespace-nowrap align-baseline text-[10px] leading-none">
+                            <span className="inline-flex relative top-[5px] ml-1.5 whitespace-nowrap align-baseline text-[10px] leading-none">
                               <time
                                 dateTime={message.createdAt}
                                 title={formatMessageTimestampLabel(message.createdAt)}
@@ -1006,7 +1006,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         )}
       </div>
 
-      <div className={`absolute ${isMapPopup ? 'bottom-2' : 'bottom-[calc(66px+24px+env(safe-area-inset-bottom,0px))] md:bottom-2'} left-1 right-1 z-30 mx-1`}>
+      <div className={`absolute ${isMapPopup ? 'bottom-2' : 'bottom-[calc(16px+env(safe-area-inset-bottom,0px))] md:bottom-2'} left-1 right-1 z-30 mx-1`}>
         {replyTarget && (
           <div className="w3d-card mb-2 px-3 py-2 rounded-2xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200 dark:border-blue-900 flex items-center gap-2">
             <Reply className="w3d-accent-icon w-4 h-4 text-blue-500 shrink-0" />
