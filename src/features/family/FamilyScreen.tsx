@@ -139,6 +139,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
       return true;
     }
     if (view === 'parents') {
+      onClearFeedback?.();
       if (parentSection === 'settings') {
         setParentSection('overview');
       } else {
@@ -148,6 +149,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
       return true;
     }
     if (view === 'kids') {
+      onClearFeedback?.();
       setView('hub');
       return true;
     }
