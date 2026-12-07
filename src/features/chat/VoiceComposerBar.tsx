@@ -292,7 +292,12 @@ export function useVoiceComposerController({
         sessionRef.current = session;
         if (pending === 'released_send') {
           gestureRef.current = null;
-          await finalizeRecordingAndSend();
+          sessionRef.current = null;
+          await session.cancel().catch(() => undefined);
+          setPhase('idle');
+          setElapsedMs(0);
+          setMeterBars(INITIAL_METER_BARS);
+          setErrorMessage('Microphone is ready. Hold the microphone to record.');
           return;
         }
         if (pending === 'locked' || initialMode === 'recording_locked') {
