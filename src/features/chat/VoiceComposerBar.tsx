@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Lock, Pause, Play, RotateCcw, Send, Settings, Square, Trash2, X } from 'lucide-react';
 import {
+  VOICE_TAP_MAX_MOVE_PX,
+  VOICE_TAP_MAX_MS,
   classifyHoldDragGesture,
   downsampleWaveform,
   formatVoiceDuration,
@@ -390,17 +392,26 @@ export function useVoiceComposerController({
     const classified = classifyHoldDragGesture(dx, dy);
     const resolution = classified === 'cancel' ? 'cancelled' : classified === 'lock' ? 'locked' : gesture.pendingResolution;
 
+    const isShortTap =
+      Date.now() - gesture.startedAtMs <= VOICE_TAP_MAX_MS &&
+      gesture.maxTravelPx <= VOICE_TAP_MAX_MOVE_PX;
+    const finalResolution = isShortTap
+      ? 'cancelled'
+      : resolution === 'hold'
+        ? 'released_send'
+        : resolution;
+
     if (phaseRef.current === 'requesting_permission') {
-      gesture.pendingResolution = resolution === 'hold' ? 'released_send' : resolution;
+      gesture.pendingResolution = finalResolution;
       return;
     }
 
     gestureRef.current = null;
-    if (resolution === 'cancelled') {
+    if (finalResolution === 'cancelled') {
       void cancelActiveRecording();
       return;
     }
-    if (resolution === 'locked') {
+    if (finalResolution === 'locked') {
       setDragHint('none');
       setPhase('recording_locked');
       return;
@@ -661,8 +672,8 @@ export const VoiceComposerBar: React.FC<VoiceComposerBarProps> = ({ controller }
               {dragHint === 'cancel'
                 ? 'Release to cancel'
                 : dragHint === 'lock'
-                  ? 'Slide up to lock'
-                  : '← Slide cancel'}
+                  ? 'Release to lock'
+                  : 'Hold · ← cancel · ↑ lock'}
             </span>
           </div>
         ) : (
