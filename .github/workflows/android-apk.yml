@@ -1,3 +1,4 @@
+# Release workflow retained on the permanent APK branch; builds debug and signed release artifacts.
 name: Build Android debug APK
 
 on:
