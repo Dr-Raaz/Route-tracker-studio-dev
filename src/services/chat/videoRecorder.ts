@@ -420,7 +420,7 @@ async function acquireCameraOnlyStream(
 
   const attempts: MediaStreamConstraints[] = [
     { video: { facingMode: { exact: facingMode }, width: { ideal: 720 }, height: { ideal: 720 } }, audio: false },
-    { video: { facingMode: { ideal: facingMode }, width: { ideal: 720 }, height: { ideal: 720 } }, audio: false },
+    { video: { facingMode: { ideal: facingMode } }, audio: false },
   ];
   let lastError: unknown = null;
   for (const constraints of attempts) {
