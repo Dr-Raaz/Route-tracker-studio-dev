@@ -33,6 +33,8 @@ export interface ConversationSummary {
   lastMessageAt: string | null;
 }
 
+export type LocalMediaUploadStatus = 'uploading' | 'sending' | 'failed';
+
 export interface ChatMessage {
   id: string;
   conversationId: string;
@@ -49,6 +51,20 @@ export interface ChatMessage {
   mediaDurationMs?: number | null;
   mediaSizeBytes?: number | null;
   mediaWaveform?: number[] | null;
+  localUploadStatus?: LocalMediaUploadStatus;
+  localUploadProgress?: number;
+  localUploadError?: string | null;
+  localPreviewUrl?: string | null;
+}
+
+export function isOptimisticLocalMessage(
+  message: Pick<ChatMessage, 'id' | 'localUploadStatus'>
+): boolean {
+  return (
+    Boolean(message.localUploadStatus) ||
+    message.id.startsWith('local-media-') ||
+    message.id.startsWith('pending-')
+  );
 }
 
 export interface MessagePageCursor {

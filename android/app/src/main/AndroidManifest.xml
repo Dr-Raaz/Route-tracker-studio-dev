@@ -77,6 +77,7 @@
     <!-- Voice & Video messaging: foreground user-initiated capture only -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!--
         Deferred to Stage 2+ (after prominent in-app disclosure and user justification flow):

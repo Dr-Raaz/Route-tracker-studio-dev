@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  isOptimisticLocalMessage,
   MESSAGE_MAX_LENGTH,
   type ChatMessage,
   type ConversationListItem,
@@ -105,6 +106,8 @@ export interface ConversationScreenProps {
     }
   ) => Promise<VideoSendResult>;
   onResolveVideoUrl?: (mediaPath: string, forceRefresh?: boolean) => Promise<string>;
+  onRetryMediaMessage?: (messageId: string) => Promise<void> | void;
+  onDiscardFailedMediaMessage?: (messageId: string) => void;
   onDeleteMessage?: (messageId: string, forBoth: boolean) => Promise<boolean>;
   onDeleteConversation?: (forBoth: boolean) => Promise<boolean>;
   onSetConversationMute?: (mutedUntil: string | null) => Promise<boolean>;
@@ -176,6 +179,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   onResolveVoiceUrl,
   onSendVideoMessage,
   onResolveVideoUrl,
+  onRetryMediaMessage,
+  onDiscardFailedMediaMessage,
   onDeleteMessage,
   onDeleteConversation,
   onSetConversationMute,
@@ -1127,6 +1132,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               <ul className="space-y-1" data-testid="conversation-messages-list">
                 {messages.map((message) => {
                   const isOwn = currentUserId !== null && message.senderId === currentUserId;
+                  const isOptimistic = isOptimisticLocalMessage(message);
                   return (
                     <li
                       key={message.id}
@@ -1139,11 +1145,13 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         scrollMarginBlock: '45%',
                       }}
                       onPointerDown={(event) => {
+                        if (isOptimistic) return;
                         const startX = event.clientX, startY = event.clientY;
                         const timer = setTimeout(() => setActiveMessageId(message.id), 550);
                         messageGestureRef.current = { messageId: message.id, x: startX, y: startY, timer };
                       }}
                       onPointerUp={(event) => {
+                        if (isOptimistic) return;
                         const gesture = messageGestureRef.current;
                         if (!gesture || gesture.messageId !== message.id) return;
                         if (gesture.timer) clearTimeout(gesture.timer);
@@ -1155,6 +1163,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         setSwipeDrag(null);
                       }}
                       onPointerMove={(event) => {
+                        if (isOptimistic) return;
                         const gesture = messageGestureRef.current;
                         if (!gesture || gesture.messageId !== message.id) return;
                         const dx = event.clientX - gesture.x;
@@ -1172,7 +1181,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         messageGestureRef.current = null;
                         setSwipeDrag(null);
                       }}
-                      onContextMenu={(event) => { event.preventDefault(); setActiveMessageId(message.id); }}
+                      onContextMenu={(event) => {
+                        if (isOptimistic) return;
+                        event.preventDefault();
+                        setActiveMessageId(message.id);
+                      }}
                     >
                       {message.replyBody && (
                         <button
@@ -1205,6 +1218,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             fullTimestampLabel={formatMessageTimestampLabel(message.createdAt)}
                             coordinator={playbackCoordinatorRef.current}
                             resolvePlaybackUrl={onResolveVoiceUrl}
+                            onRetryUpload={onRetryMediaMessage}
+                            onDiscardFailedUpload={onDiscardFailedMediaMessage}
                           />
                         ) : message.messageType === 'video' ? (
                           <VideoMessageBubble
@@ -1214,6 +1229,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             fullTimestampLabel={formatMessageTimestampLabel(message.createdAt)}
                             coordinator={playbackCoordinatorRef.current}
                             resolvePlaybackUrl={onResolveVideoUrl}
+                            onRetryUpload={onRetryMediaMessage}
+                            onDiscardFailedUpload={onDiscardFailedMediaMessage}
                           />
                         ) : isOwn ? (
                           <>
@@ -1255,24 +1272,26 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                           </div>
                         )}
                       </div>
-                      <div
-                        className={`grid transition-[grid-template-rows,margin] duration-200 ease-out ${activeMessageId === message.id ? 'grid-rows-[1fr] mt-1' : 'grid-rows-[0fr]'}`}
-                        aria-hidden={activeMessageId !== message.id}
-                      >
-                        <div className="min-h-0 overflow-hidden">
-                          <div
-                            className={`w3d-popover flex items-center gap-1 p-1 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-lg origin-top transition-[opacity,transform] duration-200 ease-out ${activeMessageId === message.id ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-95 pointer-events-none'}`}
-                            data-testid="message-actions"
-                          >
-                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => handleReply(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
-                            {message.messageType !== 'voice' && message.messageType !== 'video' && (
-                              <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => void handleCopyMessage(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800" data-testid={`copy-message-${message.id}`}><Copy className="w-3.5 h-3.5" />Copy</button>
-                            )}
-                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: false }); }} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
-                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: true }); }} className="w3d-menu-item w3d-menu-item-danger px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
+                      {!isOptimistic && (
+                        <div
+                          className={`grid transition-[grid-template-rows,margin] duration-200 ease-out ${activeMessageId === message.id ? 'grid-rows-[1fr] mt-1' : 'grid-rows-[0fr]'}`}
+                          aria-hidden={activeMessageId !== message.id}
+                        >
+                          <div className="min-h-0 overflow-hidden">
+                            <div
+                              className={`w3d-popover flex items-center gap-1 p-1 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-lg origin-top transition-[opacity,transform] duration-200 ease-out ${activeMessageId === message.id ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-95 pointer-events-none'}`}
+                              data-testid="message-actions"
+                            >
+                              <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => handleReply(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
+                              {message.messageType !== 'voice' && message.messageType !== 'video' && (
+                                <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => void handleCopyMessage(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800" data-testid={`copy-message-${message.id}`}><Copy className="w-3.5 h-3.5" />Copy</button>
+                              )}
+                              <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: false }); }} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
+                              <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: true }); }} className="w3d-menu-item w3d-menu-item-danger px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
+                            </div>
                           </div>
                         </div>
-                      </div>
+                      )}
                     </li>
                   );
                 })}

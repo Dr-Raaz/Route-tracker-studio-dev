@@ -68,7 +68,6 @@ function makeController(overrides: Partial<VoiceComposerController> = {}): Voice
     meterBars: [0.2, 0.4, 0.6],
     dragHint: 'none',
     recording: null,
-    uploadProgress: 0,
     errorMessage: null,
     permissionState: null,
     isPreviewPlaying: false,
@@ -164,7 +163,7 @@ test('VoiceMessageBubble renders waveform seek bar, duration, speed control, and
   assert.ok(html.includes('10:00'));
 });
 
-test('VoiceComposerBar renders hold, locked, preview, uploading, upload_failed, and permission_denied states cleanly', () => {
+test('VoiceComposerBar renders hold, locked, preview, and permission_denied states cleanly without blocking upload bars', () => {
   const sampleRecording: CapturedVoiceRecording = {
     recordingId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     blob: new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/mp4' }),
@@ -209,28 +208,6 @@ test('VoiceComposerBar renders hold, locked, preview, uploading, upload_failed, 
   assert.ok(previewHtml.includes('data-testid="voice-send-btn"'));
   assert.ok(previewHtml.includes('0:06'));
 
-  const uploadingHtml = renderToStaticMarkup(
-    React.createElement(VoiceComposerBar, {
-      controller: makeController({ phase: 'uploading', uploadProgress: 64 }),
-    })
-  );
-  assert.ok(uploadingHtml.includes('data-testid="voice-uploading-bar"'));
-  assert.ok(uploadingHtml.includes('64%'));
-
-  const failedHtml = renderToStaticMarkup(
-    React.createElement(VoiceComposerBar, {
-      controller: makeController({
-        phase: 'upload_failed',
-        recording: sampleRecording,
-        errorMessage: 'Network timeout',
-      }),
-    })
-  );
-  assert.ok(failedHtml.includes('data-testid="voice-upload-failed-bar"'));
-  assert.ok(failedHtml.includes('data-testid="voice-upload-retry-btn"'));
-  assert.ok(failedHtml.includes('data-testid="voice-upload-discard-btn"'));
-  assert.ok(failedHtml.includes('Network timeout'));
-
   const deniedHtml = renderToStaticMarkup(
     React.createElement(VoiceComposerBar, {
       controller: makeController({
@@ -242,6 +219,90 @@ test('VoiceComposerBar renders hold, locked, preview, uploading, upload_failed, 
   );
   assert.ok(deniedHtml.includes('data-testid="voice-permission-denied"'));
   assert.ok(deniedHtml.includes('data-testid="voice-open-settings-btn"'));
+});
+
+test('VoiceMessageBubble renders uploading, sending, and failed states inside bubble without white-on-white 3D theme buttons', () => {
+  const uploadingHtml = renderToStaticMarkup(
+    React.createElement(VoiceMessageBubble, {
+      message: makeVoiceMessage({
+        id: 'local-media-1',
+        localUploadStatus: 'uploading',
+        localUploadProgress: 64,
+        deliveryState: null,
+      }),
+      isOwn: true,
+      formattedTime: '10:01',
+      fullTimestampLabel: 'Dec 7, 10:01',
+    })
+  );
+  assert.ok(uploadingHtml.includes('data-upload-status="uploading"'));
+  assert.ok(uploadingHtml.includes('data-testid="voice-upload-spinner"'));
+  assert.ok(uploadingHtml.includes('data-testid="voice-upload-status"'));
+  assert.ok(uploadingHtml.includes('Uploading 64%'));
+
+  const sendingHtml = renderToStaticMarkup(
+    React.createElement(VoiceMessageBubble, {
+      message: makeVoiceMessage({
+        id: 'local-media-2',
+        localUploadStatus: 'sending',
+        localUploadProgress: 90,
+        deliveryState: null,
+      }),
+      isOwn: true,
+      formattedTime: '10:01',
+      fullTimestampLabel: 'Dec 7, 10:01',
+    })
+  );
+  assert.ok(sendingHtml.includes('data-upload-status="sending"'));
+  assert.ok(sendingHtml.includes('Sending…'));
+
+  const failedHtml = renderToStaticMarkup(
+    React.createElement(VoiceMessageBubble, {
+      message: makeVoiceMessage({
+        id: 'local-media-3',
+        localUploadStatus: 'failed',
+        localUploadError: 'Network timeout',
+        deliveryState: null,
+      }),
+      isOwn: true,
+      formattedTime: '10:01',
+      fullTimestampLabel: 'Dec 7, 10:01',
+      onRetryUpload: () => undefined,
+      onDiscardFailedUpload: () => undefined,
+    })
+  );
+  assert.ok(failedHtml.includes('data-upload-status="failed"'));
+  assert.ok(failedHtml.includes('data-testid="voice-upload-error"'));
+  assert.ok(failedHtml.includes('Network timeout'));
+  assert.ok(failedHtml.includes('data-testid="voice-bubble-retry-btn"'));
+  assert.ok(failedHtml.includes('data-testid="voice-bubble-discard-btn"'));
+  assert.ok(!failedHtml.includes('bg-white '));
+});
+
+test('ConversationScreen keeps composer active while optimistic voice message is uploading and omits server context menu for optimistic item', () => {
+  const optimisticVoice = makeVoiceMessage({
+    id: 'local-media-9',
+    localUploadStatus: 'uploading',
+    localUploadProgress: 42,
+    deliveryState: null,
+  });
+
+  const html = renderToStaticMarkup(
+    React.createElement(ConversationScreen, {
+      conversation: makeConversation(),
+      currentUserId: 'user-alice',
+      messages: [optimisticVoice],
+      onSendMessage: async () => true,
+      onSendVoiceMessage: async () => ({ ok: true }),
+      onRetryMediaMessage: async () => undefined,
+      onDiscardFailedMediaMessage: () => undefined,
+    })
+  );
+
+  assert.ok(html.includes('data-testid="voice-message-bubble-local-media-9"'));
+  assert.ok(html.includes('Uploading 42%'));
+  assert.ok(html.includes('data-testid="composer-mic-btn"'));
+  assert.ok(!html.includes('data-testid="message-actions"'));
 });
 
 test('ChatScreen shows Voice message preview in conversation list', () => {

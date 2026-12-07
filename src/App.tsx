@@ -457,6 +457,8 @@ export default function App() {
           onResolveVoiceUrl={chat.resolveVoiceUrl}
           onSendVideoMessage={chat.sendVideoMessage}
           onResolveVideoUrl={chat.resolveVideoUrl}
+          onRetryMediaMessage={chat.retryMediaMessage}
+          onDiscardFailedMediaMessage={chat.discardFailedMediaMessage}
           onDeleteMessage={chat.deleteMessage}
           onDeleteConversation={chat.deleteConversation}
           onSetConversationMute={chat.setConversationMute}
@@ -513,6 +515,8 @@ export default function App() {
           onResolveVoiceUrl={chat.resolveVoiceUrl}
           onSendVideoMessage={chat.sendVideoMessage}
           onResolveVideoUrl={chat.resolveVideoUrl}
+          onRetryMediaMessage={chat.retryMediaMessage}
+          onDiscardFailedMediaMessage={chat.discardFailedMediaMessage}
           onDeleteMessage={chat.deleteMessage}
           onDeleteConversation={chat.deleteConversation}
           onSetConversationMute={chat.setConversationMute}
@@ -692,6 +696,8 @@ export default function App() {
                 onResolveVoiceUrl={chat.resolveVoiceUrl}
                 onSendVideoMessage={chat.sendVideoMessage}
                 onResolveVideoUrl={chat.resolveVideoUrl}
+                onRetryMediaMessage={chat.retryMediaMessage}
+                onDiscardFailedMediaMessage={chat.discardFailedMediaMessage}
                 onDeleteMessage={chat.deleteMessage}
                 onRequestLocationShare={chat.requestLocationShare}
                 onAcceptLocationShare={chat.acceptLocationShare}

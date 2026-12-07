@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, CheckCheck, Loader2, Pause, Play, RotateCcw } from 'lucide-react';
+import { AlertCircle, Check, CheckCheck, Loader2, Pause, Play, RotateCcw, Trash2 } from 'lucide-react';
 import type { ChatMessage } from '../../services/chat/chatService';
 import {
   downsampleWaveform,
@@ -16,6 +16,8 @@ export interface VoiceMessageBubbleProps {
   fullTimestampLabel: string;
   coordinator?: VoicePlaybackCoordinator | null;
   resolvePlaybackUrl?: (mediaPath: string, forceRefresh?: boolean) => Promise<string>;
+  onRetryUpload?: (messageId: string) => void;
+  onDiscardFailedUpload?: (messageId: string) => void;
 }
 
 export const VoiceMessageBubble: React.FC<VoiceMessageBubbleProps> = ({
@@ -25,6 +27,8 @@ export const VoiceMessageBubble: React.FC<VoiceMessageBubbleProps> = ({
   fullTimestampLabel,
   coordinator = null,
   resolvePlaybackUrl,
+  onRetryUpload,
+  onDiscardFailedUpload,
 }) => {
   const totalDurationMs = Math.max(0, message.mediaDurationMs ?? 0);
   const waveformBars = useMemo(() => {
@@ -276,6 +280,167 @@ export const VoiceMessageBubble: React.FC<VoiceMessageBubbleProps> = ({
   };
 
   const activeBarsCount = Math.round(progressRatio * waveformBars.length);
+  const uploadStatus = message.localUploadStatus;
+  const uploadProgressPct = Math.max(0, Math.min(100, Math.round(message.localUploadProgress ?? 0)));
+
+  if (uploadStatus === 'uploading' || uploadStatus === 'sending') {
+    const uploadBarsCount = Math.round((uploadProgressPct / 100) * waveformBars.length);
+    return (
+      <div
+        className="w3d-voice-bubble min-w-[218px] max-w-[280px] sm:min-w-[244px] sm:max-w-[310px] select-none"
+        data-testid={`voice-message-bubble-${message.id}`}
+        data-upload-status={uploadStatus}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center gap-2.5">
+          <div
+            aria-label={uploadStatus === 'sending' ? 'Sending voice message' : 'Uploading voice message'}
+            data-testid="voice-upload-spinner"
+            className={`w3d-voice-play-btn w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+              isOwn
+                ? 'bg-white/20 text-white'
+                : 'bg-blue-600/80 text-white'
+            }`}
+          >
+            <Loader2 className="w-4 h-4 animate-spin" />
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="w3d-voice-waveform relative h-7 flex items-center gap-[2px]" aria-hidden="true">
+              {waveformBars.map((level, index) => {
+                const isFilled = index < uploadBarsCount;
+                const heightPct = Math.round(24 + level * 76);
+                return (
+                  <span
+                    key={index}
+                    style={{ height: `${heightPct}%` }}
+                    className={`w3d-voice-bar flex-1 min-w-[2px] rounded-full transition-opacity ${
+                      isFilled
+                        ? isOwn
+                          ? 'w3d-voice-bar-active-own bg-white opacity-95'
+                          : 'w3d-voice-bar-active-peer bg-blue-600 dark:bg-blue-400 opacity-95'
+                        : isOwn
+                          ? 'w3d-voice-bar-idle-own bg-white/40 opacity-50'
+                          : 'w3d-voice-bar-idle-peer bg-slate-400/50 dark:bg-slate-500/55 opacity-50'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+
+            <div className="h-1 w-full rounded-full bg-black/20 overflow-hidden" aria-hidden="true">
+              <div
+                className="h-full rounded-full bg-white/90 transition-[width] duration-150"
+                style={{ width: `${Math.max(8, uploadProgressPct)}%` }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-[11px] leading-none">
+              <span
+                className={isOwn ? 'text-white/90 font-medium tabular-nums' : 'w3d-muted text-slate-600 dark:text-slate-300 font-medium tabular-nums'}
+                data-testid="voice-upload-status"
+              >
+                {uploadStatus === 'sending' ? 'Sending…' : `Uploading ${uploadProgressPct}%`}
+              </span>
+              <span className={isOwn ? 'text-white/80 tabular-nums' : 'w3d-muted text-slate-500 tabular-nums'}>
+                {formatVoiceDuration(effectiveDurationMs)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-1 flex items-center justify-end gap-1 whitespace-nowrap text-[10px] leading-none">
+          <time
+            dateTime={message.createdAt}
+            title={fullTimestampLabel}
+            className={isOwn ? 'w3d-canvas-muted text-white/70' : 'w3d-muted text-slate-400 dark:text-slate-500'}
+          >
+            {formattedTime}
+          </time>
+        </div>
+      </div>
+    );
+  }
+
+  if (uploadStatus === 'failed') {
+    return (
+      <div
+        className="w3d-voice-bubble min-w-[218px] max-w-[280px] sm:min-w-[244px] sm:max-w-[310px] select-none"
+        data-testid={`voice-message-bubble-${message.id}`}
+        data-upload-status="failed"
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center gap-2.5">
+          <div
+            aria-hidden="true"
+            className="w3d-voice-play-btn w-9 h-9 rounded-full bg-black/25 text-white flex items-center justify-center shrink-0"
+          >
+            <AlertCircle className="w-4 h-4" />
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="text-xs font-semibold leading-tight">
+              Voice message not sent
+            </p>
+            <p
+              className="text-[11px] leading-snug opacity-90 line-clamp-2"
+              data-testid="voice-upload-error"
+            >
+              {message.localUploadError || 'Upload failed. Tap Retry to try again.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <span className={isOwn ? 'text-[11px] text-white/80 tabular-nums' : 'w3d-muted text-[11px] text-slate-500 tabular-nums'}>
+            {formatVoiceDuration(effectiveDurationMs)}
+          </span>
+          <div className="flex items-center gap-1.5">
+            {onDiscardFailedUpload && (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onDiscardFailedUpload(message.id);
+                }}
+                aria-label="Remove failed voice message"
+                data-testid="voice-bubble-discard-btn"
+                className="px-2 py-1 rounded-lg bg-black/20 hover:bg-black/30 text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Remove</span>
+              </button>
+            )}
+            {onRetryUpload && (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onRetryUpload(message.id);
+                }}
+                aria-label="Retry voice upload"
+                data-testid="voice-bubble-retry-btn"
+                className="px-2.5 py-1 rounded-lg bg-black/30 hover:bg-black/45 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Retry</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-1 flex items-center justify-end gap-1 whitespace-nowrap text-[10px] leading-none">
+          <time
+            dateTime={message.createdAt}
+            title={fullTimestampLabel}
+            className={isOwn ? 'w3d-canvas-muted text-white/70' : 'w3d-muted text-slate-400 dark:text-slate-500'}
+          >
+            {formattedTime}
+          </time>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

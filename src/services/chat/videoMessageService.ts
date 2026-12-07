@@ -103,17 +103,33 @@ export async function uploadAndSendVideoMessage({
 
   onProgress?.(12);
 
-  const uploadRes = await client.storage.from(VIDEO_STORAGE_BUCKET).upload(mediaPath, recording.blob, {
-    contentType: mimeType,
-    cacheControl: '3600',
-    upsert: false,
-  });
+  let uploadProgress = 12;
+  const ticker =
+    typeof setInterval === 'function'
+      ? setInterval(() => {
+          uploadProgress = Math.min(82, uploadProgress + 8);
+          onProgress?.(uploadProgress);
+        }, 180)
+      : null;
+
+  let uploadRes;
+  try {
+    uploadRes = await client.storage.from(VIDEO_STORAGE_BUCKET).upload(mediaPath, recording.blob, {
+      contentType: mimeType,
+      cacheControl: '3600',
+      upsert: false,
+    });
+  } finally {
+    if (ticker !== null) {
+      clearInterval(ticker);
+    }
+  }
 
   if (uploadRes.error && !isStorageDuplicateError(uploadRes.error)) {
     throw new VideoUploadError(toUserFacingVideoError(uploadRes.error), mediaPath);
   }
 
-  onProgress?.(68);
+  onProgress?.(88);
 
   const { data, error } = await client.rpc('send_video_message', {
     p_conversation_id: conversationId,

@@ -69,6 +69,8 @@ export interface ChatScreenProps {
     }
   ) => Promise<VideoSendResult>;
   onResolveVideoUrl?: (mediaPath: string, forceRefresh?: boolean) => Promise<string>;
+  onRetryMediaMessage?: (messageId: string) => Promise<void> | void;
+  onDiscardFailedMediaMessage?: (messageId: string) => void;
   onDeleteMessage: (messageId: string, forBoth: boolean) => Promise<boolean>;
   onDeleteConversation: (forBoth: boolean) => Promise<boolean>;
   onSetConversationMute: (mutedUntil: string | null) => Promise<boolean>;
@@ -161,6 +163,8 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   onResolveVoiceUrl,
   onSendVideoMessage,
   onResolveVideoUrl,
+  onRetryMediaMessage,
+  onDiscardFailedMediaMessage,
   onDeleteMessage,
   onDeleteConversation,
   onSetConversationMute,
@@ -623,6 +627,8 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
               onResolveVoiceUrl={onResolveVoiceUrl}
               onSendVideoMessage={onSendVideoMessage}
               onResolveVideoUrl={onResolveVideoUrl}
+              onRetryMediaMessage={onRetryMediaMessage}
+              onDiscardFailedMediaMessage={onDiscardFailedMediaMessage}
               onDeleteMessage={onDeleteMessage}
               onDeleteConversation={onDeleteConversation}
               onSetConversationMute={onSetConversationMute}

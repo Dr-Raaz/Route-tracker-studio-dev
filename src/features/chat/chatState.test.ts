@@ -7,6 +7,10 @@ import {
   applySentMessageToConversations,
   applySentMessageToThread,
   markConversationUnreadCleared,
+  reconcileOptimisticMediaMessage,
+  removeOptimisticMediaMessage,
+  updateOptimisticMediaMessage,
+  upsertOptimisticMediaMessage,
   type ConversationThreadState,
 } from './chatState';
 
@@ -144,3 +148,77 @@ test('markConversationUnreadCleared zeroes unreadCount for target conversation o
   assert.equal(next[0].lastReadAt, '2026-11-19T10:12:00Z');
   assert.equal(next[1].unreadCount, 1);
 });
+
+test('optimistic media helpers track upload lifecycle, preserve across refreshes, reconcile without duplicates, and discard cleanly', () => {
+  const serverOld = makeMessage('m1', '2026-11-19T10:00:00Z', 'Hey');
+  const optVoice: ChatMessage = {
+    ...makeMessage('local-media-1', '2026-11-19T10:01:00Z', 'Voice message'),
+    messageType: 'voice',
+    localUploadStatus: 'uploading',
+    localUploadProgress: 6,
+    mediaDurationMs: 4200,
+    mediaWaveform: [0.3, 0.7],
+  };
+  const optVideo: ChatMessage = {
+    ...makeMessage('local-media-2', '2026-11-19T10:02:00Z', 'Video message'),
+    messageType: 'video',
+    localUploadStatus: 'uploading',
+    localUploadProgress: 12,
+    mediaDurationMs: 5500,
+    localPreviewUrl: 'blob:local-video-preview',
+  };
+
+  let thread = upsertOptimisticMediaMessage(undefined, optVoice);
+  thread = upsertOptimisticMediaMessage(thread, optVideo);
+  assert.deepEqual(thread.messages.map((m) => m.id), ['local-media-1', 'local-media-2']);
+
+  // Page refresh before thread.loaded was previously set or when loaded: false still preserves optimistic uploads
+  const unloadedThread: ConversationThreadState = {
+    ...thread,
+    loaded: false,
+  };
+  const refreshedUnloaded = applyLatestMessagesPage(unloadedThread, {
+    messages: [serverOld],
+    hasMore: false,
+    nextCursor: null,
+  });
+  assert.deepEqual(
+    refreshedUnloaded.messages.map((m) => m.id),
+    ['m1', 'local-media-1', 'local-media-2']
+  );
+
+  // Update progress & transition to sending -> failed
+  let updated = updateOptimisticMediaMessage(refreshedUnloaded, 'local-media-1', {
+    localUploadStatus: 'sending',
+    localUploadProgress: 88,
+    mediaPath: 'conv-1/user-a/voice-1.m4a',
+  });
+  assert.equal(updated?.messages.find((m) => m.id === 'local-media-1')?.localUploadStatus, 'sending');
+
+  updated = updateOptimisticMediaMessage(updated, 'local-media-2', {
+    localUploadStatus: 'failed',
+    localUploadError: 'Network error',
+  });
+  assert.equal(updated?.messages.find((m) => m.id === 'local-media-2')?.localUploadStatus, 'failed');
+
+  // Reconcile optimistic voice even if realtime already delivered server-voice-1
+  const serverVoice: ChatMessage = {
+    ...makeMessage('server-voice-1', '2026-11-19T10:01:02Z', 'Voice message'),
+    messageType: 'voice',
+    mediaPath: 'conv-1/user-a/voice-1.m4a',
+  };
+  const withRealtimeDup = applySentMessageToThread(updated, serverVoice);
+  const reconciled = reconcileOptimisticMediaMessage(withRealtimeDup, 'local-media-1', serverVoice);
+  assert.deepEqual(
+    reconciled.messages.map((m) => m.id),
+    ['m1', 'server-voice-1', 'local-media-2']
+  );
+
+  // Discard failed video while keeping server messages intact
+  const discarded = removeOptimisticMediaMessage(reconciled, 'local-media-2');
+  assert.deepEqual(
+    discarded?.messages.map((m) => m.id),
+    ['m1', 'server-voice-1']
+  );
+});
+
