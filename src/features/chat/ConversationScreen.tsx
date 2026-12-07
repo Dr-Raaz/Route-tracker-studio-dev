@@ -1251,63 +1251,73 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </div>
           )}
 
-          {isVoiceBarActive ? (
-            <div className="min-w-0 flex-1">
-              <VoiceComposerBar controller={voiceController} />
-            </div>
-          ) : (
-            <div className="min-w-0 flex-1 flex items-center gap-2">
-              <label htmlFor={isMapPopup ? `${inputId}-map-popup` : inputId} className="sr-only">
-                Message
-              </label>
-              <input
-                ref={messageInputRef}
-                id={isMapPopup ? `${inputId}-map-popup` : inputId}
-                type="text"
-                value={draft}
-                maxLength={MESSAGE_MAX_LENGTH}
-                disabled={!canCompose}
-                onChange={(event) => setDraft(event.target.value)}
-                placeholder={
-                  !conversation
-                    ? 'Select a conversation to send a message'
-                    : !isAuthorizedConnection
-                      ? 'Sending is disabled because you are no longer friends'
-                      : `Message @${conversation.peerUsername}`
+          <div className="min-w-0 flex-1 flex items-center gap-2">
+            {isVoiceBarActive ? (
+              <div className="min-w-0 flex-1">
+                <VoiceComposerBar controller={voiceController} />
+              </div>
+            ) : (
+              <div className="min-w-0 flex-1">
+                <label htmlFor={isMapPopup ? `${inputId}-map-popup` : inputId} className="sr-only">
+                  Message
+                </label>
+                <input
+                  ref={messageInputRef}
+                  id={isMapPopup ? `${inputId}-map-popup` : inputId}
+                  type="text"
+                  value={draft}
+                  maxLength={MESSAGE_MAX_LENGTH}
+                  disabled={!canCompose}
+                  onChange={(event) => setDraft(event.target.value)}
+                  placeholder={
+                    !conversation
+                      ? 'Select a conversation to send a message'
+                      : !isAuthorizedConnection
+                        ? 'Sending is disabled because you are no longer friends'
+                        : `Message @${conversation.peerUsername}`
+                  }
+                  autoComplete="off"
+                  className="w3d-input w-full min-w-0 min-h-[42px] px-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
+                />
+              </div>
+            )}
+            {!isVoiceBarActive && composerActionMode === 'send' ? (
+              <button
+                type="submit"
+                onPointerDown={(event) => event.preventDefault()}
+                disabled={!canSubmit}
+                aria-label="Send message"
+                data-testid="composer-send-btn"
+                className="w3d-btn-primary w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-100 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!canCompose || isSending || !onSendVoiceMessage}
+                onPointerDown={voiceController.handleMicPointerDown}
+                onPointerMove={voiceController.handleMicPointerMove}
+                onPointerUp={voiceController.handleMicPointerUp}
+                onPointerCancel={voiceController.handleMicPointerCancel}
+                onKeyDown={voiceController.handleMicKeyDown}
+                aria-label={isVoiceBarActive ? 'Voice recording in progress' : 'Record voice message'}
+                title={
+                  isVoiceBarActive
+                    ? 'Recording in progress'
+                    : 'Hold to record · release to send · swipe left to cancel · swipe up to lock'
                 }
-                autoComplete="off"
-                className="w3d-input w-full min-w-0 min-h-[42px] px-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
-              />
-              {composerActionMode === 'send' ? (
-                <button
-                  type="submit"
-                  onPointerDown={(event) => event.preventDefault()}
-                  disabled={!canSubmit}
-                  aria-label="Send message"
-                  data-testid="composer-send-btn"
-                  className="w3d-btn-primary w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-100 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
-                >
-                  <Send className="w-4 h-4" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={!canCompose || isSending || !onSendVoiceMessage}
-                  onPointerDown={voiceController.handleMicPointerDown}
-                  onPointerMove={voiceController.handleMicPointerMove}
-                  onPointerUp={voiceController.handleMicPointerUp}
-                  onPointerCancel={voiceController.handleMicPointerCancel}
-                  onKeyDown={voiceController.handleMicKeyDown}
-                  aria-label="Record voice message"
-                  title="Hold to record · release to send · swipe left to cancel · swipe up to lock"
-                  data-testid="composer-mic-btn"
-                  className="w3d-btn-primary touch-none select-none w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
-                >
-                  <Mic className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          )}
+                data-testid="composer-mic-btn"
+                className={`w3d-btn-primary touch-none select-none w-10 h-10 rounded-full flex items-center justify-center transition-colors shrink-0 shadow-sm ${
+                  isVoiceBarActive
+                    ? 'bg-rose-600 text-white ring-2 ring-rose-300/70 dark:ring-rose-900'
+                    : 'bg-blue-600 hover:bg-blue-700 text-white'
+                } disabled:opacity-60 disabled:cursor-not-allowed`}
+              >
+                <Mic className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </form>
       </div>
     </section>
