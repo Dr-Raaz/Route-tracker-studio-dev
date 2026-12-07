@@ -668,9 +668,9 @@ export const VideoComposerBar: React.FC<VideoComposerBarProps> = ({ controller }
     return (
       <div className="relative flex flex-col">
         {/* Square 1:1 live camera preview HUD */}
-        <div className="relative z-20 mb-2 flex justify-center -translate-y-24 sm:-translate-y-28">
+        <div className="mb-2 flex justify-center">
           <div
-            className="w3d-video-live-frame relative w-44 h-44 sm:w-52 sm:h-52 aspect-square rounded-2xl overflow-hidden bg-slate-950 border-2 border-white/80 dark:border-white/15 shadow-xl"
+            className="w3d-video-live-frame relative z-20 -translate-y-28 sm:-translate-y-32 w-44 h-44 sm:w-52 sm:h-52 aspect-square rounded-2xl overflow-hidden bg-slate-950 border-2 border-white/80 dark:border-white/15 shadow-xl"
             data-testid="video-live-preview-box"
           >
             <video
