@@ -71,6 +71,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <!-- Android 13+ (API 33+): required for local tracking notifications & foreground service visibility -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Voice messaging: foreground user-initiated voice recording only (no background mic service) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!--
         Deferred to Stage 2+ (after prominent in-app disclosure and user justification flow):

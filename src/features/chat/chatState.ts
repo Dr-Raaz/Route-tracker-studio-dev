@@ -102,6 +102,7 @@ export function applySentMessageToConversations(
           lastMessageSenderId: message.senderId,
           lastMessageBody: message.body,
           lastMessageCreatedAt: message.createdAt,
+          lastMessageType: message.messageType ?? 'text',
           lastReadAt: message.createdAt,
           unreadCount: 0,
         }

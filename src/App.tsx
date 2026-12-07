@@ -453,6 +453,8 @@ export default function App() {
           onOpenConversationWithPeer={chat.openConversationWithPeer}
           onLoadOlderMessages={chat.loadOlderMessages}
           onSendMessage={chat.sendMessage}
+          onSendVoiceMessage={chat.sendVoiceMessage}
+          onResolveVoiceUrl={chat.resolveVoiceUrl}
           onDeleteMessage={chat.deleteMessage}
           onDeleteConversation={chat.deleteConversation}
           onSetConversationMute={chat.setConversationMute}
@@ -505,6 +507,8 @@ export default function App() {
           locationShareError={chat.locationShareError}
           onLoadOlder={chat.loadOlderMessages}
           onSendMessage={chat.sendMessage}
+          onSendVoiceMessage={chat.sendVoiceMessage}
+          onResolveVoiceUrl={chat.resolveVoiceUrl}
           onDeleteMessage={chat.deleteMessage}
           onDeleteConversation={chat.deleteConversation}
           onSetConversationMute={chat.setConversationMute}
@@ -680,6 +684,8 @@ export default function App() {
                 showActiveLocationCardInPopup
                 onLoadOlder={chat.loadOlderMessages}
                 onSendMessage={chat.sendMessage}
+                onSendVoiceMessage={chat.sendVoiceMessage}
+                onResolveVoiceUrl={chat.resolveVoiceUrl}
                 onDeleteMessage={chat.deleteMessage}
                 onRequestLocationShare={chat.requestLocationShare}
                 onAcceptLocationShare={chat.acceptLocationShare}

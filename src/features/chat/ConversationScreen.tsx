@@ -16,6 +16,7 @@ import {
   Loader2,
   MapPin,
   MessageCircle,
+  Mic,
   Send,
   X,
 } from 'lucide-react';
@@ -34,7 +35,19 @@ import {
   resolveConversationEarthButtonMode,
   type FamilyPeerRelationship,
 } from '../../services/family/familyLogic';
+import {
+  formatVoiceDuration,
+  getComposerActionMode,
+  VoicePlaybackCoordinator,
+  type CapturedVoiceRecording,
+} from '../../services/chat/voiceAudioLogic';
 import { getConversationLocationShareViewState } from './chatViewModel';
+import {
+  useVoiceComposerController,
+  VoiceComposerBar,
+  type VoiceSendResult,
+} from './VoiceComposerBar';
+import { VoiceMessageBubble } from './VoiceMessageBubble';
 
 const SharedLocationMap = React.lazy(() =>
   import('./SharedLocationMap').then((mod) => ({ default: mod.SharedLocationMap }))
@@ -59,6 +72,15 @@ export interface ConversationScreenProps {
   locationShareError?: string | null;
   onLoadOlder?: () => Promise<void>;
   onSendMessage?: (body: string, replyToMessageId?: string | null) => Promise<boolean>;
+  onSendVoiceMessage?: (
+    recording: CapturedVoiceRecording,
+    options?: {
+      mediaPath?: string | null;
+      replyToMessageId?: string | null;
+      onProgress?: (percent: number) => void;
+    }
+  ) => Promise<VoiceSendResult>;
+  onResolveVoiceUrl?: (mediaPath: string, forceRefresh?: boolean) => Promise<string>;
   onDeleteMessage?: (messageId: string, forBoth: boolean) => Promise<boolean>;
   onDeleteConversation?: (forBoth: boolean) => Promise<boolean>;
   onSetConversationMute?: (mutedUntil: string | null) => Promise<boolean>;
@@ -126,6 +148,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   locationShareError = null,
   onLoadOlder,
   onSendMessage,
+  onSendVoiceMessage,
+  onResolveVoiceUrl,
   onDeleteMessage,
   onDeleteConversation,
   onSetConversationMute,
@@ -174,11 +198,16 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const earthTriggerRef = useRef<HTMLButtonElement | null>(null);
   const lastConversationIdRef = useRef<string | null>(null);
   const lastTailMessageIdRef = useRef<string | null>(null);
+  const playbackCoordinatorRef = useRef<VoicePlaybackCoordinator | null>(null);
+  if (!playbackCoordinatorRef.current) {
+    playbackCoordinatorRef.current = new VoicePlaybackCoordinator();
+  }
 
   const conversationId = conversation?.conversationId ?? null;
   const tailMessageId = messages.length > 0 ? messages[messages.length - 1].id : null;
 
   useEffect(() => {
+    playbackCoordinatorRef.current?.stopAll();
     setDraft('');
     setIsSharePopupOpen(false);
     setIsSharedMapOpen(false);
@@ -190,6 +219,13 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     setLocationShareEndedNotice(null);
     setPendingConfirm(null);
   }, [conversationId]);
+
+  useEffect(() => {
+    const coordinator = playbackCoordinatorRef.current;
+    return () => {
+      coordinator?.stopAll();
+    };
+  }, []);
 
   useEffect(() => {
     if (!isChatMenuOpen && !activeMessageId) return;
@@ -265,6 +301,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   }, [isSharedMapOpen]);
 
   const openSharedMap = () => {
+    playbackCoordinatorRef.current?.stopAll();
     const existingState =
       window.history.state && typeof window.history.state === 'object'
         ? window.history.state as Record<string, unknown>
@@ -442,7 +479,18 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   );
 
   const trimmedLength = draft.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '').length;
+  const composerActionMode = getComposerActionMode(draft);
   const canSubmit = canCompose && !isSending && trimmedLength > 0 && trimmedLength <= MESSAGE_MAX_LENGTH;
+
+  const voiceController = useVoiceComposerController({
+    conversationId,
+    canCompose,
+    replyToMessageId: replyTarget?.id ?? null,
+    onClearReply: () => setReplyTarget(null),
+    onSendVoiceMessage,
+  });
+  const isVoiceBarActive =
+    voiceController.phase !== 'idle' && voiceController.phase !== 'permission_denied';
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -941,7 +989,16 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             : 'w3d-chat-bubble-received bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-md'
                         }`}
                       >
-                        {isOwn ? (
+                        {message.messageType === 'voice' ? (
+                          <VoiceMessageBubble
+                            message={message}
+                            isOwn={isOwn}
+                            formattedTime={formatMessageTime(message.createdAt)}
+                            fullTimestampLabel={formatMessageTimestampLabel(message.createdAt)}
+                            coordinator={playbackCoordinatorRef.current}
+                            resolvePlaybackUrl={onResolveVoiceUrl}
+                          />
+                        ) : isOwn ? (
                           <>
                             <div className="text-[15px] leading-5 whitespace-pre-wrap break-words">
                               {message.body}
@@ -991,7 +1048,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             data-testid="message-actions"
                           >
                             <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => handleReply(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
-                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => void handleCopyMessage(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800" data-testid={`copy-message-${message.id}`}><Copy className="w-3.5 h-3.5" />Copy</button>
+                            {message.messageType !== 'voice' && (
+                              <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => void handleCopyMessage(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800" data-testid={`copy-message-${message.id}`}><Copy className="w-3.5 h-3.5" />Copy</button>
+                            )}
                             <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: false }); }} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
                             <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: true }); }} className="w3d-menu-item w3d-menu-item-danger px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
                           </div>
@@ -1010,10 +1069,18 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         {replyTarget && (
           <div className="w3d-card mb-2 px-3 py-2 rounded-2xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200 dark:border-blue-900 flex items-center gap-2">
             <Reply className="w3d-accent-icon w-4 h-4 text-blue-500 shrink-0" />
-            <div className="min-w-0 flex-1"><p className="w3d-accent-link text-[10px] font-semibold text-blue-600 dark:text-blue-400">Replying to {replyTarget.senderId === currentUserId ? 'yourself' : peerTitle}</p><p className="w3d-muted text-xs truncate text-slate-600 dark:text-slate-300">{replyTarget.body}</p></div>
+            <div className="min-w-0 flex-1">
+              <p className="w3d-accent-link text-[10px] font-semibold text-blue-600 dark:text-blue-400">Replying to {replyTarget.senderId === currentUserId ? 'yourself' : peerTitle}</p>
+              <p className="w3d-muted text-xs truncate text-slate-600 dark:text-slate-300">
+                {replyTarget.messageType === 'voice'
+                  ? `Voice message${replyTarget.mediaDurationMs ? ` (${formatVoiceDuration(replyTarget.mediaDurationMs)})` : ''}`
+                  : replyTarget.body}
+              </p>
+            </div>
             <button type="button" aria-label="Cancel reply" onClick={() => setReplyTarget(null)} className="w3d-btn-ghost p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800"><X className="w-4 h-4" /></button>
           </div>
         )}
+        {!isVoiceBarActive && <VoiceComposerBar controller={voiceController} />}
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && !isMapPopup && (
             <div ref={sharePopupContainerRef} className="relative shrink-0 flex flex-col items-center gap-0.5">
@@ -1184,38 +1251,63 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </div>
           )}
 
-          <div className="min-w-0 flex-1 flex items-center gap-2">
-          <label htmlFor={isMapPopup ? `${inputId}-map-popup` : inputId} className="sr-only">
-            Message
-          </label>
-          <input
-            ref={messageInputRef}
-            id={isMapPopup ? `${inputId}-map-popup` : inputId}
-            type="text"
-            value={draft}
-            maxLength={MESSAGE_MAX_LENGTH}
-            disabled={!canCompose}
-            onChange={(event) => setDraft(event.target.value)}
-            placeholder={
-              !conversation
-                ? 'Select a conversation to send a message'
-                : !isAuthorizedConnection
-                  ? 'Sending is disabled because you are no longer friends'
-                  : `Message @${conversation.peerUsername}`
-            }
-            autoComplete="off"
-            className="w3d-input w-full min-w-0 min-h-[42px] px-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
-          />
-          <button
-            type="submit"
-            onPointerDown={(event) => event.preventDefault()}
-            disabled={!canSubmit}
-            aria-label="Send message"
-            className="w3d-btn-primary w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-100 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
-          >
-            <Send className="w-4 h-4" />
-          </button>
-          </div>
+          {isVoiceBarActive ? (
+            <div className="min-w-0 flex-1">
+              <VoiceComposerBar controller={voiceController} />
+            </div>
+          ) : (
+            <div className="min-w-0 flex-1 flex items-center gap-2">
+              <label htmlFor={isMapPopup ? `${inputId}-map-popup` : inputId} className="sr-only">
+                Message
+              </label>
+              <input
+                ref={messageInputRef}
+                id={isMapPopup ? `${inputId}-map-popup` : inputId}
+                type="text"
+                value={draft}
+                maxLength={MESSAGE_MAX_LENGTH}
+                disabled={!canCompose}
+                onChange={(event) => setDraft(event.target.value)}
+                placeholder={
+                  !conversation
+                    ? 'Select a conversation to send a message'
+                    : !isAuthorizedConnection
+                      ? 'Sending is disabled because you are no longer friends'
+                      : `Message @${conversation.peerUsername}`
+                }
+                autoComplete="off"
+                className="w3d-input w-full min-w-0 min-h-[42px] px-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
+              />
+              {composerActionMode === 'send' ? (
+                <button
+                  type="submit"
+                  onPointerDown={(event) => event.preventDefault()}
+                  disabled={!canSubmit}
+                  aria-label="Send message"
+                  data-testid="composer-send-btn"
+                  className="w3d-btn-primary w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-100 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canCompose || isSending || !onSendVoiceMessage}
+                  onPointerDown={voiceController.handleMicPointerDown}
+                  onPointerMove={voiceController.handleMicPointerMove}
+                  onPointerUp={voiceController.handleMicPointerUp}
+                  onPointerCancel={voiceController.handleMicPointerCancel}
+                  onKeyDown={voiceController.handleMicKeyDown}
+                  aria-label="Record voice message"
+                  title="Hold or tap to record voice message"
+                  data-testid="composer-mic-btn"
+                  className="w3d-btn-primary touch-none select-none w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
+                >
+                  <Mic className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          )}
         </form>
       </div>
     </section>

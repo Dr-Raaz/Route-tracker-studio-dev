@@ -1,7 +1,8 @@
 import React, { useLayoutEffect, useRef } from 'react';
-import { Loader2, MapPin, MessageCircle, ShieldCheck, UsersRound, X } from 'lucide-react';
+import { Loader2, MapPin, MessageCircle, Mic, ShieldCheck, UsersRound, X } from 'lucide-react';
 import type { AuthState } from '../../services/auth/authState';
 import type { ChatMessage, ConversationListItem } from '../../services/chat/chatService';
+import type { CapturedVoiceRecording } from '../../services/chat/voiceAudioLogic';
 import type { FriendListItem } from '../../services/friends/friendsService';
 import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
 import type { FamilyPeerRelationship } from '../../services/family/familyLogic';
@@ -9,6 +10,7 @@ import type { ThemeMode } from '../../types/settings';
 import type { SharedLocationState } from '../../hooks/useSharedLocation';
 import { formatDateShort } from '../../utils/format';
 import { ConversationScreen } from './ConversationScreen';
+import type { VoiceSendResult } from './VoiceComposerBar';
 import {
   getActiveLocationShareSessionByPeer,
   getChatAccessState,
@@ -47,6 +49,15 @@ export interface ChatScreenProps {
   ) => Promise<string | null>;
   onLoadOlderMessages: () => Promise<void>;
   onSendMessage: (body: string, replyToMessageId?: string | null) => Promise<boolean>;
+  onSendVoiceMessage?: (
+    recording: CapturedVoiceRecording,
+    options?: {
+      mediaPath?: string | null;
+      replyToMessageId?: string | null;
+      onProgress?: (percent: number) => void;
+    }
+  ) => Promise<VoiceSendResult>;
+  onResolveVoiceUrl?: (mediaPath: string, forceRefresh?: boolean) => Promise<string>;
   onDeleteMessage: (messageId: string, forBoth: boolean) => Promise<boolean>;
   onDeleteConversation: (forBoth: boolean) => Promise<boolean>;
   onSetConversationMute: (mutedUntil: string | null) => Promise<boolean>;
@@ -135,6 +146,8 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   onOpenConversationWithPeer,
   onLoadOlderMessages,
   onSendMessage,
+  onSendVoiceMessage,
+  onResolveVoiceUrl,
   onDeleteMessage,
   onDeleteConversation,
   onSetConversationMute,
@@ -427,6 +440,8 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                             conv.lastMessageCreatedAt ?? conv.createdAt
                           );
                           const peerPresence = isAuthorizedConnection ? presenceByUserId[conv.peerUserId] : undefined;
+                          const isVoicePreview =
+                            conv.lastMessageType === 'voice' || conv.lastMessageBody === 'Voice message';
                           const preview = conv.lastMessageBody
                             ? conv.lastMessageSenderId === currentUserId
                               ? `You: ${conv.lastMessageBody}`
@@ -483,8 +498,9 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                   <p className="w3d-muted text-[11px] text-slate-500 dark:text-slate-400 truncate">
                                     @{conv.peerUsername}{peerPresence ? ` · ${peerPresence.isOnline ? 'Active now' : formatLastSeen(peerPresence.lastSeenAt)}` : ''}
                                   </p>
-                                  <p className="w3d-muted mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
-                                    {preview}
+                                  <p className="w3d-muted mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate flex items-center gap-1">
+                                    {isVoicePreview && <Mic className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                                    <span className="truncate">{preview}</span>
                                   </p>
                                 </div>
                                 <div className="flex flex-col items-end gap-1.5 shrink-0">
@@ -576,6 +592,8 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
               locationShareError={locationShareError}
               onLoadOlder={onLoadOlderMessages}
               onSendMessage={onSendMessage}
+              onSendVoiceMessage={onSendVoiceMessage}
+              onResolveVoiceUrl={onResolveVoiceUrl}
               onDeleteMessage={onDeleteMessage}
               onDeleteConversation={onDeleteConversation}
               onSetConversationMute={onSetConversationMute}
