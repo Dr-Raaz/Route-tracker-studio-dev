@@ -475,12 +475,14 @@ export function useVideoComposerController({
 
   const switchCamera = async () => {
     const active = sessionRef.current;
-    if (!active) {
-      setFacingMode((prev) => (prev === 'user' ? 'environment' : 'user'));
-      return;
+    if (!active) return;
+    try {
+      const nextFacing = await active.switchCamera();
+      setFacingMode(nextFacing);
+      setErrorMessage(null);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Could not switch camera. The current camera is still active.');
     }
-    const nextFacing = await active.switchCamera();
-    setFacingMode(nextFacing);
   };
 
   const stopLockedRecording = async () => {
@@ -666,7 +668,7 @@ export const VideoComposerBar: React.FC<VideoComposerBarProps> = ({ controller }
     return (
       <div className="relative flex flex-col">
         {/* Square 1:1 live camera preview HUD */}
-        <div className="mb-2 flex justify-center">
+        <div className="relative z-20 mb-2 flex justify-center -translate-y-24 sm:-translate-y-28">
           <div
             className="w3d-video-live-frame relative w-44 h-44 sm:w-52 sm:h-52 aspect-square rounded-2xl overflow-hidden bg-slate-950 border-2 border-white/80 dark:border-white/15 shadow-xl"
             data-testid="video-live-preview-box"
@@ -683,6 +685,11 @@ export const VideoComposerBar: React.FC<VideoComposerBarProps> = ({ controller }
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-white/80 bg-slate-900/90">
                 <Camera className="w-6 h-6 text-white/70" />
                 <span className="text-[11px] font-medium">Camera preview</span>
+              </div>
+            )}
+            {errorMessage && (
+              <div className="absolute bottom-2 left-2 right-2 z-10 rounded-lg bg-rose-950/85 px-2 py-1 text-[10px] leading-tight text-white shadow-lg" role="status">
+                {errorMessage}
               </div>
             )}
             <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-2 pointer-events-none">
