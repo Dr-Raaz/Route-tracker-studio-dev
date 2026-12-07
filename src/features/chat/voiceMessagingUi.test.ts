@@ -79,8 +79,8 @@ function makeController(overrides: Partial<VoiceComposerController> = {}): Voice
     handleMicPointerCancel: () => undefined,
     handleMicKeyDown: () => undefined,
     stopLockedRecording: async () => undefined,
+    sendLockedRecording: async () => undefined,
     cancelActiveRecording: async () => undefined,
-    lockRecording: () => undefined,
     togglePreviewPlayback: () => undefined,
     discardRecording: () => undefined,
     sendOrRetryVoice: async () => undefined,
@@ -182,7 +182,9 @@ test('VoiceComposerBar renders hold, locked, preview, uploading, upload_failed, 
   );
   assert.ok(holdHtml.includes('data-testid="voice-recording-hold-bar"'));
   assert.ok(holdHtml.includes('0:03'));
-  assert.ok(holdHtml.includes('data-testid="voice-lock-btn"'));
+  assert.ok(holdHtml.includes('Hold · ← cancel · ↑ lock'));
+  assert.ok(!holdHtml.includes('data-testid="voice-lock-btn"'));
+  assert.ok(!holdHtml.includes('data-testid="voice-cancel-btn"'));
 
   const lockedHtml = renderToStaticMarkup(
     React.createElement(VoiceComposerBar, {
@@ -192,6 +194,7 @@ test('VoiceComposerBar renders hold, locked, preview, uploading, upload_failed, 
   assert.ok(lockedHtml.includes('data-testid="voice-recording-locked-bar"'));
   assert.ok(lockedHtml.includes('data-testid="voice-stop-btn"'));
   assert.ok(lockedHtml.includes('data-testid="voice-cancel-btn"'));
+  assert.ok(lockedHtml.includes('data-testid="voice-locked-send-btn"'));
 
   const previewHtml = renderToStaticMarkup(
     React.createElement(VoiceComposerBar, {
