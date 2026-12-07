@@ -660,20 +660,32 @@ export const VoiceComposerBar: React.FC<VoiceComposerBarProps> = ({ controller }
         </div>
 
         {!isLocked ? (
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 shrink-0" data-testid="voice-gesture-targets">
             <span
-              className={`text-[11px] font-medium transition-colors ${
+              aria-label="Swipe left to delete"
+              title="Swipe left to delete"
+              data-testid="voice-swipe-cancel-icon"
+              className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
                 dragHint === 'cancel'
-                  ? 'text-rose-600 dark:text-rose-300 font-semibold'
-                  : 'w3d-muted text-slate-500 dark:text-slate-400'
+                  ? 'bg-rose-100 dark:bg-rose-950 text-rose-600 dark:text-rose-300 ring-2 ring-rose-400/70'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
               }`}
-              data-testid="voice-slide-hint"
             >
-              {dragHint === 'cancel'
-                ? 'Release to cancel'
-                : dragHint === 'lock'
-                  ? 'Release to lock'
-                  : 'Hold · ← cancel · ↑ lock'}
+              <span className="text-[10px] font-bold mr-0.5">←</span>
+              <Trash2 className="w-3.5 h-3.5" />
+            </span>
+            <span
+              aria-label="Swipe up to lock"
+              title="Swipe up to lock"
+              data-testid="voice-swipe-lock-icon"
+              className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
+                dragHint === 'lock'
+                  ? 'bg-blue-100 dark:bg-blue-950 text-blue-600 dark:text-blue-300 ring-2 ring-blue-400/70'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <span className="text-[10px] font-bold">↑</span>
+              <Lock className="w-3.5 h-3.5" />
             </span>
           </div>
         ) : (
