@@ -182,7 +182,9 @@ test('VoiceComposerBar renders hold, locked, preview, uploading, upload_failed, 
   );
   assert.ok(holdHtml.includes('data-testid="voice-recording-hold-bar"'));
   assert.ok(holdHtml.includes('0:03'));
-  assert.ok(holdHtml.includes('Hold · ← cancel · ↑ lock'));
+  assert.ok(holdHtml.includes('data-testid="voice-gesture-targets"'));
+  assert.ok(holdHtml.includes('data-testid="voice-swipe-cancel-icon"'));
+  assert.ok(holdHtml.includes('data-testid="voice-swipe-lock-icon"'));
   assert.ok(!holdHtml.includes('data-testid="voice-lock-btn"'));
   assert.ok(!holdHtml.includes('data-testid="voice-cancel-btn"'));
 
