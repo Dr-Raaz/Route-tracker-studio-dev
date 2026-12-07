@@ -418,9 +418,10 @@ async function acquireCameraOnlyStream(
     throw new VideoCaptureError('Camera switching is unavailable on this device.', 'VIDEO_UNSUPPORTED', 'unsupported');
   }
 
+  // Require the requested lens. An ideal facingMode can silently return the
+  // same camera, which makes the switch control appear to work while it does not.
   const attempts: MediaStreamConstraints[] = [
     { video: { facingMode: { exact: facingMode }, width: { ideal: 720 }, height: { ideal: 720 } }, audio: false },
-    { video: { facingMode: { ideal: facingMode } }, audio: false },
   ];
   let lastError: unknown = null;
   for (const constraints of attempts) {
