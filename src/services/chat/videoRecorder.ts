@@ -24,8 +24,29 @@ export interface VideoPermissionResult {
   hasCamera: boolean;
   hasFrontCamera: boolean;
   hasRearCamera: boolean;
+  hasMicrophone?: boolean;
+  cameraGranted?: boolean;
+  microphoneGranted?: boolean;
+  modifyAudioSettingsGranted?: boolean;
+  code?: string;
   message?: string;
 }
+
+export type VideoCaptureFailureCode =
+  | 'ANDROID_PERMISSION_DENIED'
+  | 'WEBVIEW_PERMISSION_DENIED'
+  | 'CAMERA_UNAVAILABLE'
+  | 'MICROPHONE_UNAVAILABLE'
+  | 'DEVICE_BUSY'
+  | 'RECORDING_INTERRUPTED'
+  | 'VIDEO_UNSUPPORTED'
+  | 'RECORDER_INIT_FAILED'
+  | 'VIDEO_STREAM_ERROR'
+  | 'RECORDING_CLOSED'
+  | 'STOP_TIMEOUT'
+  | 'INVALID_VIDEO_RECORDING'
+  | 'INVALID_VIDEO_HEADER'
+  | 'VIDEO_RECORD_ERROR';
 
 interface WaylineVideoPluginBridge {
   checkPermission(): Promise<VideoPermissionResult>;
@@ -125,7 +146,183 @@ function stopMediaStreamTracks(stream: MediaStream | null): void {
   }
 }
 
-async function acquireCameraAndMicStream(facingMode: VideoFacingMode): Promise<MediaStream> {
+export function classifyAndroidPermissionFailure(result: VideoPermissionResult): {
+  code: VideoCaptureFailureCode;
+  state: VideoPermissionState;
+  message: string;
+} {
+  if (result.hasCamera === false) {
+    return {
+      code: 'CAMERA_UNAVAILABLE',
+      state: 'unsupported',
+      message: 'No usable camera was found on this device.',
+    };
+  }
+  if (result.hasMicrophone === false) {
+    return {
+      code: 'MICROPHONE_UNAVAILABLE',
+      state: 'unsupported',
+      message: 'No usable microphone was found on this device.',
+    };
+  }
+  if (result.state === 'unsupported') {
+    return {
+      code: 'VIDEO_UNSUPPORTED',
+      state: 'unsupported',
+      message: 'Camera and microphone hardware are unavailable on this device.',
+    };
+  }
+
+  const missingCamera = result.cameraGranted === false;
+  const missingMic = result.microphoneGranted === false;
+  const targetLabel =
+    missingCamera && !missingMic
+      ? 'Camera'
+      : !missingCamera && missingMic
+        ? 'Microphone'
+        : 'Camera and microphone';
+
+  if (result.state === 'permanently_denied') {
+    return {
+      code: 'ANDROID_PERMISSION_DENIED',
+      state: 'permanently_denied',
+      message: `${targetLabel} access is turned off in Android settings. Open App Settings to enable it.`,
+    };
+  }
+
+  return {
+    code: 'ANDROID_PERMISSION_DENIED',
+    state: 'denied',
+    message: `${targetLabel} permission was denied on Android. Allow access to record video messages.`,
+  };
+}
+
+export function classifyVideoCaptureFailure(params: {
+  isAndroidNative: boolean;
+  androidPermissionsGranted?: boolean;
+  hasCamera?: boolean;
+  hasMicrophone?: boolean;
+  availableVideoInputs?: number;
+  availableAudioInputs?: number;
+  error?: unknown;
+}): {
+  code: VideoCaptureFailureCode;
+  message: string;
+  permissionState?: VideoPermissionState;
+} {
+  const errName =
+    params.error && typeof params.error === 'object' && 'name' in params.error
+      ? String((params.error as { name?: unknown }).name ?? '')
+      : '';
+  const errMessage =
+    params.error instanceof Error
+      ? params.error.message
+      : params.error && typeof params.error === 'object' && 'message' in params.error
+        ? String((params.error as { message?: unknown }).message ?? '')
+        : '';
+
+  if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+    if (params.isAndroidNative) {
+      if (params.androidPermissionsGranted) {
+        return {
+          code: 'WEBVIEW_PERMISSION_DENIED',
+          permissionState: 'denied',
+          message:
+            'Android WebView blocked camera or microphone access. Reopen ChaTrack or update Android System WebView and try again.',
+        };
+      }
+      return {
+        code: 'ANDROID_PERMISSION_DENIED',
+        permissionState: 'denied',
+        message: 'Camera and microphone permission is required in Android to record video messages.',
+      };
+    }
+    return {
+      code: 'WEBVIEW_PERMISSION_DENIED',
+      permissionState: 'denied',
+      message: 'Camera and microphone access was blocked by your browser or WebView. Allow access and try again.',
+    };
+  }
+
+  if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+    if (
+      params.hasMicrophone === false ||
+      params.availableAudioInputs === 0 ||
+      (/audio|microphone|mic/i.test(errMessage) && !/camera|video/i.test(errMessage))
+    ) {
+      return {
+        code: 'MICROPHONE_UNAVAILABLE',
+        permissionState: 'unsupported',
+        message: 'Microphone is unavailable on this device. Connect or enable a microphone to record video messages.',
+      };
+    }
+    if (params.hasCamera === false || params.availableVideoInputs === 0) {
+      return {
+        code: 'CAMERA_UNAVAILABLE',
+        permissionState: 'unsupported',
+        message: 'No camera was found on this device.',
+      };
+    }
+    return {
+      code: 'CAMERA_UNAVAILABLE',
+      permissionState: 'unsupported',
+      message: 'Camera or microphone device could not be found.',
+    };
+  }
+
+  if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+    if (/audio|microphone|mic/i.test(errMessage) && !/camera|video/i.test(errMessage)) {
+      return {
+        code: 'MICROPHONE_UNAVAILABLE',
+        message: 'Your microphone is currently unavailable or in use by another app.',
+      };
+    }
+    return {
+      code: 'DEVICE_BUSY',
+      message: 'Your camera is currently unavailable or in use by another app.',
+    };
+  }
+
+  if (errName === 'AbortError') {
+    return {
+      code: 'RECORDING_INTERRUPTED',
+      message: 'Camera or microphone initialization was interrupted.',
+    };
+  }
+
+  return {
+    code: 'VIDEO_STREAM_ERROR',
+    message: errMessage || 'Unable to access camera and microphone.',
+  };
+}
+
+async function detectAvailableMediaInputCounts(): Promise<{
+  availableVideoInputs?: number;
+  availableAudioInputs?: number;
+}> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
+    return {};
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return {
+      availableVideoInputs: devices.filter((d) => d.kind === 'videoinput').length,
+      availableAudioInputs: devices.filter((d) => d.kind === 'audioinput').length,
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function acquireCameraAndMicStream(
+  facingMode: VideoFacingMode,
+  context: {
+    androidNative: boolean;
+    androidPermissionsGranted: boolean;
+    hasCamera?: boolean;
+    hasMicrophone?: boolean;
+  }
+): Promise<MediaStream> {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     throw new VideoCaptureError(
       'Camera video recording is unavailable in this browser or device.',
@@ -173,55 +370,66 @@ async function acquireCameraAndMicStream(facingMode: VideoFacingMode): Promise<M
     } catch (err) {
       lastError = err;
       const errName = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
-      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-        throw new VideoCaptureError(
-          'Camera and microphone access is blocked. Allow permission to record video messages.',
-          'PERMISSION_DENIED',
-          'denied'
-        );
-      }
-      if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
-        throw new VideoCaptureError(
-          'No camera or microphone device was found on this device.',
-          'VIDEO_UNSUPPORTED',
-          'unsupported'
-        );
-      }
-      if (errName === 'NotReadableError' || errName === 'TrackStartError') {
-        throw new VideoCaptureError(
-          'Your camera or microphone is currently in use by another app.',
-          'DEVICE_BUSY'
-        );
+      if (
+        errName === 'NotAllowedError' ||
+        errName === 'PermissionDeniedError' ||
+        errName === 'NotFoundError' ||
+        errName === 'DevicesNotFoundError' ||
+        errName === 'NotReadableError' ||
+        errName === 'TrackStartError' ||
+        errName === 'AbortError'
+      ) {
+        const counts =
+          errName === 'NotFoundError' || errName === 'DevicesNotFoundError'
+            ? await detectAvailableMediaInputCounts()
+            : {};
+        const classified = classifyVideoCaptureFailure({
+          isAndroidNative: context.androidNative,
+          androidPermissionsGranted: context.androidPermissionsGranted,
+          hasCamera: context.hasCamera,
+          hasMicrophone: context.hasMicrophone,
+          ...counts,
+          error: err,
+        });
+        throw new VideoCaptureError(classified.message, classified.code, classified.permissionState);
       }
     }
   }
 
-  const msg = lastError instanceof Error ? lastError.message : 'Unable to access camera and microphone.';
-  throw new VideoCaptureError(msg, 'VIDEO_STREAM_ERROR');
+  const classified = classifyVideoCaptureFailure({
+    isAndroidNative: context.androidNative,
+    androidPermissionsGranted: context.androidPermissionsGranted,
+    hasCamera: context.hasCamera,
+    hasMicrophone: context.hasMicrophone,
+    error: lastError,
+  });
+  throw new VideoCaptureError(classified.message, classified.code, classified.permissionState);
 }
 
 export async function ensureVideoCapturePermission(): Promise<VideoPermissionResult> {
   if (isAndroidNative()) {
     try {
       const current = await WaylineVideo.checkPermission();
-      if (current.state === 'unsupported' || !current.hasCamera) {
+      if (current.state === 'unsupported' || !current.hasCamera || current.hasMicrophone === false) {
+        const classified = classifyAndroidPermissionFailure(current);
         return {
           ...current,
           granted: false,
-          state: 'unsupported',
-          message: 'No usable camera was found on this device.',
+          state: classified.state,
+          code: classified.code,
+          message: classified.message,
         };
       }
       if (current.granted) return current;
       const requested = await WaylineVideo.requestPermission();
       if (requested.granted) return requested;
+      const classified = classifyAndroidPermissionFailure(requested);
       return {
         ...requested,
         granted: false,
-        message:
-          requested.state === 'permanently_denied'
-            ? 'Camera and microphone access are turned off in Android settings. Open App Settings to enable them.'
-            : 'Camera and microphone permission is required to record video messages.',
+        state: classified.state,
+        code: classified.code,
+        message: classified.message,
       };
     } catch {
       return {
@@ -230,6 +438,7 @@ export async function ensureVideoCapturePermission(): Promise<VideoPermissionRes
         hasCamera: false,
         hasFrontCamera: false,
         hasRearCamera: false,
+        code: 'ANDROID_PERMISSION_DENIED',
         message: 'Could not verify Android camera and microphone permissions.',
       };
     }
@@ -242,6 +451,7 @@ export async function ensureVideoCapturePermission(): Promise<VideoPermissionRes
       hasCamera: false,
       hasFrontCamera: false,
       hasRearCamera: false,
+      code: 'VIDEO_UNSUPPORTED',
       message: 'Camera video recording is unavailable in this browser.',
     };
   }
@@ -252,6 +462,7 @@ export async function ensureVideoCapturePermission(): Promise<VideoPermissionRes
     hasCamera: true,
     hasFrontCamera: true,
     hasRearCamera: false,
+    hasMicrophone: true,
   };
 }
 
@@ -269,17 +480,23 @@ export async function startVideoRecordingSession(
   callbacks: VideoRecorderCallbacks = {},
   initialFacingMode: VideoFacingMode = 'user'
 ): Promise<VideoRecorderSession> {
+  const androidNative = isAndroidNative();
   const perm = await ensureVideoCapturePermission();
   if (!perm.granted) {
     throw new VideoCaptureError(
       perm.message ?? 'Camera and microphone permission is required.',
-      perm.state === 'unsupported' ? 'VIDEO_UNSUPPORTED' : 'PERMISSION_DENIED',
+      perm.code ?? (perm.state === 'unsupported' ? 'VIDEO_UNSUPPORTED' : androidNative ? 'ANDROID_PERMISSION_DENIED' : 'WEBVIEW_PERMISSION_DENIED'),
       perm.state
     );
   }
 
   let facingMode: VideoFacingMode = initialFacingMode;
-  let stream = await acquireCameraAndMicStream(facingMode);
+  let stream = await acquireCameraAndMicStream(facingMode, {
+    androidNative,
+    androidPermissionsGranted: androidNative && perm.granted,
+    hasCamera: perm.hasCamera,
+    hasMicrophone: perm.hasMicrophone,
+  });
   let hasMultipleCameras = Boolean(perm.hasFrontCamera && perm.hasRearCamera);
 
   try {
@@ -447,7 +664,12 @@ export async function startVideoRecordingSession(
       // updates preferred facingMode for next capture, and attempts live replaceTrack if supported.
       const nextFacing: VideoFacingMode = facingMode === 'user' ? 'environment' : 'user';
       try {
-        const nextStream = await acquireCameraAndMicStream(nextFacing);
+        const nextStream = await acquireCameraAndMicStream(nextFacing, {
+          androidNative,
+          androidPermissionsGranted: androidNative && perm.granted,
+          hasCamera: perm.hasCamera,
+          hasMicrophone: perm.hasMicrophone,
+        });
         const oldStream = stream;
         facingMode = nextFacing;
         stream = nextStream;

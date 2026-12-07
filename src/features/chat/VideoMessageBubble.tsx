@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertCircle,
   Check,
   CheckCheck,
   Loader2,
@@ -8,6 +9,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Trash2,
   Video,
   X,
 } from 'lucide-react';
@@ -22,6 +24,8 @@ export interface VideoMessageBubbleProps {
   fullTimestampLabel: string;
   coordinator?: VoicePlaybackCoordinator | null;
   resolvePlaybackUrl?: (mediaPath: string, forceRefresh?: boolean) => Promise<string>;
+  onRetryUpload?: (messageId: string) => void;
+  onDiscardFailedUpload?: (messageId: string) => void;
 }
 
 export const VideoMessageBubble: React.FC<VideoMessageBubbleProps> = ({
@@ -31,6 +35,8 @@ export const VideoMessageBubble: React.FC<VideoMessageBubbleProps> = ({
   fullTimestampLabel,
   coordinator = null,
   resolvePlaybackUrl,
+  onRetryUpload,
+  onDiscardFailedUpload,
 }) => {
   const initialDurationMs = Math.max(0, message.mediaDurationMs ?? 0);
 
@@ -104,7 +110,7 @@ export const VideoMessageBubble: React.FC<VideoMessageBubbleProps> = ({
 
   // Lazy-fetch signed URL once bubble enters viewport so the square thumbnail shows the actual video frame
   useEffect(() => {
-    if (!message.mediaPath || !resolvePlaybackUrl || videoUrl) return;
+    if (message.localUploadStatus || !message.mediaPath || !resolvePlaybackUrl || videoUrl) return;
     if (typeof IntersectionObserver === 'undefined') return;
     const node = containerRef.current;
     if (!node) return;
@@ -127,7 +133,7 @@ export const VideoMessageBubble: React.FC<VideoMessageBubbleProps> = ({
         observer.disconnect();
       }
     };
-  }, [ensurePlaybackUrl, message.mediaPath, resolvePlaybackUrl, videoUrl]);
+  }, [ensurePlaybackUrl, message.localUploadStatus, message.mediaPath, resolvePlaybackUrl, videoUrl]);
 
   useEffect(() => {
     if (!isExpanded) return;
@@ -231,21 +237,37 @@ export const VideoMessageBubble: React.FC<VideoMessageBubbleProps> = ({
   };
 
   const effectiveDurationMs = Math.max(durationMs, 1);
+  const uploadStatus = message.localUploadStatus;
+  const uploadProgressPct = Math.max(0, Math.min(100, Math.round(message.localUploadProgress ?? 0)));
+  const isOptimisticUpload =
+    uploadStatus === 'uploading' || uploadStatus === 'sending' || uploadStatus === 'failed';
 
   return (
     <div
       ref={containerRef}
       className="w3d-video-bubble select-none"
       data-testid={`video-message-bubble-${message.id}`}
+      data-upload-status={uploadStatus ?? undefined}
       onPointerDown={(event) => event.stopPropagation()}
     >
       {/* Square 1:1 rounded-square viewport (never circular) */}
       <div
-        className="w3d-video-frame relative w-[216px] sm:w-[244px] aspect-square rounded-2xl overflow-hidden bg-slate-950 cursor-pointer group"
+        className={`w3d-video-frame relative w-[216px] sm:w-[244px] aspect-square rounded-2xl overflow-hidden bg-slate-950 ${
+          isOptimisticUpload ? '' : 'cursor-pointer group'
+        }`}
         data-testid={`video-square-frame-${message.id}`}
-        onClick={playbackError ? handleRetry : handleTogglePlay}
+        onClick={isOptimisticUpload ? undefined : playbackError ? handleRetry : handleTogglePlay}
       >
-        {videoUrl ? (
+        {isOptimisticUpload && message.localPreviewUrl ? (
+          <video
+            src={message.localPreviewUrl}
+            muted
+            playsInline
+            preload="metadata"
+            data-testid={`video-local-preview-${message.id}`}
+            className="w-full h-full object-cover"
+          />
+        ) : !isOptimisticUpload && videoUrl ? (
           <video
             ref={inlineVideoRef}
             src={videoUrl}
@@ -306,57 +328,148 @@ export const VideoMessageBubble: React.FC<VideoMessageBubbleProps> = ({
           </div>
         )}
 
-        {/* Top-right expand button for viewing full uncropped original aspect ratio */}
-        <button
-          type="button"
-          onClick={(event) => void handleOpenExpanded(event)}
-          aria-label="Expand video"
-          data-testid={`video-expand-btn-${message.id}`}
-          className="w3d-video-overlay-btn absolute top-2 right-2 z-10 w-8 h-8 rounded-xl bg-slate-950/65 hover:bg-slate-950/85 text-white flex items-center justify-center backdrop-blur-sm transition-colors"
-        >
-          <Maximize2 className="w-3.5 h-3.5" />
-        </button>
+        {(uploadStatus === 'uploading' || uploadStatus === 'sending') ? (
+          <div
+            className="absolute inset-0 z-10 bg-slate-950/55 flex flex-col justify-between p-2.5 text-white"
+            data-testid="video-upload-overlay"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="px-2 py-0.5 rounded-lg bg-slate-950/75 text-[11px] font-medium tabular-nums">
+                {formatVideoDuration(effectiveDurationMs)}
+              </span>
+              <span
+                className="px-2 py-0.5 rounded-lg bg-slate-950/75 text-[11px] font-semibold tabular-nums"
+                data-testid="video-upload-status"
+              >
+                {uploadStatus === 'sending' ? 'Sending…' : `${uploadProgressPct}%`}
+              </span>
+            </div>
 
-        {/* Centered Play / Pause / Retry overlay */}
-        <button
-          type="button"
-          onClick={playbackError ? handleRetry : handleTogglePlay}
-          aria-label={
-            playbackError
-              ? 'Retry video playback'
-              : isPlaying
-                ? 'Pause video message'
-                : 'Play video message'
-          }
-          data-testid={playbackError ? 'video-retry-btn' : 'video-play-btn'}
-          className={`w3d-video-play-btn absolute inset-0 m-auto z-10 w-12 h-12 rounded-2xl bg-slate-950/65 hover:bg-slate-950/85 text-white flex items-center justify-center backdrop-blur-sm transition-all active:scale-95 ${
-            isPlaying && !isLoadingVideo && !playbackError
-              ? 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-              : 'opacity-100'
-          }`}
-        >
-          {isLoadingVideo ? (
-            <Loader2 className="w-5 h-5 animate-spin" />
-          ) : playbackError ? (
-            <RotateCcw className="w-5 h-5" />
-          ) : isPlaying ? (
-            <Pause className="w-5 h-5 fill-current" />
-          ) : (
-            <Play className="w-5 h-5 fill-current translate-x-[1px]" />
-          )}
-        </button>
+            <div className="m-auto w-12 h-12 rounded-2xl bg-slate-950/75 flex items-center justify-center">
+              <Loader2 className="w-5 h-5 animate-spin text-white" />
+            </div>
 
-        {/* Bottom-left duration badge */}
-        <span
-          className="absolute bottom-2 left-2 z-10 px-2 py-0.5 rounded-lg bg-slate-950/70 text-white text-[11px] font-medium tabular-nums backdrop-blur-sm"
-          data-testid="video-duration-badge"
-        >
-          {playbackError
-            ? 'Tap retry'
-            : isPlaying || positionMs > 0
-              ? `${formatVideoDuration(positionMs)} / ${formatVideoDuration(effectiveDurationMs)}`
-              : formatVideoDuration(effectiveDurationMs)}
-        </span>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-medium">
+                <span>{uploadStatus === 'sending' ? 'Finalizing…' : 'Uploading video…'}</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-white/25 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-white transition-[width] duration-150"
+                  style={{ width: `${Math.max(8, uploadProgressPct)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        ) : uploadStatus === 'failed' ? (
+          <div
+            className="absolute inset-0 z-10 bg-slate-950/75 flex flex-col justify-between p-2.5 text-white"
+            data-testid="video-upload-failed-overlay"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="px-2 py-0.5 rounded-lg bg-slate-950/80 text-[11px] font-medium tabular-nums">
+                {formatVideoDuration(effectiveDurationMs)}
+              </span>
+              {onDiscardFailedUpload && (
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onDiscardFailedUpload(message.id);
+                  }}
+                  aria-label="Remove failed video message"
+                  data-testid="video-bubble-discard-btn"
+                  className="w3d-video-overlay-btn w-8 h-8 rounded-xl bg-black/55 hover:bg-black/75 text-white flex items-center justify-center transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="my-auto flex flex-col items-center text-center gap-2 px-2">
+              <AlertCircle className="w-6 h-6 text-rose-300" aria-hidden="true" />
+              <p
+                className="text-[11px] leading-snug text-white/95 line-clamp-2"
+                data-testid="video-upload-error"
+              >
+                {message.localUploadError || 'Video upload failed.'}
+              </p>
+              {onRetryUpload && (
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onRetryUpload(message.id);
+                  }}
+                  aria-label="Retry video upload"
+                  data-testid="video-bubble-retry-btn"
+                  className="w3d-video-play-btn px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shadow-sm"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Retry</span>
+                </button>
+              )}
+            </div>
+
+            <div className="text-[10px] text-white/75 text-center">
+              Tap Retry to send again
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Top-right expand button for viewing full uncropped original aspect ratio */}
+            <button
+              type="button"
+              onClick={(event) => void handleOpenExpanded(event)}
+              aria-label="Expand video"
+              data-testid={`video-expand-btn-${message.id}`}
+              className="w3d-video-overlay-btn absolute top-2 right-2 z-10 w-8 h-8 rounded-xl bg-slate-950/65 hover:bg-slate-950/85 text-white flex items-center justify-center backdrop-blur-sm transition-colors"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Centered Play / Pause / Retry overlay */}
+            <button
+              type="button"
+              onClick={playbackError ? handleRetry : handleTogglePlay}
+              aria-label={
+                playbackError
+                  ? 'Retry video playback'
+                  : isPlaying
+                    ? 'Pause video message'
+                    : 'Play video message'
+              }
+              data-testid={playbackError ? 'video-retry-btn' : 'video-play-btn'}
+              className={`w3d-video-play-btn absolute inset-0 m-auto z-10 w-12 h-12 rounded-2xl bg-slate-950/65 hover:bg-slate-950/85 text-white flex items-center justify-center backdrop-blur-sm transition-all active:scale-95 ${
+                isPlaying && !isLoadingVideo && !playbackError
+                  ? 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                  : 'opacity-100'
+              }`}
+            >
+              {isLoadingVideo ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : playbackError ? (
+                <RotateCcw className="w-5 h-5" />
+              ) : isPlaying ? (
+                <Pause className="w-5 h-5 fill-current" />
+              ) : (
+                <Play className="w-5 h-5 fill-current translate-x-[1px]" />
+              )}
+            </button>
+
+            {/* Bottom-left duration badge */}
+            <span
+              className="absolute bottom-2 left-2 z-10 px-2 py-0.5 rounded-lg bg-slate-950/70 text-white text-[11px] font-medium tabular-nums backdrop-blur-sm"
+              data-testid="video-duration-badge"
+            >
+              {playbackError
+                ? 'Tap retry'
+                : isPlaying || positionMs > 0
+                  ? `${formatVideoDuration(positionMs)} / ${formatVideoDuration(effectiveDurationMs)}`
+                  : formatVideoDuration(effectiveDurationMs)}
+            </span>
+          </>
+        )}
       </div>
 
       {/* Footer timestamp & delivery receipt cleanly separated below frame */}
@@ -368,7 +481,7 @@ export const VideoMessageBubble: React.FC<VideoMessageBubbleProps> = ({
         >
           {formattedTime}
         </time>
-        {isOwn && message.deliveryState && (
+        {isOwn && !isOptimisticUpload && message.deliveryState && (
           <span
             className={`inline-flex items-center ${message.deliveryState === 'read' ? 'w3d-accent-on-canvas text-blue-200' : 'text-white/75'}`}
             data-testid={`message-receipt-${message.id}`}

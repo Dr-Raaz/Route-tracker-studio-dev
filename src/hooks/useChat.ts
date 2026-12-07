@@ -59,6 +59,10 @@ import {
   applySentMessageToThread,
   EMPTY_THREAD_STATE,
   markConversationUnreadCleared,
+  reconcileOptimisticMediaMessage,
+  removeOptimisticMediaMessage,
+  updateOptimisticMediaMessage,
+  upsertOptimisticMediaMessage,
   type ConversationThreadState,
 } from '../features/chat/chatState';
 import {
@@ -121,6 +125,24 @@ export function useChat(
   const locationShareInFlightRef = useRef(false);
   const prevFriendsSignatureRef = useRef<string | null>(null);
   const selectedConversationRef = useRef<ConversationListItem | null>(null);
+  const mediaUploadSeqRef = useRef(0);
+  const pendingMediaUploadsRef = useRef<
+    Map<
+      string,
+      {
+        localId: string;
+        kind: 'voice' | 'video';
+        conversationId: string;
+        senderId: string;
+        generation: number;
+        recording: CapturedVoiceRecording | CapturedVideoRecording;
+        mediaPath: string | null;
+        replyToMessageId: string | null;
+        previewUrl: string | null;
+        inFlight: boolean;
+      }
+    >
+  >(new Map());
   const voiceUrlCacheRef = useRef<VoiceSignedUrlCache | null>(null);
   if (!voiceUrlCacheRef.current) {
     voiceUrlCacheRef.current = new VoiceSignedUrlCache();
@@ -129,6 +151,25 @@ export function useChat(
   if (!videoUrlCacheRef.current) {
     videoUrlCacheRef.current = new VideoSignedUrlCache();
   }
+
+  const revokeMediaUploadPreviewUrl = useCallback((previewUrl: string | null | undefined) => {
+    if (!previewUrl) return;
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try {
+        URL.revokeObjectURL(previewUrl);
+      } catch {
+        // ignore object URL revocation failures
+      }
+    }
+  }, []);
+
+  const clearAllPendingMediaUploads = useCallback(() => {
+    for (const entry of pendingMediaUploadsRef.current.values()) {
+      revokeMediaUploadPreviewUrl(entry.previewUrl);
+      entry.previewUrl = null;
+    }
+    pendingMediaUploadsRef.current.clear();
+  }, [revokeMediaUploadPreviewUrl]);
 
   selectedConversationIdRef.current = selectedConversationId;
   threadsByIdRef.current = threadsById;
@@ -237,9 +278,16 @@ export function useChat(
     [activeUserId, eligible]
   );
 
+  useEffect(() => {
+    return () => {
+      clearAllPendingMediaUploads();
+    };
+  }, [clearAllPendingMediaUploads]);
+
   // Reset and load conversations & location-sharing sessions when auth user changes
   useEffect(() => {
     generationRef.current += 1;
+    clearAllPendingMediaUploads();
     sendInFlightRef.current = false;
     olderInFlightRef.current = false;
     openInFlightRef.current = false;
@@ -298,7 +346,7 @@ export function useChat(
         }
       }
     })();
-  }, [activeUserId, eligible, refreshConversations, refreshLocationShareSessions]);
+  }, [activeUserId, clearAllPendingMediaUploads, eligible, refreshConversations, refreshLocationShareSessions]);
 
   // Friend-only foreground presence. The server RLS policy is the access boundary;
   // the client only heartbeats while the document is visible.
@@ -768,15 +816,110 @@ export function useChat(
     [eligible, refreshConversations]
   );
 
-  const sendVoiceMessage = useCallback(
-    async (
-      recording: CapturedVoiceRecording,
+  const executePendingMediaUpload = useCallback(
+    async (localId: string): Promise<void> => {
+      const client = supabaseClient;
+      const entry = pendingMediaUploadsRef.current.get(localId);
+      if (!client || !entry || entry.inFlight) return;
+      if (entry.generation !== generationRef.current) return;
+
+      entry.inFlight = true;
+      const { conversationId, senderId, generation, kind } = entry;
+
+      const handleProgress = (pct: number) => {
+        if (generation !== generationRef.current || !pendingMediaUploadsRef.current.has(localId)) {
+          return;
+        }
+        const nextStatus = pct >= 88 && pct < 100 ? 'sending' : 'uploading';
+        setThreadsById((prev) => {
+          const updated = updateOptimisticMediaMessage(prev[conversationId], localId, {
+            localUploadStatus: nextStatus,
+            localUploadProgress: pct,
+            localUploadError: null,
+          });
+          if (!updated || updated === prev[conversationId]) return prev;
+          return { ...prev, [conversationId]: updated };
+        });
+      };
+
+      try {
+        const result =
+          kind === 'voice'
+            ? await uploadAndSendVoiceMessage({
+                client,
+                conversationId,
+                senderId,
+                recording: entry.recording as CapturedVoiceRecording,
+                existingMediaPath: entry.mediaPath,
+                replyToMessageId: entry.replyToMessageId,
+                onProgress: handleProgress,
+              })
+            : await uploadAndSendVideoMessage({
+                client,
+                conversationId,
+                senderId,
+                recording: entry.recording as CapturedVideoRecording,
+                existingMediaPath: entry.mediaPath,
+                replyToMessageId: entry.replyToMessageId,
+                onProgress: handleProgress,
+              });
+
+        entry.mediaPath = result.mediaPath;
+        entry.inFlight = false;
+
+        if (generation !== generationRef.current || !pendingMediaUploadsRef.current.has(localId)) {
+          return;
+        }
+
+        revokeMediaUploadPreviewUrl(entry.previewUrl);
+        entry.previewUrl = null;
+        pendingMediaUploadsRef.current.delete(localId);
+
+        void requestPushNotification(client, { kind: 'chat_message', message_id: result.message.id });
+
+        setThreadsById((prev) => ({
+          ...prev,
+          [conversationId]: reconcileOptimisticMediaMessage(prev[conversationId], localId, result.message),
+        }));
+        setConversations((prev) => applySentMessageToConversations(prev, result.message));
+      } catch (err) {
+        entry.inFlight = false;
+        const errRecord = err && typeof err === 'object' ? (err as { mediaPath?: string }) : undefined;
+        if (errRecord?.mediaPath) {
+          entry.mediaPath = errRecord.mediaPath;
+        }
+
+        if (generation !== generationRef.current || !pendingMediaUploadsRef.current.has(localId)) {
+          return;
+        }
+
+        const failureMessage =
+          kind === 'voice' ? toUserFacingVoiceError(err) : toUserFacingVideoError(err);
+
+        setThreadsById((prev) => {
+          const updated = updateOptimisticMediaMessage(prev[conversationId], localId, {
+            localUploadStatus: 'failed',
+            localUploadError: failureMessage,
+            mediaPath: entry.mediaPath,
+          });
+          if (!updated || updated === prev[conversationId]) return prev;
+          return { ...prev, [conversationId]: updated };
+        });
+        void refreshConversations().catch(() => undefined);
+      }
+    },
+    [refreshConversations, revokeMediaUploadPreviewUrl]
+  );
+
+  const enqueueOptimisticMediaMessage = useCallback(
+    (
+      kind: 'voice' | 'video',
+      recording: CapturedVoiceRecording | CapturedVideoRecording,
       options?: {
         mediaPath?: string | null;
         replyToMessageId?: string | null;
-        onProgress?: (percent: number) => void;
       }
-    ): Promise<{ ok: boolean; mediaPath?: string; error?: string }> => {
+    ): { ok: boolean; localId?: string; mediaPath?: string; error?: string } => {
       const client = supabaseClient;
       const conversationId = selectedConversationIdRef.current;
       if (!eligible || !client || !activeUserId || !conversationId || conversationId.startsWith('pending:')) {
@@ -786,60 +929,84 @@ export function useChat(
           error: 'Conversation is not ready yet. Please try again.',
         };
       }
-      if (sendInFlightRef.current) {
-        return {
-          ok: false,
-          mediaPath: options?.mediaPath ?? undefined,
-          error: 'Another message is currently being sent.',
-        };
-      }
 
-      sendInFlightRef.current = true;
-      setIsSending(true);
-      setError(null);
+      const localId = `local-media-${Date.now()}-${++mediaUploadSeqRef.current}`;
       const generation = generationRef.current;
+      const replyToMessageId = options?.replyToMessageId ?? null;
+      const replySource = replyToMessageId
+        ? threadsByIdRef.current[conversationId]?.messages.find((item) => item.id === replyToMessageId)
+        : undefined;
 
-      try {
-        const result = await uploadAndSendVoiceMessage({
-          client,
-          conversationId,
-          senderId: activeUserId,
-          recording,
-          existingMediaPath: options?.mediaPath,
-          replyToMessageId: options?.replyToMessageId ?? null,
-          onProgress: options?.onProgress,
-        });
-        if (generation !== generationRef.current) {
-          return { ok: false, mediaPath: result.mediaPath };
-        }
-        void requestPushNotification(client, { kind: 'chat_message', message_id: result.message.id });
+      const previewUrl =
+        kind === 'video' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+          ? URL.createObjectURL(recording.blob)
+          : null;
 
-        setThreadsById((prev) => ({
-          ...prev,
-          [conversationId]: applySentMessageToThread(prev[conversationId], result.message),
-        }));
-        setConversations((prev) => applySentMessageToConversations(prev, result.message));
-        return { ok: true, mediaPath: result.mediaPath };
-      } catch (err) {
-        if (generation !== generationRef.current) {
-          return { ok: false, mediaPath: options?.mediaPath ?? undefined };
-        }
-        const errRecord = err && typeof err === 'object' ? (err as { mediaPath?: string }) : undefined;
-        const message = toUserFacingVoiceError(err);
-        void refreshConversations().catch(() => undefined);
-        return {
-          ok: false,
-          mediaPath: errRecord?.mediaPath ?? options?.mediaPath ?? undefined,
-          error: message,
-        };
-      } finally {
-        sendInFlightRef.current = false;
-        if (generation === generationRef.current) {
-          setIsSending(false);
-        }
-      }
+      pendingMediaUploadsRef.current.set(localId, {
+        localId,
+        kind,
+        conversationId,
+        senderId: activeUserId,
+        generation,
+        recording,
+        mediaPath: options?.mediaPath ?? null,
+        replyToMessageId,
+        previewUrl,
+        inFlight: false,
+      });
+
+      const optimisticMessage: ChatMessage = {
+        id: localId,
+        conversationId,
+        senderId: activeUserId,
+        body: kind === 'video' ? 'Video message' : 'Voice message',
+        createdAt: new Date().toISOString(),
+        replyToMessageId,
+        replyBody: replySource
+          ? replySource.messageType === 'voice'
+            ? 'Voice message'
+            : replySource.messageType === 'video'
+              ? 'Video message'
+              : replySource.body
+          : null,
+        replySenderId: replySource?.senderId ?? null,
+        deliveryState: null,
+        messageType: kind,
+        mediaPath: options?.mediaPath ?? null,
+        mediaMimeType: recording.mimeType,
+        mediaDurationMs: recording.durationMs,
+        mediaSizeBytes: recording.sizeBytes,
+        mediaWaveform: kind === 'voice' ? (recording as CapturedVoiceRecording).waveform : null,
+        localUploadStatus: 'uploading',
+        localUploadProgress: 6,
+        localUploadError: null,
+        localPreviewUrl: previewUrl,
+      };
+
+      setThreadsById((prev) => ({
+        ...prev,
+        [conversationId]: upsertOptimisticMediaMessage(prev[conversationId], optimisticMessage),
+      }));
+
+      void executePendingMediaUpload(localId);
+
+      return { ok: true, localId, mediaPath: options?.mediaPath ?? undefined };
     },
-    [activeUserId, eligible, refreshConversations]
+    [activeUserId, eligible, executePendingMediaUpload]
+  );
+
+  const sendVoiceMessage = useCallback(
+    async (
+      recording: CapturedVoiceRecording,
+      options?: {
+        mediaPath?: string | null;
+        replyToMessageId?: string | null;
+        onProgress?: (percent: number) => void;
+      }
+    ): Promise<{ ok: boolean; localId?: string; mediaPath?: string; error?: string }> => {
+      return enqueueOptimisticMediaMessage('voice', recording, options);
+    },
+    [enqueueOptimisticMediaMessage]
   );
 
   const resolveVoiceUrl = useCallback(
@@ -866,70 +1033,46 @@ export function useChat(
         replyToMessageId?: string | null;
         onProgress?: (percent: number) => void;
       }
-    ): Promise<{ ok: boolean; mediaPath?: string; error?: string }> => {
-      const client = supabaseClient;
-      const conversationId = selectedConversationIdRef.current;
-      if (!eligible || !client || !activeUserId || !conversationId || conversationId.startsWith('pending:')) {
-        return {
-          ok: false,
-          mediaPath: options?.mediaPath ?? undefined,
-          error: 'Conversation is not ready yet. Please try again.',
-        };
-      }
-      if (sendInFlightRef.current) {
-        return {
-          ok: false,
-          mediaPath: options?.mediaPath ?? undefined,
-          error: 'Another message is currently being sent.',
-        };
-      }
-
-      sendInFlightRef.current = true;
-      setIsSending(true);
-      setError(null);
-      const generation = generationRef.current;
-
-      try {
-        const result = await uploadAndSendVideoMessage({
-          client,
-          conversationId,
-          senderId: activeUserId,
-          recording,
-          existingMediaPath: options?.mediaPath,
-          replyToMessageId: options?.replyToMessageId ?? null,
-          onProgress: options?.onProgress,
-        });
-        if (generation !== generationRef.current) {
-          return { ok: false, mediaPath: result.mediaPath };
-        }
-        void requestPushNotification(client, { kind: 'chat_message', message_id: result.message.id });
-
-        setThreadsById((prev) => ({
-          ...prev,
-          [conversationId]: applySentMessageToThread(prev[conversationId], result.message),
-        }));
-        setConversations((prev) => applySentMessageToConversations(prev, result.message));
-        return { ok: true, mediaPath: result.mediaPath };
-      } catch (err) {
-        if (generation !== generationRef.current) {
-          return { ok: false, mediaPath: options?.mediaPath ?? undefined };
-        }
-        const errRecord = err && typeof err === 'object' ? (err as { mediaPath?: string }) : undefined;
-        const message = toUserFacingVideoError(err);
-        void refreshConversations().catch(() => undefined);
-        return {
-          ok: false,
-          mediaPath: errRecord?.mediaPath ?? options?.mediaPath ?? undefined,
-          error: message,
-        };
-      } finally {
-        sendInFlightRef.current = false;
-        if (generation === generationRef.current) {
-          setIsSending(false);
-        }
-      }
+    ): Promise<{ ok: boolean; localId?: string; mediaPath?: string; error?: string }> => {
+      return enqueueOptimisticMediaMessage('video', recording, options);
     },
-    [activeUserId, eligible, refreshConversations]
+    [enqueueOptimisticMediaMessage]
+  );
+
+  const retryMediaMessage = useCallback(
+    async (localId: string): Promise<void> => {
+      const entry = pendingMediaUploadsRef.current.get(localId);
+      if (!entry || entry.inFlight || entry.generation !== generationRef.current || !eligible) {
+        return;
+      }
+      setThreadsById((prev) => {
+        const updated = updateOptimisticMediaMessage(prev[entry.conversationId], localId, {
+          localUploadStatus: 'uploading',
+          localUploadProgress: 6,
+          localUploadError: null,
+        });
+        if (!updated || updated === prev[entry.conversationId]) return prev;
+        return { ...prev, [entry.conversationId]: updated };
+      });
+      await executePendingMediaUpload(localId);
+    },
+    [eligible, executePendingMediaUpload]
+  );
+
+  const discardFailedMediaMessage = useCallback(
+    (localId: string): void => {
+      const entry = pendingMediaUploadsRef.current.get(localId);
+      if (!entry) return;
+      revokeMediaUploadPreviewUrl(entry.previewUrl);
+      entry.previewUrl = null;
+      pendingMediaUploadsRef.current.delete(localId);
+      setThreadsById((prev) => {
+        const updated = removeOptimisticMediaMessage(prev[entry.conversationId], localId);
+        if (!updated || updated === prev[entry.conversationId]) return prev;
+        return { ...prev, [entry.conversationId]: updated };
+      });
+    },
+    [revokeMediaUploadPreviewUrl]
   );
 
   const resolveVideoUrl = useCallback(
@@ -1269,6 +1412,8 @@ export function useChat(
     sendVoiceMessage,
     resolveVoiceUrl,
     sendVideoMessage,
+    retryMediaMessage,
+    discardFailedMediaMessage,
     resolveVideoUrl,
     deleteMessage,
     deleteConversation,

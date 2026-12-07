@@ -72,7 +72,6 @@ function makeVideoController(overrides: Partial<VideoComposerController> = {}): 
     recording: null,
     previewObjectUrl: null,
     isPreviewPlaying: false,
-    uploadProgress: 0,
     errorMessage: null,
     permissionState: null,
     beginHoldFromSharedGesture: () => undefined,
@@ -159,7 +158,7 @@ test('VideoMessageBubble renders square 1:1 rounded-2xl frame (not circular), ce
   assert.ok(html.includes('10:00'));
 });
 
-test('VideoComposerBar renders hold, locked, preview, uploading, upload_failed, and permission_denied states cleanly', () => {
+test('VideoComposerBar renders hold, locked, preview, and permission_denied states cleanly without blocking upload bars', () => {
   const sampleRecording: CapturedVideoRecording = {
     recordingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
     blob: new Blob([new Uint8Array([1, 2, 3])], { type: 'video/mp4' }),
@@ -207,28 +206,6 @@ test('VideoComposerBar renders hold, locked, preview, uploading, upload_failed, 
   assert.ok(previewHtml.includes('data-testid="video-send-btn"'));
   assert.ok(previewHtml.includes('0:06'));
 
-  const uploadingHtml = renderToStaticMarkup(
-    React.createElement(VideoComposerBar, {
-      controller: makeVideoController({ phase: 'uploading', uploadProgress: 72 }),
-    })
-  );
-  assert.ok(uploadingHtml.includes('data-testid="video-uploading-bar"'));
-  assert.ok(uploadingHtml.includes('72%'));
-
-  const failedHtml = renderToStaticMarkup(
-    React.createElement(VideoComposerBar, {
-      controller: makeVideoController({
-        phase: 'upload_failed',
-        recording: sampleRecording,
-        errorMessage: 'Network timeout',
-      }),
-    })
-  );
-  assert.ok(failedHtml.includes('data-testid="video-upload-failed-bar"'));
-  assert.ok(failedHtml.includes('data-testid="video-upload-retry-btn"'));
-  assert.ok(failedHtml.includes('data-testid="video-upload-discard-btn"'));
-  assert.ok(failedHtml.includes('Network timeout'));
-
   const deniedHtml = renderToStaticMarkup(
     React.createElement(VideoComposerBar, {
       controller: makeVideoController({
@@ -240,6 +217,97 @@ test('VideoComposerBar renders hold, locked, preview, uploading, upload_failed, 
   );
   assert.ok(deniedHtml.includes('data-testid="video-permission-denied"'));
   assert.ok(deniedHtml.includes('data-testid="video-open-settings-btn"'));
+});
+
+test('VideoMessageBubble renders square 1:1 rounded-2xl upload progress, sending, and failed retry/discard overlays', () => {
+  const uploadingHtml = renderToStaticMarkup(
+    React.createElement(VideoMessageBubble, {
+      message: makeVideoMessage({
+        id: 'local-vid-1',
+        localUploadStatus: 'uploading',
+        localUploadProgress: 72,
+        localPreviewUrl: 'blob:video-preview-1',
+        deliveryState: null,
+      }),
+      isOwn: true,
+      formattedTime: '10:02',
+      fullTimestampLabel: 'Dec 7, 10:02',
+    })
+  );
+  const uploadingFrame = uploadingHtml.match(/<div[^>]*data-testid="video-square-frame-local-vid-1"[^>]*>/);
+  assert.ok(uploadingFrame && uploadingFrame[0].includes('aspect-square') && uploadingFrame[0].includes('rounded-2xl'));
+  assert.ok(uploadingHtml.includes('data-testid="video-local-preview-local-vid-1"'));
+  assert.ok(uploadingHtml.includes('blob:video-preview-1'));
+  assert.ok(uploadingHtml.includes('data-testid="video-upload-overlay"'));
+  assert.ok(uploadingHtml.includes('data-testid="video-upload-status"'));
+  assert.ok(uploadingHtml.includes('72%'));
+  assert.ok(uploadingHtml.includes('Uploading video…'));
+
+  const sendingHtml = renderToStaticMarkup(
+    React.createElement(VideoMessageBubble, {
+      message: makeVideoMessage({
+        id: 'local-vid-2',
+        localUploadStatus: 'sending',
+        localUploadProgress: 90,
+        deliveryState: null,
+      }),
+      isOwn: true,
+      formattedTime: '10:02',
+      fullTimestampLabel: 'Dec 7, 10:02',
+    })
+  );
+  assert.ok(sendingHtml.includes('Sending…'));
+  assert.ok(sendingHtml.includes('Finalizing…'));
+
+  const failedHtml = renderToStaticMarkup(
+    React.createElement(VideoMessageBubble, {
+      message: makeVideoMessage({
+        id: 'local-vid-3',
+        localUploadStatus: 'failed',
+        localUploadError: 'Upload failed.',
+        localPreviewUrl: 'blob:video-preview-3',
+        deliveryState: null,
+      }),
+      isOwn: true,
+      formattedTime: '10:02',
+      fullTimestampLabel: 'Dec 7, 10:02',
+      onRetryUpload: () => undefined,
+      onDiscardFailedUpload: () => undefined,
+    })
+  );
+  assert.ok(failedHtml.includes('data-testid="video-upload-failed-overlay"'));
+  assert.ok(failedHtml.includes('data-testid="video-upload-error"'));
+  assert.ok(failedHtml.includes('Upload failed.'));
+  assert.ok(failedHtml.includes('data-testid="video-bubble-retry-btn"'));
+  assert.ok(failedHtml.includes('data-testid="video-bubble-discard-btn"'));
+});
+
+test('ConversationScreen keeps composer active while optimistic video message is uploading/failed and omits server context menu for optimistic item', () => {
+  const optimisticVideo = makeVideoMessage({
+    id: 'local-vid-9',
+    localUploadStatus: 'failed',
+    localUploadError: 'Network timeout',
+    deliveryState: null,
+  });
+
+  const html = renderToStaticMarkup(
+    React.createElement(ConversationScreen, {
+      conversation: makeConversation(),
+      currentUserId: 'user-alice',
+      messages: [optimisticVideo],
+      onSendMessage: async () => true,
+      onSendVoiceMessage: async () => ({ ok: true }),
+      onSendVideoMessage: async () => ({ ok: true }),
+      onRetryMediaMessage: async () => undefined,
+      onDiscardFailedMediaMessage: () => undefined,
+    })
+  );
+
+  assert.ok(html.includes('data-testid="video-message-bubble-local-vid-9"'));
+  assert.ok(html.includes('data-testid="video-bubble-retry-btn"'));
+  assert.ok(html.includes('data-testid="video-bubble-discard-btn"'));
+  assert.ok(html.includes('data-testid="composer-mic-btn"'));
+  assert.ok(!html.includes('data-testid="message-actions"'));
 });
 
 test('ChatScreen shows Video message preview in conversation list', () => {

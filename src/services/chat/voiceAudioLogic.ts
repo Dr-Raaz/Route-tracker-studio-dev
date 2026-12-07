@@ -40,9 +40,7 @@ export type VoiceComposerPhase =
   | 'permission_denied'
   | 'recording_hold'
   | 'recording_locked'
-  | 'preview'
-  | 'uploading'
-  | 'upload_failed';
+  | 'preview';
 
 export function getComposerActionMode(draft: string): ComposerActionMode {
   const trimmed = draft.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');

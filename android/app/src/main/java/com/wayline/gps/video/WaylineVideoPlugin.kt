@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
@@ -85,21 +86,50 @@ class WaylineVideoPlugin : Plugin() {
         }
     }
 
-    private fun hasCameraAndMicPermissions(): Boolean {
-        val hasCam = ContextCompat.checkSelfPermission(
+    private fun hasCameraPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
-        val hasMic = ContextCompat.checkSelfPermission(
+    }
+
+    private fun hasMicrophonePermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
-        return hasCam && hasMic
     }
 
-    private fun resolvePermissionState(): String {
-        val caps = resolveCameraCapabilities()
-        if (!caps.optBoolean("hasCamera", false)) {
+    private fun hasModifyAudioSettingsPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.MODIFY_AUDIO_SETTINGS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasCameraAndMicPermissions(): Boolean {
+        return hasCameraPermission() && hasMicrophonePermission()
+    }
+
+    private fun hasMicrophoneHardware(): Boolean {
+        val hasFeature = context.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)
+        try {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (audioManager != null) {
+                val inputs = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                if (inputs.isNotEmpty()) {
+                    return true
+                }
+                return hasFeature
+            }
+        } catch (_: Exception) {
+            // Fall back safely to PackageManager feature check
+        }
+        return hasFeature
+    }
+
+    private fun resolvePermissionState(caps: JSObject, hasMic: Boolean): String {
+        if (!caps.optBoolean("hasCamera", false) || !hasMic) {
             return "unsupported"
         }
         if (hasCameraAndMicPermissions()) {
@@ -108,8 +138,10 @@ class WaylineVideoPlugin : Plugin() {
         val askedBefore = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_ASKED_CAMERA_MIC, false)
         val act = activity ?: return if (askedBefore) "denied" else "prompt"
-        val camRationale = ActivityCompat.shouldShowRequestPermissionRationale(act, Manifest.permission.CAMERA)
-        val micRationale = ActivityCompat.shouldShowRequestPermissionRationale(act, Manifest.permission.RECORD_AUDIO)
+        val camRationale = !hasCameraPermission() &&
+            ActivityCompat.shouldShowRequestPermissionRationale(act, Manifest.permission.CAMERA)
+        val micRationale = !hasMicrophonePermission() &&
+            ActivityCompat.shouldShowRequestPermissionRationale(act, Manifest.permission.RECORD_AUDIO)
         return when {
             !askedBefore && !camRationale && !micRationale -> "prompt"
             camRationale || micRationale -> "denied"
@@ -143,13 +175,18 @@ class WaylineVideoPlugin : Plugin() {
     }
 
     private fun buildPermissionPayload(): JSObject {
-        val state = resolvePermissionState()
         val caps = resolveCameraCapabilities()
+        val hasMic = hasMicrophoneHardware()
+        val state = resolvePermissionState(caps, hasMic)
         return JSObject()
             .put("granted", state == "granted")
             .put("state", state)
             .put("hasCamera", caps.optBoolean("hasCamera", false))
             .put("hasFrontCamera", caps.optBoolean("hasFrontCamera", false))
             .put("hasRearCamera", caps.optBoolean("hasRearCamera", false))
+            .put("hasMicrophone", hasMic)
+            .put("cameraGranted", hasCameraPermission())
+            .put("microphoneGranted", hasMicrophonePermission())
+            .put("modifyAudioSettingsGranted", hasModifyAudioSettingsPermission())
     }
 }

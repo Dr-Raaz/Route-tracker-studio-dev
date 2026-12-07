@@ -35,12 +35,11 @@ export type VideoComposerPhase =
   | 'recording_hold'
   | 'recording_locked'
   | 'preview'
-  | 'uploading'
-  | 'upload_failed'
   | 'permission_denied';
 
 export interface VideoSendResult {
   ok: boolean;
+  localId?: string;
   mediaPath?: string;
   error?: string;
 }
@@ -55,7 +54,6 @@ export interface VideoComposerController {
   recording: CapturedVideoRecording | null;
   previewObjectUrl: string | null;
   isPreviewPlaying: boolean;
-  uploadProgress: number;
   errorMessage: string | null;
   permissionState: VideoPermissionState | null;
   beginHoldFromSharedGesture: (
@@ -112,7 +110,6 @@ export function useVideoComposerController({
   const [recording, setRecording] = useState<CapturedVideoRecording | null>(null);
   const [previewObjectUrl, setPreviewObjectUrl] = useState<string | null>(null);
   const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [permissionState, setPermissionState] = useState<VideoPermissionState | null>(null);
 
@@ -120,7 +117,6 @@ export function useVideoComposerController({
   const phaseRef = useRef<VideoComposerPhase>('idle');
   phaseRef.current = phase;
 
-  const pendingMediaPathRef = useRef<string | null>(null);
   const previewUrlRef = useRef<string | null>(null);
   const facingModeRef = useRef<VideoFacingMode>('user');
   facingModeRef.current = facingMode;
@@ -151,13 +147,11 @@ export function useVideoComposerController({
       void active.cancel();
     }
     cleanupPreviewMedia();
-    pendingMediaPathRef.current = null;
     setPreviewStream(null);
     setPhase('idle');
     setElapsedMs(0);
     setDragHint('none');
     setRecording(null);
-    setUploadProgress(0);
     setErrorMessage(null);
     setPermissionState(null);
   }, [cleanupPreviewMedia]);
@@ -180,7 +174,6 @@ export function useVideoComposerController({
   const enterPreview = useCallback(
     (captured: CapturedVideoRecording) => {
       cleanupPreviewMedia();
-      pendingMediaPathRef.current = null;
       const url = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
         ? URL.createObjectURL(captured.blob)
         : null;
@@ -199,40 +192,28 @@ export function useVideoComposerController({
 
   const uploadCapturedRecording = useCallback(
     async (captured: CapturedVideoRecording) => {
-      if (!onSendVideoMessage || phaseRef.current === 'uploading') return;
+      if (!onSendVideoMessage) return;
 
+      const currentReplyId = replyToMessageId;
       cleanupPreviewMedia();
-      setPreviewStream(null);
-      setRecording(captured);
-      setElapsedMs(captured.durationMs);
-      setDragHint('none');
-      setErrorMessage(null);
-      setUploadProgress(5);
-      setPhase('uploading');
 
       try {
         const result = await onSendVideoMessage(captured, {
-          mediaPath: pendingMediaPathRef.current,
-          replyToMessageId,
-          onProgress: (pct) => setUploadProgress(pct),
+          replyToMessageId: currentReplyId,
         });
-
-        if (result.mediaPath) {
-          pendingMediaPathRef.current = result.mediaPath;
-        }
 
         if (result.ok) {
           onClearReply?.();
           resetAll();
         } else {
-          setErrorMessage(result.error ?? 'Could not send video message. Tap Retry to try again.');
-          setPhase('upload_failed');
+          resetAll();
+          setErrorMessage(result.error ?? 'Could not send video message.');
         }
       } catch (err) {
+        resetAll();
         setErrorMessage(
-          err instanceof Error ? err.message : 'Could not send video message. Tap Retry to try again.'
+          err instanceof Error ? err.message : 'Could not send video message.'
         );
-        setPhase('upload_failed');
       }
     },
     [cleanupPreviewMedia, onClearReply, onSendVideoMessage, replyToMessageId, resetAll]
@@ -547,7 +528,6 @@ export function useVideoComposerController({
     recording,
     previewObjectUrl,
     isPreviewPlaying,
-    uploadProgress,
     errorMessage,
     permissionState,
     beginHoldFromSharedGesture,
@@ -584,7 +564,6 @@ export const VideoComposerBar: React.FC<VideoComposerBarProps> = ({ controller }
     recording,
     previewObjectUrl,
     isPreviewPlaying,
-    uploadProgress,
     errorMessage,
     permissionState,
   } = controller;
@@ -889,63 +868,6 @@ export const VideoComposerBar: React.FC<VideoComposerBarProps> = ({ controller }
             <Send className="w-3.5 h-3.5" />
           </button>
         </div>
-      </div>
-    );
-  }
-
-  if (phase === 'uploading') {
-    return (
-      <div
-        className="w3d-card min-h-[42px] px-3.5 rounded-full bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200 dark:border-blue-900/60 shadow-sm flex items-center gap-2.5"
-        data-testid="video-uploading-bar"
-      >
-        <Loader2 className="w3d-accent-icon w-4 h-4 animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex items-center justify-between text-[11px] font-medium text-slate-700 dark:text-slate-200">
-            <span>Sending video message…</span>
-            <span className="tabular-nums">{Math.min(100, Math.max(0, Math.round(uploadProgress)))}%</span>
-          </div>
-          <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-            <div
-              className="h-full bg-blue-600 dark:bg-blue-400 transition-all duration-200"
-              style={{ width: `${Math.min(100, Math.max(8, uploadProgress))}%` }}
-            />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (phase === 'upload_failed') {
-    return (
-      <div
-        role="alert"
-        className="w3d-status-danger min-h-[42px] px-2.5 py-1.5 rounded-2xl bg-rose-50/95 dark:bg-rose-950/75 border border-rose-200 dark:border-rose-800 text-xs text-rose-950 dark:text-rose-100 flex items-center gap-2 shadow-sm"
-        data-testid="video-upload-failed-bar"
-      >
-        <button
-          type="button"
-          onClick={controller.discardRecording}
-          aria-label="Discard failed video recording"
-          data-testid="video-upload-discard-btn"
-          className="w3d-btn-ghost p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
-        >
-          <Trash2 className="w-4 h-4" />
-        </button>
-
-        <span className="flex-1 min-w-0 truncate">
-          {errorMessage || 'Video upload failed.'}
-        </span>
-
-        <button
-          type="button"
-          onClick={() => void controller.sendOrRetryVideo()}
-          data-testid="video-upload-retry-btn"
-          className="w3d-btn-primary min-h-[30px] px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0"
-        >
-          <RotateCcw className="w-3 h-3" />
-          <span>Retry</span>
-        </button>
       </div>
     );
   }

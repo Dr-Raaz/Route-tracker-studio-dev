@@ -18,6 +18,7 @@ import {
 
 export interface VoiceSendResult {
   ok: boolean;
+  localId?: string;
   mediaPath?: string;
   error?: string;
 }
@@ -28,7 +29,6 @@ export interface VoiceComposerController {
   meterBars: number[];
   dragHint: 'none' | 'cancel' | 'lock';
   recording: CapturedVoiceRecording | null;
-  uploadProgress: number;
   errorMessage: string | null;
   permissionState: MicPermissionState | null;
   isPreviewPlaying: boolean;
@@ -78,7 +78,6 @@ export function useVoiceComposerController({
   const [meterBars, setMeterBars] = useState<number[]>(INITIAL_METER_BARS);
   const [dragHint, setDragHint] = useState<'none' | 'cancel' | 'lock'>('none');
   const [recording, setRecording] = useState<CapturedVoiceRecording | null>(null);
-  const [uploadProgress, setUploadProgress] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [permissionState, setPermissionState] = useState<MicPermissionState | null>(null);
   const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
@@ -88,7 +87,6 @@ export function useVoiceComposerController({
   const phaseRef = useRef<VoiceComposerPhase>('idle');
   phaseRef.current = phase;
 
-  const pendingMediaPathRef = useRef<string | null>(null);
   const previewUrlRef = useRef<string | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -129,13 +127,11 @@ export function useVoiceComposerController({
       void active.cancel();
     }
     cleanupPreviewAudio();
-    pendingMediaPathRef.current = null;
     setPhase('idle');
     setElapsedMs(0);
     setMeterBars(INITIAL_METER_BARS);
     setDragHint('none');
     setRecording(null);
-    setUploadProgress(0);
     setErrorMessage(null);
     setPermissionState(null);
   }, [cleanupPreviewAudio]);
@@ -158,7 +154,6 @@ export function useVoiceComposerController({
   const enterPreview = useCallback(
     (captured: CapturedVoiceRecording) => {
       cleanupPreviewAudio();
-      pendingMediaPathRef.current = null;
       setRecording(captured);
       setElapsedMs(captured.durationMs);
       setDragHint('none');
@@ -170,37 +165,26 @@ export function useVoiceComposerController({
 
   const uploadCapturedRecording = useCallback(
     async (captured: CapturedVoiceRecording) => {
-      if (!onSendVoiceMessage || phaseRef.current === 'uploading') return;
+      if (!onSendVoiceMessage) return;
 
+      const currentReplyId = replyToMessageId;
       cleanupPreviewAudio();
-      setRecording(captured);
-      setElapsedMs(captured.durationMs);
-      setDragHint('none');
-      setErrorMessage(null);
-      setUploadProgress(5);
-      setPhase('uploading');
 
       try {
         const result = await onSendVoiceMessage(captured, {
-          mediaPath: pendingMediaPathRef.current,
-          replyToMessageId,
-          onProgress: (pct) => setUploadProgress(pct),
+          replyToMessageId: currentReplyId,
         });
-
-        if (result.mediaPath) {
-          pendingMediaPathRef.current = result.mediaPath;
-        }
 
         if (result.ok) {
           onClearReply?.();
           resetAll();
         } else {
-          setErrorMessage(result.error ?? 'Could not send voice message. Tap Retry to try again.');
-          setPhase('upload_failed');
+          resetAll();
+          setErrorMessage(result.error ?? 'Could not send voice message.');
         }
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : 'Could not send voice message. Tap Retry to try again.');
-        setPhase('upload_failed');
+        resetAll();
+        setErrorMessage(err instanceof Error ? err.message : 'Could not send voice message.');
       }
     },
     [cleanupPreviewAudio, onClearReply, onSendVoiceMessage, replyToMessageId, resetAll]
@@ -516,7 +500,6 @@ export function useVoiceComposerController({
     meterBars,
     dragHint,
     recording,
-    uploadProgress,
     errorMessage,
     permissionState,
     isPreviewPlaying,
@@ -549,7 +532,6 @@ export const VoiceComposerBar: React.FC<VoiceComposerBarProps> = ({ controller }
     meterBars,
     dragHint,
     recording,
-    uploadProgress,
     errorMessage,
     permissionState,
     isPreviewPlaying,
@@ -807,65 +789,6 @@ export const VoiceComposerBar: React.FC<VoiceComposerBarProps> = ({ controller }
         >
           <Send className="w-4 h-4" />
         </button>
-      </div>
-    );
-  }
-
-  if (phase === 'uploading') {
-    return (
-      <div
-        role="status"
-        className="w3d-card-pill min-h-[46px] px-3.5 py-2 rounded-full bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200/70 dark:border-blue-900/60 shadow-sm flex items-center gap-3"
-        data-testid="voice-uploading-bar"
-      >
-        <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex items-center justify-between text-[11px] font-medium text-slate-700 dark:text-slate-200">
-            <span>Sending voice message…</span>
-            <span className="tabular-nums">{uploadProgress}%</span>
-          </div>
-          <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-            <div
-              className="h-full rounded-full bg-blue-600 dark:bg-blue-400 transition-[width] duration-150"
-              style={{ width: `${Math.max(8, Math.min(100, uploadProgress))}%` }}
-            />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (phase === 'upload_failed') {
-    return (
-      <div
-        role="alert"
-        className="w3d-status-danger px-3 py-2 rounded-2xl bg-rose-50/95 dark:bg-rose-950/80 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2.5"
-        data-testid="voice-upload-failed-bar"
-      >
-        <div className="min-w-0 flex-1">
-          <p className="font-semibold">Voice message failed to send</p>
-          <p className="mt-0.5 line-clamp-2 leading-snug opacity-90">{errorMessage ?? 'Check your connection and retry.'}</p>
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={controller.discardRecording}
-            aria-label="Discard failed voice recording"
-            data-testid="voice-upload-discard-btn"
-            className="w3d-btn-secondary px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-700 text-[11px] font-semibold"
-          >
-            Discard
-          </button>
-          <button
-            type="button"
-            onClick={() => void controller.sendOrRetryVoice()}
-            data-testid="voice-upload-retry-btn"
-            className="w3d-btn-primary px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold inline-flex items-center gap-1"
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>Retry</span>
-          </button>
-        </div>
       </div>
     );
   }
