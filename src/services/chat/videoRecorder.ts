@@ -406,6 +406,53 @@ async function acquireCameraAndMicStream(
   throw new VideoCaptureError(classified.message, classified.code, classified.permissionState);
 }
 
+async function acquireCameraOnlyStream(
+  facingMode: VideoFacingMode,
+  context: {
+    androidNative: boolean;
+    androidPermissionsGranted: boolean;
+    hasCamera?: boolean;
+  }
+): Promise<MediaStream> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    throw new VideoCaptureError('Camera switching is unavailable on this device.', 'VIDEO_UNSUPPORTED', 'unsupported');
+  }
+
+  // Require the requested lens. An ideal facingMode can silently return the
+  // same camera, which makes the switch control appear to work while it does not.
+  const attempts: MediaStreamConstraints[] = [
+    { video: { facingMode: { exact: facingMode }, width: { ideal: 720 }, height: { ideal: 720 } }, audio: false },
+  ];
+  let lastError: unknown = null;
+  for (const constraints of attempts) {
+    try {
+      const next = await navigator.mediaDevices.getUserMedia(constraints);
+      if (next.getVideoTracks().length > 0) return next;
+      stopMediaStreamTracks(next);
+      throw new VideoCaptureError('The selected camera did not provide a video track.', 'CAMERA_UNAVAILABLE');
+    } catch (error) {
+      lastError = error;
+      const name = error && typeof error === 'object' && 'name' in error
+        ? String((error as { name?: unknown }).name ?? '')
+        : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' ||
+          name === 'NotFoundError' || name === 'DevicesNotFoundError' ||
+          name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
+        break;
+      }
+    }
+  }
+  const classified = classifyVideoCaptureFailure({
+    isAndroidNative: context.androidNative,
+    androidPermissionsGranted: context.androidPermissionsGranted,
+    hasCamera: context.hasCamera,
+    hasMicrophone: true,
+    error: lastError,
+  });
+  throw new VideoCaptureError(classified.message, classified.code, classified.permissionState);
+}
+
+
 export async function ensureVideoCapturePermission(): Promise<VideoPermissionResult> {
   if (isAndroidNative()) {
     try {
@@ -491,12 +538,65 @@ export async function startVideoRecordingSession(
   }
 
   let facingMode: VideoFacingMode = initialFacingMode;
-  let stream = await acquireCameraAndMicStream(facingMode, {
+  const stream = await acquireCameraAndMicStream(facingMode, {
     androidNative,
     androidPermissionsGranted: androidNative && perm.granted,
     hasCamera: perm.hasCamera,
     hasMicrophone: perm.hasMicrophone,
   });
+  let cameraStream = stream;
+  const cameraVideo = document.createElement('video');
+  cameraVideo.muted = true;
+  cameraVideo.playsInline = true;
+  cameraVideo.autoplay = true;
+  cameraVideo.srcObject = cameraStream;
+  try {
+    await cameraVideo.play();
+  } catch {
+    // The muted inline preview can be started by the attached preview element.
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 720;
+  canvas.height = 720;
+  const canvasContext = canvas.getContext('2d');
+  if (!canvasContext || typeof canvas.captureStream !== 'function') {
+    stopMediaStreamTracks(stream);
+    cameraVideo.pause();
+    cameraVideo.srcObject = null;
+    throw new VideoCaptureError('Stable camera switching is not supported on this device.', 'VIDEO_UNSUPPORTED', 'unsupported');
+  }
+  const canvasStream = canvas.captureStream(30);
+  const recordingStream = new MediaStream([
+    ...canvasStream.getVideoTracks(),
+    ...stream.getAudioTracks(),
+  ]);
+  let drawFrameId: number | null = null;
+  const drawCameraFrame = () => {
+    if (cameraVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+      const sourceWidth = cameraVideo.videoWidth || 1;
+      const sourceHeight = cameraVideo.videoHeight || 1;
+      const scale = Math.max(canvas.width / sourceWidth, canvas.height / sourceHeight);
+      const drawWidth = sourceWidth * scale;
+      const drawHeight = sourceHeight * scale;
+      const offsetX = (canvas.width - drawWidth) / 2;
+      const offsetY = (canvas.height - drawHeight) / 2;
+      canvasContext.drawImage(cameraVideo, offsetX, offsetY, drawWidth, drawHeight);
+    }
+    drawFrameId = window.requestAnimationFrame(drawCameraFrame);
+  };
+  drawFrameId = window.requestAnimationFrame(drawCameraFrame);
+  const cleanupCaptureResources = () => {
+    if (drawFrameId !== null) {
+      window.cancelAnimationFrame(drawFrameId);
+      drawFrameId = null;
+    }
+    stopMediaStreamTracks(cameraStream);
+    stopMediaStreamTracks(stream);
+    stopMediaStreamTracks(canvasStream);
+    cameraVideo.pause();
+    cameraVideo.srcObject = null;
+  };
   let hasMultipleCameras = Boolean(perm.hasFrontCamera && perm.hasRearCamera);
 
   try {
@@ -512,10 +612,10 @@ export async function startVideoRecordingSession(
   }
 
   callbacks.onCapabilitiesChange?.({ hasMultipleCameras });
-  callbacks.onPreviewStreamChange?.(stream, facingMode);
+  callbacks.onPreviewStreamChange?.(cameraStream, facingMode);
 
   if (typeof MediaRecorder === 'undefined') {
-    stopMediaStreamTracks(stream);
+    cleanupCaptureResources();
     callbacks.onPreviewStreamChange?.(null, facingMode);
     throw new VideoCaptureError(
       'Video recording is not supported in this browser.',
@@ -528,14 +628,14 @@ export async function startVideoRecordingSession(
   let recorder: MediaRecorder;
   try {
     recorder = preferredMime
-      ? new MediaRecorder(stream, {
+      ? new MediaRecorder(recordingStream, {
           mimeType: preferredMime,
           videoBitsPerSecond: 1_200_000,
           audioBitsPerSecond: 96_000,
         })
-      : new MediaRecorder(stream);
+      : new MediaRecorder(recordingStream);
   } catch {
-    stopMediaStreamTracks(stream);
+    cleanupCaptureResources();
     callbacks.onPreviewStreamChange?.(null, facingMode);
     throw new VideoCaptureError('Could not initialize video recorder on this device.', 'RECORDER_INIT_FAILED');
   }
@@ -569,7 +669,7 @@ export async function startVideoRecordingSession(
       void interruptionListener.remove().catch(() => undefined);
       interruptionListener = null;
     }
-    stopMediaStreamTracks(stream);
+    cleanupCaptureResources();
     callbacks.onPreviewStreamChange?.(null, facingMode);
   };
 
@@ -615,13 +715,17 @@ export async function startVideoRecordingSession(
     }).catch(() => undefined);
   }
 
-  for (const track of stream.getTracks()) {
-    track.onended = () => {
-      if (!closed && !finalized) {
-        interruptAndAbort('Camera or microphone stream ended unexpectedly.');
-      }
-    };
-  }
+  const handleSourceTrackEnded = () => {
+    if (!closed && !finalized) {
+      interruptAndAbort('Camera or microphone stream ended unexpectedly.');
+    }
+  };
+  const attachSourceTrackHandlers = (source: MediaStream) => {
+    for (const track of source.getTracks()) {
+      track.onended = handleSourceTrackEnded;
+    }
+  };
+  attachSourceTrackHandlers(stream);
 
   recorder.ondataavailable = (event) => {
     if (event.data && event.data.size > 0) {
@@ -656,55 +760,48 @@ export async function startVideoRecordingSession(
     getFacingMode: () => facingMode,
     canSwitchCamera: () => hasMultipleCameras,
     switchCamera: async () => {
-      if (closed || finalized) {
-        return facingMode;
+      if (closed || finalized) return facingMode;
+      const previousFacing = facingMode;
+      const nextFacing: VideoFacingMode = previousFacing === 'user' ? 'environment' : 'user';
+      const previousCameraStream = cameraStream;
+
+      // Release the active camera first. Some Android devices/WebViews cannot open
+      // the second physical camera while the first one still owns the camera device.
+      for (const track of previousCameraStream.getVideoTracks()) {
+        track.onended = null;
+        try { track.stop(); } catch { /* ignore camera release failures */ }
       }
-      // Note: MediaRecorder tracks cannot hot-swap video tracks reliably across all WebViews once active,
-      // so switching facingMode restarts only the live stream if called before MediaRecorder lock or
-      // updates preferred facingMode for next capture, and attempts live replaceTrack if supported.
-      const nextFacing: VideoFacingMode = facingMode === 'user' ? 'environment' : 'user';
+
       try {
-        const nextStream = await acquireCameraAndMicStream(nextFacing, {
+        const nextStream = await acquireCameraOnlyStream(nextFacing, {
           androidNative,
           androidPermissionsGranted: androidNative && perm.granted,
           hasCamera: perm.hasCamera,
-          hasMicrophone: perm.hasMicrophone,
         });
-        const oldStream = stream;
+        cameraStream = nextStream;
+        cameraVideo.srcObject = nextStream;
+        await cameraVideo.play();
+        attachSourceTrackHandlers(nextStream);
         facingMode = nextFacing;
-        stream = nextStream;
-
-        // Clean up old recorder safely and start new segment if switching pre-finish
+        callbacks.onPreviewStreamChange?.(nextStream, facingMode);
+        return facingMode;
+      } catch (switchError) {
+        // Restore the previous camera if the requested facing mode is unavailable.
         try {
-          if (recorder.state === 'recording') {
-            recorder.stop();
-          }
+          const restoredStream = await acquireCameraOnlyStream(previousFacing, {
+            androidNative,
+            androidPermissionsGranted: androidNative && perm.granted,
+            hasCamera: perm.hasCamera,
+          });
+          cameraStream = restoredStream;
+          cameraVideo.srcObject = restoredStream;
+          await cameraVideo.play();
+          attachSourceTrackHandlers(restoredStream);
+          callbacks.onPreviewStreamChange?.(restoredStream, previousFacing);
         } catch {
-          // ignore
+          interruptAndAbort('Camera switching failed and the previous camera could not be restored.');
         }
-        chunks.length = 0;
-        accumulatedSize = 0;
-        stopMediaStreamTracks(oldStream);
-        callbacks.onPreviewStreamChange?.(nextStream, nextFacing);
-
-        preferredMime = pickSupportedVideoRecorderMime();
-        recorder = preferredMime
-          ? new MediaRecorder(nextStream, {
-              mimeType: preferredMime,
-              videoBitsPerSecond: 1_200_000,
-              audioBitsPerSecond: 96_000,
-            })
-          : new MediaRecorder(nextStream);
-        recorder.ondataavailable = (event) => {
-          if (event.data && event.data.size > 0) {
-            chunks.push(event.data);
-            accumulatedSize += event.data.size;
-          }
-        };
-        recorder.start(250);
-        return facingMode;
-      } catch {
-        return facingMode;
+        throw switchError;
       }
     },
     stop: async () => {
