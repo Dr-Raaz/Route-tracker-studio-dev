@@ -561,6 +561,8 @@ export async function startVideoRecordingSession(
   const canvasContext = canvas.getContext('2d');
   if (!canvasContext || typeof canvas.captureStream !== 'function') {
     stopMediaStreamTracks(stream);
+    cameraVideo.pause();
+    cameraVideo.srcObject = null;
     throw new VideoCaptureError('Stable camera switching is not supported on this device.', 'VIDEO_UNSUPPORTED', 'unsupported');
   }
   const canvasStream = canvas.captureStream(30);
@@ -583,6 +585,17 @@ export async function startVideoRecordingSession(
     drawFrameId = window.requestAnimationFrame(drawCameraFrame);
   };
   drawFrameId = window.requestAnimationFrame(drawCameraFrame);
+  const cleanupCaptureResources = () => {
+    if (drawFrameId !== null) {
+      window.cancelAnimationFrame(drawFrameId);
+      drawFrameId = null;
+    }
+    stopMediaStreamTracks(cameraStream);
+    stopMediaStreamTracks(stream);
+    stopMediaStreamTracks(canvasStream);
+    cameraVideo.pause();
+    cameraVideo.srcObject = null;
+  };
   let hasMultipleCameras = Boolean(perm.hasFrontCamera && perm.hasRearCamera);
 
   try {
@@ -601,15 +614,7 @@ export async function startVideoRecordingSession(
   callbacks.onPreviewStreamChange?.(cameraStream, facingMode);
 
   if (typeof MediaRecorder === 'undefined') {
-    if (drawFrameId !== null) {
-      window.cancelAnimationFrame(drawFrameId);
-      drawFrameId = null;
-    }
-    stopMediaStreamTracks(cameraStream);
-    stopMediaStreamTracks(stream);
-    stopMediaStreamTracks(canvasStream);
-    cameraVideo.pause();
-    cameraVideo.srcObject = null;
+    cleanupCaptureResources();
     callbacks.onPreviewStreamChange?.(null, facingMode);
     throw new VideoCaptureError(
       'Video recording is not supported in this browser.',
@@ -629,7 +634,7 @@ export async function startVideoRecordingSession(
         })
       : new MediaRecorder(recordingStream);
   } catch {
-    stopMediaStreamTracks(stream);
+    cleanupCaptureResources();
     callbacks.onPreviewStreamChange?.(null, facingMode);
     throw new VideoCaptureError('Could not initialize video recorder on this device.', 'RECORDER_INIT_FAILED');
   }
@@ -663,7 +668,7 @@ export async function startVideoRecordingSession(
       void interruptionListener.remove().catch(() => undefined);
       interruptionListener = null;
     }
-    stopMediaStreamTracks(stream);
+    cleanupCaptureResources();
     callbacks.onPreviewStreamChange?.(null, facingMode);
   };
 
