@@ -724,6 +724,61 @@ html[data-theme-system="3d"] body,
   border-color: rgba(255, 255, 255, 0.65) !important;
 }
 
+/* 10b. Voice Message Bubbles & Composer Controls */
+[data-theme-system="3d"] .w3d-chat-bubble-sent .w3d-voice-play-btn,
+[data-theme-system="3d"] .w3d-chat-bubble-sent .w3d-voice-speed-btn {
+  background-color: rgba(0, 0, 0, 0.2) !important;
+  color: var(--w3d-accent-text) !important;
+}
+
+[data-theme-system="3d"] .w3d-chat-bubble-received .w3d-voice-play-btn {
+  background-color: var(--w3d-accent) !important;
+  color: var(--w3d-accent-text) !important;
+  box-shadow: var(--w3d-shadow-button) !important;
+}
+
+[data-theme-system="3d"] .w3d-chat-bubble-received .w3d-voice-speed-btn {
+  background-color: var(--w3d-surface-inset) !important;
+  color: var(--w3d-inset-text) !important;
+  border: 1px solid var(--w3d-border) !important;
+}
+
+[data-theme-system="3d"] .w3d-voice-bar-active-own {
+  background-color: var(--w3d-accent-text) !important;
+  opacity: 1 !important;
+}
+
+[data-theme-system="3d"] .w3d-voice-bar-idle-own {
+  background-color: var(--w3d-accent-text) !important;
+  opacity: 0.35 !important;
+}
+
+[data-theme-system="3d"] .w3d-voice-bar-active-peer {
+  background-color: var(--w3d-accent-on-surface) !important;
+  opacity: 1 !important;
+}
+
+[data-theme-system="3d"] .w3d-voice-bar-idle-peer {
+  background-color: var(--w3d-text-muted) !important;
+  opacity: 0.32 !important;
+}
+
+[data-theme-system="3d"] .w3d-voice-live-bar {
+  background-color: var(--w3d-danger-icon) !important;
+}
+
+[data-theme-system="3d"] .w3d-video-frame,
+[data-theme-system="3d"] .w3d-video-live-frame {
+  border: 1px solid var(--w3d-card-border) !important;
+  box-shadow: var(--w3d-shadow-recessed) !important;
+}
+
+[data-theme-system="3d"] .w3d-video-overlay-btn,
+[data-theme-system="3d"] .w3d-video-play-btn {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 /* 11. Map Wells & Floating Map Controls */
 [data-theme-system="3d"] .w3d-map-well {
   background-color: var(--w3d-surface-inset) !important;

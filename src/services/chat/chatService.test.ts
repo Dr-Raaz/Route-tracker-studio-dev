@@ -245,3 +245,187 @@ test('markMessageDelivered acknowledges a message through the server RPC', async
     args: { p_conversation_id: 'conv-1', p_message_id: 'message-9' },
   }]);
 });
+
+test('listConversations and listMessages map voice metadata cleanly', async () => {
+  const client = {
+    rpc: async (fn: string) => {
+      if (fn === 'list_conversations_v2') {
+        return {
+          data: [
+            {
+              conversation_id: 'conv-1',
+              peer_user_id: 'user-2',
+              peer_username: 'bob',
+              peer_display_name: 'Bob',
+              is_friend: true,
+              last_message_id: 'vm-1',
+              last_message_sender_id: 'user-2',
+              last_message_body: 'Voice message',
+              last_message_created_at: '2026-12-07T10:00:00.000Z',
+              last_read_at: null,
+              unread_count: 1,
+              created_at: '2026-12-07T09:00:00.000Z',
+              last_message_type: 'voice',
+            },
+          ],
+          error: null,
+          status: 200,
+        };
+      }
+      if (fn === 'list_messages_v2') {
+        return {
+          data: [
+            {
+              id: 'vm-1',
+              conversation_id: 'conv-1',
+              sender_id: 'user-2',
+              body: 'Voice message',
+              created_at: '2026-12-07T10:00:00.000Z',
+              reply_to_message_id: null,
+              reply_body: null,
+              reply_sender_id: null,
+              delivery_state: null,
+              message_type: 'voice',
+              media_path: 'conv-1/user-2/11111111-1111-4111-8111-111111111111.m4a',
+              media_mime_type: 'audio/mp4',
+              media_duration_ms: 4200,
+              media_size_bytes: 18500,
+              media_waveform: [0.2, 0.7, 0.4],
+            },
+          ],
+          error: null,
+          status: 200,
+        };
+      }
+      throw new Error(`Unexpected RPC ${fn}`);
+    },
+  } as unknown as SupabaseClient<Database>;
+
+  const convs = await listConversations(client);
+  assert.equal(convs[0].lastMessageType, 'voice');
+
+  const page = await listMessages(client, 'conv-1');
+  assert.equal(page.messages[0].messageType, 'voice');
+  assert.equal(page.messages[0].mediaDurationMs, 4200);
+  assert.deepEqual(page.messages[0].mediaWaveform, [0.2, 0.7, 0.4]);
+});
+
+test('uploadAndSendVoiceMessage uploads to private storage, commits RPC, and reuses mediaPath on retry', async () => {
+  const { uploadAndSendVoiceMessage, resolveVoicePlaybackUrl } = await import('./voiceMessageService');
+  const { VoiceSignedUrlCache } = await import('./voiceAudioLogic');
+
+  const validWebmBytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02, 0x03, 0x04]);
+  const recording = {
+    recordingId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    blob: new Blob([validWebmBytes], { type: 'audio/webm' }),
+    mimeType: 'audio/webm' as const,
+    extension: 'webm' as const,
+    durationMs: 3200,
+    sizeBytes: validWebmBytes.byteLength,
+    waveform: [0.25, 0.65, 0.9],
+  };
+
+  let uploadCalls = 0;
+  let rpcAttempts = 0;
+  let signedUrlCalls = 0;
+  const uploadedPaths: string[] = [];
+
+  const mockClient = {
+    storage: {
+      from: (bucket: string) => {
+        assert.equal(bucket, 'chat-voice-messages');
+        return {
+          upload: async (path: string) => {
+            uploadCalls += 1;
+            uploadedPaths.push(path);
+            if (uploadCalls === 2) {
+              return { data: null, error: { statusCode: '409', message: 'The resource already exists' } };
+            }
+            return { data: { path }, error: null };
+          },
+          createSignedUrl: async (path: string, ttl: number) => {
+            signedUrlCalls += 1;
+            assert.equal(ttl, 120);
+            return { data: { signedUrl: `https://storage.local/signed/${path}?v=${signedUrlCalls}` }, error: null };
+          },
+          remove: async () => ({ data: [], error: null }),
+        };
+      },
+    },
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      assert.equal(fn, 'send_voice_message');
+      rpcAttempts += 1;
+      if (rpcAttempts === 1) {
+        return { data: null, error: { code: '500', message: 'temporary outage' }, status: 500 };
+      }
+      return {
+        data: [
+          {
+            id: 'voice-msg-1',
+            conversation_id: args.p_conversation_id,
+            sender_id: 'user-1',
+            body: 'Voice message',
+            created_at: '2026-12-07T10:05:00.000Z',
+            reply_to_message_id: null,
+            reply_body: null,
+            reply_sender_id: null,
+            message_type: 'voice',
+            media_path: args.p_media_path,
+            media_mime_type: args.p_media_mime_type,
+            media_duration_ms: args.p_media_duration_ms,
+            media_size_bytes: args.p_media_size_bytes,
+            media_waveform: args.p_media_waveform,
+          },
+        ],
+        error: null,
+        status: 200,
+      };
+    },
+  } as unknown as SupabaseClient<Database>;
+
+  let capturedMediaPath: string | undefined;
+  try {
+    await uploadAndSendVoiceMessage({
+      client: mockClient,
+      conversationId: 'conv-1',
+      senderId: 'user-1',
+      recording,
+    });
+    assert.fail('Expected initial RPC failure to reject');
+  } catch (err) {
+    capturedMediaPath = (err as { mediaPath?: string }).mediaPath;
+  }
+
+  assert.equal(capturedMediaPath, 'conv-1/user-1/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.webm');
+
+  const progressValues: number[] = [];
+  const retryResult = await uploadAndSendVoiceMessage({
+    client: mockClient,
+    conversationId: 'conv-1',
+    senderId: 'user-1',
+    recording,
+    existingMediaPath: capturedMediaPath,
+    onProgress: (pct) => progressValues.push(pct),
+  });
+
+  assert.equal(retryResult.mediaPath, capturedMediaPath);
+  assert.equal(retryResult.message.messageType, 'voice');
+  assert.equal(retryResult.message.body, 'Voice message');
+  assert.deepEqual(uploadedPaths, [capturedMediaPath, capturedMediaPath]);
+  assert.equal(progressValues[progressValues.length - 1], 100);
+
+  const cache = new VoiceSignedUrlCache();
+  const url1 = await resolveVoicePlaybackUrl({ client: mockClient, mediaPath: capturedMediaPath!, cache });
+  const url2 = await resolveVoicePlaybackUrl({ client: mockClient, mediaPath: capturedMediaPath!, cache });
+  assert.equal(url1, url2);
+  assert.equal(signedUrlCalls, 1);
+
+  const refreshed = await resolveVoicePlaybackUrl({
+    client: mockClient,
+    mediaPath: capturedMediaPath!,
+    cache,
+    forceRefresh: true,
+  });
+  assert.notEqual(refreshed, url1);
+  assert.equal(signedUrlCalls, 2);
+});

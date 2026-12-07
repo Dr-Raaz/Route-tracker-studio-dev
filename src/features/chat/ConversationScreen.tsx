@@ -16,7 +16,9 @@ import {
   Loader2,
   MapPin,
   MessageCircle,
+  Mic,
   Send,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -34,7 +36,33 @@ import {
   resolveConversationEarthButtonMode,
   type FamilyPeerRelationship,
 } from '../../services/family/familyLogic';
+import {
+  formatVoiceDuration,
+  getComposerActionMode,
+  VoicePlaybackCoordinator,
+  type CapturedVoiceRecording,
+} from '../../services/chat/voiceAudioLogic';
+import {
+  formatVideoDuration,
+  toggleComposerMediaMode,
+  VIDEO_HOLD_START_DELAY_MS,
+  VIDEO_TAP_MAX_MOVE_PX,
+  type CapturedVideoRecording,
+  type ComposerMediaMode,
+} from '../../services/chat/videoMediaLogic';
 import { getConversationLocationShareViewState } from './chatViewModel';
+import {
+  useVoiceComposerController,
+  VoiceComposerBar,
+  type VoiceSendResult,
+} from './VoiceComposerBar';
+import {
+  useVideoComposerController,
+  VideoComposerBar,
+  type VideoSendResult,
+} from './VideoComposerBar';
+import { VoiceMessageBubble } from './VoiceMessageBubble';
+import { VideoMessageBubble } from './VideoMessageBubble';
 
 const SharedLocationMap = React.lazy(() =>
   import('./SharedLocationMap').then((mod) => ({ default: mod.SharedLocationMap }))
@@ -59,6 +87,24 @@ export interface ConversationScreenProps {
   locationShareError?: string | null;
   onLoadOlder?: () => Promise<void>;
   onSendMessage?: (body: string, replyToMessageId?: string | null) => Promise<boolean>;
+  onSendVoiceMessage?: (
+    recording: CapturedVoiceRecording,
+    options?: {
+      mediaPath?: string | null;
+      replyToMessageId?: string | null;
+      onProgress?: (percent: number) => void;
+    }
+  ) => Promise<VoiceSendResult>;
+  onResolveVoiceUrl?: (mediaPath: string, forceRefresh?: boolean) => Promise<string>;
+  onSendVideoMessage?: (
+    recording: CapturedVideoRecording,
+    options?: {
+      mediaPath?: string | null;
+      replyToMessageId?: string | null;
+      onProgress?: (percent: number) => void;
+    }
+  ) => Promise<VideoSendResult>;
+  onResolveVideoUrl?: (mediaPath: string, forceRefresh?: boolean) => Promise<string>;
   onDeleteMessage?: (messageId: string, forBoth: boolean) => Promise<boolean>;
   onDeleteConversation?: (forBoth: boolean) => Promise<boolean>;
   onSetConversationMute?: (mutedUntil: string | null) => Promise<boolean>;
@@ -126,6 +172,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   locationShareError = null,
   onLoadOlder,
   onSendMessage,
+  onSendVoiceMessage,
+  onResolveVoiceUrl,
+  onSendVideoMessage,
+  onResolveVideoUrl,
   onDeleteMessage,
   onDeleteConversation,
   onSetConversationMute,
@@ -174,11 +224,39 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const earthTriggerRef = useRef<HTMLButtonElement | null>(null);
   const lastConversationIdRef = useRef<string | null>(null);
   const lastTailMessageIdRef = useRef<string | null>(null);
+  const playbackCoordinatorRef = useRef<VoicePlaybackCoordinator | null>(null);
+  if (!playbackCoordinatorRef.current) {
+    playbackCoordinatorRef.current = new VoicePlaybackCoordinator();
+  }
 
   const conversationId = conversation?.conversationId ?? null;
   const tailMessageId = messages.length > 0 ? messages[messages.length - 1].id : null;
 
+  const [composerMediaMode, setComposerMediaMode] = useState<ComposerMediaMode>('voice');
+  const [modeSwitchNotice, setModeSwitchNotice] = useState<string | null>(null);
+  const modeNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sharedActionGestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startedAtMs: number;
+    holdStarted: boolean;
+    activeMode: ComposerMediaMode;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+
   useEffect(() => {
+    playbackCoordinatorRef.current?.stopAll();
+    if (sharedActionGestureRef.current?.timer) {
+      clearTimeout(sharedActionGestureRef.current.timer);
+    }
+    sharedActionGestureRef.current = null;
+    if (modeNoticeTimerRef.current) {
+      clearTimeout(modeNoticeTimerRef.current);
+      modeNoticeTimerRef.current = null;
+    }
+    setComposerMediaMode('voice');
+    setModeSwitchNotice(null);
     setDraft('');
     setIsSharePopupOpen(false);
     setIsSharedMapOpen(false);
@@ -190,6 +268,24 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     setLocationShareEndedNotice(null);
     setPendingConfirm(null);
   }, [conversationId]);
+
+  useEffect(() => {
+    return () => {
+      if (sharedActionGestureRef.current?.timer) {
+        clearTimeout(sharedActionGestureRef.current.timer);
+      }
+      if (modeNoticeTimerRef.current) {
+        clearTimeout(modeNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const coordinator = playbackCoordinatorRef.current;
+    return () => {
+      coordinator?.stopAll();
+    };
+  }, []);
 
   useEffect(() => {
     if (!isChatMenuOpen && !activeMessageId) return;
@@ -265,6 +361,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   }, [isSharedMapOpen]);
 
   const openSharedMap = () => {
+    playbackCoordinatorRef.current?.stopAll();
     const existingState =
       window.history.state && typeof window.history.state === 'object'
         ? window.history.state as Record<string, unknown>
@@ -442,7 +539,166 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   );
 
   const trimmedLength = draft.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '').length;
+  const composerActionMode = getComposerActionMode(draft);
   const canSubmit = canCompose && !isSending && trimmedLength > 0 && trimmedLength <= MESSAGE_MAX_LENGTH;
+
+  const voiceController = useVoiceComposerController({
+    conversationId,
+    canCompose,
+    replyToMessageId: replyTarget?.id ?? null,
+    onClearReply: () => setReplyTarget(null),
+    onSendVoiceMessage,
+  });
+  const isVoiceBarActive =
+    voiceController.phase !== 'idle' && voiceController.phase !== 'permission_denied';
+
+  const videoController = useVideoComposerController({
+    conversationId,
+    canCompose,
+    replyToMessageId: replyTarget?.id ?? null,
+    onClearReply: () => setReplyTarget(null),
+    onSendVideoMessage,
+  });
+  const isVideoBarActive =
+    videoController.phase !== 'idle' && videoController.phase !== 'permission_denied';
+
+  const isMediaBarActive = isVoiceBarActive || isVideoBarActive;
+
+  const announceModeToggle = (nextMode: ComposerMediaMode) => {
+    if (modeNoticeTimerRef.current) {
+      clearTimeout(modeNoticeTimerRef.current);
+    }
+    setModeSwitchNotice(
+      nextMode === 'video'
+        ? 'Video mode · Hold button to record'
+        : 'Voice mode · Hold button to record'
+    );
+    modeNoticeTimerRef.current = setTimeout(() => {
+      setModeSwitchNotice(null);
+      modeNoticeTimerRef.current = null;
+    }, 1800);
+  };
+
+  const activatePendingHold = () => {
+    const g = sharedActionGestureRef.current;
+    if (!g || g.holdStarted) return;
+    if (g.timer) {
+      clearTimeout(g.timer);
+      g.timer = null;
+    }
+    g.holdStarted = true;
+    setModeSwitchNotice(null);
+    if (g.activeMode === 'video') {
+      videoController.beginHoldFromSharedGesture(g.pointerId, g.startX, g.startY, g.startedAtMs);
+    } else {
+      voiceController.beginHoldFromSharedGesture?.(g.pointerId, g.startX, g.startY, g.startedAtMs);
+    }
+  };
+
+  const handleSharedMediaPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (!canCompose || isSending || isMediaBarActive) return;
+    if (composerMediaMode === 'voice' && !onSendVoiceMessage) return;
+    if (composerMediaMode === 'video' && !onSendVideoMessage && !onSendVoiceMessage) return;
+
+    event.preventDefault();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+
+    if (sharedActionGestureRef.current?.timer) {
+      clearTimeout(sharedActionGestureRef.current.timer);
+    }
+
+    const activeMode = composerMediaMode;
+    const timer = setTimeout(() => {
+      activatePendingHold();
+    }, VIDEO_HOLD_START_DELAY_MS);
+
+    sharedActionGestureRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startedAtMs: Date.now(),
+      holdStarted: false,
+      activeMode,
+      timer,
+    };
+  };
+
+  const handleSharedMediaPointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const g = sharedActionGestureRef.current;
+    if (!g || g.pointerId !== event.pointerId) return;
+
+    if (!g.holdStarted) {
+      const travel = Math.hypot(event.clientX - g.startX, event.clientY - g.startY);
+      if (travel < VIDEO_TAP_MAX_MOVE_PX) return;
+      activatePendingHold();
+    }
+
+    if (g.activeMode === 'video') {
+      videoController.handleVideoPointerMove(event);
+    } else {
+      voiceController.handleMicPointerMove(event);
+    }
+  };
+
+  const handleSharedMediaPointerUp = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const g = sharedActionGestureRef.current;
+    if (!g || g.pointerId !== event.pointerId) return;
+
+    if (g.timer) {
+      clearTimeout(g.timer);
+      g.timer = null;
+    }
+
+    if (!g.holdStarted) {
+      sharedActionGestureRef.current = null;
+      const nextMode = toggleComposerMediaMode(composerMediaMode);
+      setComposerMediaMode(nextMode);
+      announceModeToggle(nextMode);
+      return;
+    }
+
+    const mode = g.activeMode;
+    sharedActionGestureRef.current = null;
+    if (mode === 'video') {
+      videoController.handleVideoPointerUp(event);
+    } else {
+      voiceController.handleMicPointerUp(event);
+    }
+  };
+
+  const handleSharedMediaPointerCancel = () => {
+    const g = sharedActionGestureRef.current;
+    if (g?.timer) {
+      clearTimeout(g.timer);
+      g.timer = null;
+    }
+    const mode = g?.activeMode ?? composerMediaMode;
+    const wasHoldStarted = Boolean(g?.holdStarted);
+    sharedActionGestureRef.current = null;
+
+    if (wasHoldStarted) {
+      if (mode === 'video') {
+        videoController.handleVideoPointerCancel();
+      } else {
+        voiceController.handleMicPointerCancel();
+      }
+    }
+  };
+
+  const handleSharedMediaKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if ((event.key === 'm' || event.key === 'M') && !isMediaBarActive) {
+      event.preventDefault();
+      const nextMode = toggleComposerMediaMode(composerMediaMode);
+      setComposerMediaMode(nextMode);
+      announceModeToggle(nextMode);
+      return;
+    }
+    if (composerMediaMode === 'video') {
+      videoController.handleVideoKeyDown(event);
+    } else {
+      voiceController.handleMicKeyDown(event);
+    }
+  };
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -941,7 +1197,25 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             : 'w3d-chat-bubble-received bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-md'
                         }`}
                       >
-                        {isOwn ? (
+                        {message.messageType === 'voice' ? (
+                          <VoiceMessageBubble
+                            message={message}
+                            isOwn={isOwn}
+                            formattedTime={formatMessageTime(message.createdAt)}
+                            fullTimestampLabel={formatMessageTimestampLabel(message.createdAt)}
+                            coordinator={playbackCoordinatorRef.current}
+                            resolvePlaybackUrl={onResolveVoiceUrl}
+                          />
+                        ) : message.messageType === 'video' ? (
+                          <VideoMessageBubble
+                            message={message}
+                            isOwn={isOwn}
+                            formattedTime={formatMessageTime(message.createdAt)}
+                            fullTimestampLabel={formatMessageTimestampLabel(message.createdAt)}
+                            coordinator={playbackCoordinatorRef.current}
+                            resolvePlaybackUrl={onResolveVideoUrl}
+                          />
+                        ) : isOwn ? (
                           <>
                             <div className="text-[15px] leading-5 whitespace-pre-wrap break-words">
                               {message.body}
@@ -991,7 +1265,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             data-testid="message-actions"
                           >
                             <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => handleReply(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
-                            <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => void handleCopyMessage(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800" data-testid={`copy-message-${message.id}`}><Copy className="w-3.5 h-3.5" />Copy</button>
+                            {message.messageType !== 'voice' && message.messageType !== 'video' && (
+                              <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => void handleCopyMessage(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800" data-testid={`copy-message-${message.id}`}><Copy className="w-3.5 h-3.5" />Copy</button>
+                            )}
                             <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: false }); }} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
                             <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: true }); }} className="w3d-menu-item w3d-menu-item-danger px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
                           </div>
@@ -1010,10 +1286,30 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
         {replyTarget && (
           <div className="w3d-card mb-2 px-3 py-2 rounded-2xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200 dark:border-blue-900 flex items-center gap-2">
             <Reply className="w3d-accent-icon w-4 h-4 text-blue-500 shrink-0" />
-            <div className="min-w-0 flex-1"><p className="w3d-accent-link text-[10px] font-semibold text-blue-600 dark:text-blue-400">Replying to {replyTarget.senderId === currentUserId ? 'yourself' : peerTitle}</p><p className="w3d-muted text-xs truncate text-slate-600 dark:text-slate-300">{replyTarget.body}</p></div>
+            <div className="min-w-0 flex-1">
+              <p className="w3d-accent-link text-[10px] font-semibold text-blue-600 dark:text-blue-400">Replying to {replyTarget.senderId === currentUserId ? 'yourself' : peerTitle}</p>
+              <p className="w3d-muted text-xs truncate text-slate-600 dark:text-slate-300">
+                {replyTarget.messageType === 'voice'
+                  ? `Voice message${replyTarget.mediaDurationMs ? ` (${formatVoiceDuration(replyTarget.mediaDurationMs)})` : ''}`
+                  : replyTarget.messageType === 'video'
+                    ? `Video message${replyTarget.mediaDurationMs ? ` (${formatVideoDuration(replyTarget.mediaDurationMs)})` : ''}`
+                    : replyTarget.body}
+              </p>
+            </div>
             <button type="button" aria-label="Cancel reply" onClick={() => setReplyTarget(null)} className="w3d-btn-ghost p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800"><X className="w-4 h-4" /></button>
           </div>
         )}
+        {modeSwitchNotice && !isMediaBarActive && (
+          <div
+            role="status"
+            data-testid="composer-mode-notice"
+            className="w3d-card mb-1.5 mx-auto w-fit px-3 py-1 rounded-full bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-white/80 dark:border-white/10 text-[11px] font-medium text-slate-700 dark:text-slate-200 shadow-sm"
+          >
+            {modeSwitchNotice}
+          </div>
+        )}
+        {!isVoiceBarActive && <VoiceComposerBar controller={voiceController} />}
+        {!isVideoBarActive && <VideoComposerBar controller={videoController} />}
         <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-2">
           {canShowLocationShareButton && !isMapPopup && (
             <div ref={sharePopupContainerRef} className="relative shrink-0 flex flex-col items-center gap-0.5">
@@ -1184,37 +1480,99 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             </div>
           )}
 
-          <div className="min-w-0 flex-1 flex items-center gap-2">
-          <label htmlFor={isMapPopup ? `${inputId}-map-popup` : inputId} className="sr-only">
-            Message
-          </label>
-          <input
-            ref={messageInputRef}
-            id={isMapPopup ? `${inputId}-map-popup` : inputId}
-            type="text"
-            value={draft}
-            maxLength={MESSAGE_MAX_LENGTH}
-            disabled={!canCompose}
-            onChange={(event) => setDraft(event.target.value)}
-            placeholder={
-              !conversation
-                ? 'Select a conversation to send a message'
-                : !isAuthorizedConnection
-                  ? 'Sending is disabled because you are no longer friends'
-                  : `Message @${conversation.peerUsername}`
-            }
-            autoComplete="off"
-            className="w3d-input w-full min-w-0 min-h-[42px] px-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
-          />
-          <button
-            type="submit"
-            onPointerDown={(event) => event.preventDefault()}
-            disabled={!canSubmit}
-            aria-label="Send message"
-            className="w3d-btn-primary w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-100 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
-          >
-            <Send className="w-4 h-4" />
-          </button>
+          <div className="min-w-0 flex-1 flex items-end gap-2">
+            {isVoiceBarActive ? (
+              <div className="min-w-0 flex-1">
+                <VoiceComposerBar controller={voiceController} />
+              </div>
+            ) : isVideoBarActive ? (
+              <div className="min-w-0 flex-1">
+                <VideoComposerBar controller={videoController} />
+              </div>
+            ) : (
+              <div className="min-w-0 flex-1">
+                <label htmlFor={isMapPopup ? `${inputId}-map-popup` : inputId} className="sr-only">
+                  Message
+                </label>
+                <input
+                  ref={messageInputRef}
+                  id={isMapPopup ? `${inputId}-map-popup` : inputId}
+                  type="text"
+                  value={draft}
+                  maxLength={MESSAGE_MAX_LENGTH}
+                  disabled={!canCompose}
+                  onChange={(event) => setDraft(event.target.value)}
+                  placeholder={
+                    !conversation
+                      ? 'Select a conversation to send a message'
+                      : !isAuthorizedConnection
+                        ? 'Sending is disabled because you are no longer friends'
+                        : `Message @${conversation.peerUsername}`
+                  }
+                  autoComplete="off"
+                  className="w3d-input w-full min-w-0 min-h-[42px] px-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
+                />
+              </div>
+            )}
+            {!isMediaBarActive && composerActionMode === 'send' ? (
+              <button
+                type="submit"
+                onPointerDown={(event) => event.preventDefault()}
+                disabled={!canSubmit}
+                aria-label="Send message"
+                data-testid="composer-send-btn"
+                className="w3d-btn-primary w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-100 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={
+                  !canCompose ||
+                  isSending ||
+                  (composerMediaMode === 'voice'
+                    ? !onSendVoiceMessage && !onSendVideoMessage
+                    : !onSendVideoMessage && !onSendVoiceMessage)
+                }
+                onPointerDown={handleSharedMediaPointerDown}
+                onPointerMove={handleSharedMediaPointerMove}
+                onPointerUp={handleSharedMediaPointerUp}
+                onPointerCancel={handleSharedMediaPointerCancel}
+                onKeyDown={handleSharedMediaKeyDown}
+                aria-label={
+                  isVoiceBarActive
+                    ? 'Voice recording in progress'
+                    : isVideoBarActive
+                      ? 'Video recording in progress'
+                      : composerMediaMode === 'video'
+                        ? 'Video mode · Tap to switch to voice, hold to record video message'
+                        : 'Voice mode · Tap to switch to video, hold to record voice message'
+                }
+                title={
+                  isMediaBarActive
+                    ? 'Recording in progress'
+                    : composerMediaMode === 'video'
+                      ? 'Hold to record video · Tap to switch to voice · Swipe left to cancel · Swipe up to lock'
+                      : 'Hold to record voice · Tap to switch to video · Swipe left to cancel · Swipe up to lock'
+                }
+                data-testid={composerMediaMode === 'video' ? 'composer-video-btn' : 'composer-mic-btn'}
+                data-composer-mode={composerMediaMode}
+                className={`w3d-btn-primary touch-none select-none relative w-10 h-10 rounded-full flex items-center justify-center transition-colors shrink-0 shadow-sm ${
+                  isMediaBarActive
+                    ? 'bg-rose-600 text-white ring-2 ring-rose-300/70 dark:ring-rose-900'
+                    : composerMediaMode === 'video'
+                      ? 'bg-indigo-600 hover:bg-indigo-700 text-white ring-2 ring-indigo-300/60 dark:ring-indigo-800/70'
+                      : 'bg-blue-600 hover:bg-blue-700 text-white'
+                } disabled:opacity-60 disabled:cursor-not-allowed`}
+              >
+                {composerMediaMode === 'video' ? (
+                  <Video className="w-4 h-4" />
+                ) : (
+                  <Mic className="w-4 h-4" />
+                )}
+              </button>
+            )}
           </div>
         </form>
       </div>

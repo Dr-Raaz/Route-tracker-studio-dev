@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthState } from '../auth/authState';
 import type { Database } from '../supabase/database.types';
+import { parseWaveformArray } from './voiceAudioLogic';
 
 export const MESSAGE_MAX_LENGTH = 2000;
 export const DEFAULT_MESSAGE_PAGE_SIZE = 50;
@@ -19,6 +20,7 @@ export interface ConversationListItem {
   unreadCount: number;
   createdAt: string;
   mutedUntil?: string | null;
+  lastMessageType?: 'text' | 'voice' | 'video' | null;
 }
 
 export interface ConversationSummary {
@@ -41,6 +43,12 @@ export interface ChatMessage {
   replyBody?: string | null;
   replySenderId?: string | null;
   deliveryState?: 'sent' | 'delivered' | 'read' | null;
+  messageType?: 'text' | 'voice' | 'video';
+  mediaPath?: string | null;
+  mediaMimeType?: string | null;
+  mediaDurationMs?: number | null;
+  mediaSizeBytes?: number | null;
+  mediaWaveform?: number[] | null;
 }
 
 export interface MessagePageCursor {
@@ -212,6 +220,14 @@ export async function listConversations(
     unreadCount: Number(row.unread_count ?? 0),
     createdAt: row.created_at,
     mutedUntil: row.muted_until ?? null,
+    lastMessageType:
+      row.last_message_type === 'voice'
+        ? 'voice'
+        : row.last_message_type === 'video'
+          ? 'video'
+          : row.last_message_id
+            ? 'text'
+            : null,
   }));
 }
 
@@ -272,7 +288,7 @@ export async function listMessages(
     throw withStatus(error, status);
   }
 
-  const rows = (data ?? []).map((row) => ({
+  const rows: ChatMessage[] = (data ?? []).map((row): ChatMessage => ({
     id: row.id,
     conversationId: row.conversation_id,
     senderId: row.sender_id,
@@ -282,6 +298,17 @@ export async function listMessages(
     replyBody: row.reply_body ?? null,
     replySenderId: row.reply_sender_id ?? null,
     deliveryState: row.delivery_state ?? null,
+    messageType:
+      row.message_type === 'voice'
+        ? 'voice'
+        : row.message_type === 'video'
+          ? 'video'
+          : 'text',
+    mediaPath: row.media_path ?? null,
+    mediaMimeType: row.media_mime_type ?? null,
+    mediaDurationMs: typeof row.media_duration_ms === 'number' ? row.media_duration_ms : null,
+    mediaSizeBytes: typeof row.media_size_bytes === 'number' ? row.media_size_bytes : null,
+    mediaWaveform: parseWaveformArray(row.media_waveform),
   }));
 
   const hasMore = rows.length > safeLimit;
@@ -349,6 +376,7 @@ export async function sendMessage(
     replyBody: row.reply_body ?? null,
     replySenderId: row.reply_sender_id ?? null,
     deliveryState: 'sent',
+    messageType: 'text',
   };
 }
 

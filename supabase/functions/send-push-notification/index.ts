@@ -62,7 +62,7 @@ Deno.serve(async (req) => {
 
   if (payload?.kind === "chat_message" && typeof payload.message_id === "string") {
     const { data: message } = await admin.from("messages")
-      .select("id, sender_id, conversation_id, body")
+      .select("id, sender_id, conversation_id, body, message_type")
       .eq("id", payload.message_id).maybeSingle();
     if (!message || message.sender_id !== user.id) return json({ error: "Message not found or not owned by caller" }, 403);
     const { data: conversation } = await admin.from("conversations")
@@ -72,7 +72,12 @@ Deno.serve(async (req) => {
     eventId = message.id;
     eventType = "chat_message";
     title = "New message";
-    body = message.body;
+    body =
+      message.message_type === "voice"
+        ? "Sent you a voice message"
+        : message.message_type === "video"
+          ? "Sent you a video message"
+          : message.body;
     data = { type: "chat_message", conversationId: message.conversation_id };
   } else if (payload?.kind === "friend_request" && typeof payload.request_id === "string") {
     const { data: request } = await admin.from("friend_requests")
