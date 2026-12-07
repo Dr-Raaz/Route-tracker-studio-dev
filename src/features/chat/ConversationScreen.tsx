@@ -1299,7 +1299,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   onPointerCancel={voiceController.handleMicPointerCancel}
                   onKeyDown={voiceController.handleMicKeyDown}
                   aria-label="Record voice message"
-                  title="Hold or tap to record voice message"
+                  title="Hold to record · release to send · swipe left to cancel · swipe up to lock"
                   data-testid="composer-mic-btn"
                   className="w3d-btn-primary touch-none select-none w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
                 >
