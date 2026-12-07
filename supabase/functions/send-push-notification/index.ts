@@ -72,7 +72,12 @@ Deno.serve(async (req) => {
     eventId = message.id;
     eventType = "chat_message";
     title = "New message";
-    body = message.message_type === "voice" ? "Sent you a voice message" : message.body;
+    body =
+      message.message_type === "voice"
+        ? "Sent you a voice message"
+        : message.message_type === "video"
+          ? "Sent you a video message"
+          : message.body;
     data = { type: "chat_message", conversationId: message.conversation_id };
   } else if (payload?.kind === "friend_request" && typeof payload.request_id === "string") {
     const { data: request } = await admin.from("friend_requests")

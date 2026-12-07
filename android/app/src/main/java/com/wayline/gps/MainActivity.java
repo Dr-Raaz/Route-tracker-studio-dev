@@ -9,6 +9,7 @@ import com.getcapacitor.BridgeActivity;
 import com.wayline.gps.tracking.bridge.WaylineTrackingPlugin;
 import com.wayline.gps.notifications.WaylinePushPlugin;
 import com.wayline.gps.voice.WaylineVoicePlugin;
+import com.wayline.gps.video.WaylineVideoPlugin;
 
 public class MainActivity extends BridgeActivity {
     @Override
@@ -22,6 +23,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(WaylineTrackingPlugin.class);
         registerPlugin(WaylinePushPlugin.class);
         registerPlugin(WaylineVoicePlugin.class);
+        registerPlugin(WaylineVideoPlugin.class);
         super.onCreate(savedInstanceState);
         ensurePushNotificationChannel();
     }

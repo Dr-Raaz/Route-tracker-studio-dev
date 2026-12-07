@@ -56,11 +56,14 @@
             android:foregroundServiceType="location" />
     </application>
 
-    <!-- Network & Location Features -->
+    <!-- Network, Location & Camera Features -->
     <uses-feature
         android:name="android.hardware.location.gps"
         android:required="false"
         tools:replace="android:required" />
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
 
     <!-- Stage 1 Required Permissions -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -71,8 +74,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <!-- Android 13+ (API 33+): required for local tracking notifications & foreground service visibility -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Voice messaging: foreground user-initiated voice recording only (no background mic service) -->
+    <!-- Voice & Video messaging: foreground user-initiated capture only -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.CAMERA" />
 
     <!--
         Deferred to Stage 2+ (after prominent in-app disclosure and user justification flow):

@@ -20,7 +20,7 @@ export interface ConversationListItem {
   unreadCount: number;
   createdAt: string;
   mutedUntil?: string | null;
-  lastMessageType?: 'text' | 'voice' | null;
+  lastMessageType?: 'text' | 'voice' | 'video' | null;
 }
 
 export interface ConversationSummary {
@@ -43,7 +43,7 @@ export interface ChatMessage {
   replyBody?: string | null;
   replySenderId?: string | null;
   deliveryState?: 'sent' | 'delivered' | 'read' | null;
-  messageType?: 'text' | 'voice';
+  messageType?: 'text' | 'voice' | 'video';
   mediaPath?: string | null;
   mediaMimeType?: string | null;
   mediaDurationMs?: number | null;
@@ -220,7 +220,14 @@ export async function listConversations(
     unreadCount: Number(row.unread_count ?? 0),
     createdAt: row.created_at,
     mutedUntil: row.muted_until ?? null,
-    lastMessageType: row.last_message_type === 'voice' ? 'voice' : row.last_message_id ? 'text' : null,
+    lastMessageType:
+      row.last_message_type === 'voice'
+        ? 'voice'
+        : row.last_message_type === 'video'
+          ? 'video'
+          : row.last_message_id
+            ? 'text'
+            : null,
   }));
 }
 
@@ -291,7 +298,12 @@ export async function listMessages(
     replyBody: row.reply_body ?? null,
     replySenderId: row.reply_sender_id ?? null,
     deliveryState: row.delivery_state ?? null,
-    messageType: row.message_type === 'voice' ? 'voice' : 'text',
+    messageType:
+      row.message_type === 'voice'
+        ? 'voice'
+        : row.message_type === 'video'
+          ? 'video'
+          : 'text',
     mediaPath: row.media_path ?? null,
     mediaMimeType: row.media_mime_type ?? null,
     mediaDurationMs: typeof row.media_duration_ms === 'number' ? row.media_duration_ms : null,

@@ -185,7 +185,7 @@ export interface Database {
           body: string;
           created_at: string;
           reply_to_message_id: string | null;
-          message_type: 'text' | 'voice';
+          message_type: 'text' | 'voice' | 'video';
           media_path: string | null;
           media_mime_type: string | null;
           media_duration_ms: number | null;
@@ -199,7 +199,7 @@ export interface Database {
           body: string;
           created_at?: string;
           reply_to_message_id?: string | null;
-          message_type?: 'text' | 'voice';
+          message_type?: 'text' | 'voice' | 'video';
           media_path?: string | null;
           media_mime_type?: string | null;
           media_duration_ms?: number | null;
@@ -213,7 +213,7 @@ export interface Database {
           body?: string;
           created_at?: string;
           reply_to_message_id?: string | null;
-          message_type?: 'text' | 'voice';
+          message_type?: 'text' | 'voice' | 'video';
           media_path?: string | null;
           media_mime_type?: string | null;
           media_duration_ms?: number | null;
@@ -685,7 +685,7 @@ export interface Database {
           last_message_sender_id: string | null; last_message_body: string | null;
           last_message_created_at: string | null; last_read_at: string | null;
           unread_count: number; created_at: string; muted_until: string | null;
-          last_message_type?: 'text' | 'voice' | null;
+          last_message_type?: 'text' | 'voice' | 'video' | null;
         }>;
       };
       list_messages_v2: {
@@ -694,7 +694,7 @@ export interface Database {
           id: string; conversation_id: string; sender_id: string; body: string; created_at: string;
           reply_to_message_id: string | null; reply_body: string | null; reply_sender_id: string | null;
           delivery_state: 'sent' | 'delivered' | 'read' | null;
-          message_type?: 'text' | 'voice' | null;
+          message_type?: 'text' | 'voice' | 'video' | null;
           media_path?: string | null;
           media_mime_type?: string | null;
           media_duration_ms?: number | null;
@@ -723,6 +723,26 @@ export interface Database {
           id: string; conversation_id: string; sender_id: string; body: string; created_at: string;
           reply_to_message_id: string | null; reply_body: string | null; reply_sender_id: string | null;
           message_type: 'voice';
+          media_path: string;
+          media_mime_type: string;
+          media_duration_ms: number;
+          media_size_bytes: number;
+          media_waveform: number[] | null;
+        }>;
+      };
+      send_video_message: {
+        Args: {
+          p_conversation_id: string;
+          p_media_path: string;
+          p_media_mime_type: string;
+          p_media_duration_ms: number;
+          p_media_size_bytes: number;
+          p_reply_to_message_id?: string | null;
+        };
+        Returns: Array<{
+          id: string; conversation_id: string; sender_id: string; body: string; created_at: string;
+          reply_to_message_id: string | null; reply_body: string | null; reply_sender_id: string | null;
+          message_type: 'video';
           media_path: string;
           media_mime_type: string;
           media_duration_ms: number;

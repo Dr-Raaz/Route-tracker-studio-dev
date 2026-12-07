@@ -767,6 +767,18 @@ html[data-theme-system="3d"] body,
   background-color: var(--w3d-danger-icon) !important;
 }
 
+[data-theme-system="3d"] .w3d-video-frame,
+[data-theme-system="3d"] .w3d-video-live-frame {
+  border: 1px solid var(--w3d-card-border) !important;
+  box-shadow: var(--w3d-shadow-recessed) !important;
+}
+
+[data-theme-system="3d"] .w3d-video-overlay-btn,
+[data-theme-system="3d"] .w3d-video-play-btn {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 /* 11. Map Wells & Floating Map Controls */
 [data-theme-system="3d"] .w3d-map-well {
   background-color: var(--w3d-surface-inset) !important;

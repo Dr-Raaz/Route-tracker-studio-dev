@@ -38,6 +38,7 @@ export interface VoiceComposerController {
   handleMicPointerUp: (event: React.PointerEvent<HTMLButtonElement>) => void;
   handleMicPointerCancel: () => void;
   handleMicKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => void;
+  beginHoldFromSharedGesture?: (pointerId: number, startX: number, startY: number, startedAtMs: number) => void;
   stopLockedRecording: () => Promise<void>;
   sendLockedRecording: () => Promise<void>;
   cancelActiveRecording: () => Promise<void>;
@@ -328,21 +329,30 @@ export function useVoiceComposerController({
     [canCompose, cleanupPreviewAudio, enterPreview, finalizeRecordingAndSend, finalizeRecordingToPreview, onSendVoiceMessage]
   );
 
+  const beginHoldFromSharedGesture = useCallback(
+    (pointerId: number, startX: number, startY: number, startedAtMs: number) => {
+      if (!canCompose || !onSendVoiceMessage) return;
+      if (phaseRef.current !== 'idle' && phaseRef.current !== 'permission_denied') return;
+      gestureRef.current = {
+        pointerId,
+        startX,
+        startY,
+        startedAtMs,
+        maxTravelPx: 0,
+        pendingResolution: 'hold',
+      };
+      void beginRecording('recording_hold');
+    },
+    [beginRecording, canCompose, onSendVoiceMessage]
+  );
+
   const handleMicPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
     if (!canCompose || !onSendVoiceMessage) return;
     if (phaseRef.current !== 'idle' && phaseRef.current !== 'permission_denied') return;
     event.preventDefault();
     event.currentTarget.setPointerCapture?.(event.pointerId);
 
-    gestureRef.current = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      startedAtMs: Date.now(),
-      maxTravelPx: 0,
-      pendingResolution: 'hold',
-    };
-    void beginRecording('recording_hold');
+    beginHoldFromSharedGesture(event.pointerId, event.clientX, event.clientY, Date.now());
   };
 
   const handleMicPointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
@@ -516,6 +526,7 @@ export function useVoiceComposerController({
     handleMicPointerUp,
     handleMicPointerCancel,
     handleMicKeyDown,
+    beginHoldFromSharedGesture,
     stopLockedRecording,
     sendLockedRecording,
     cancelActiveRecording,
