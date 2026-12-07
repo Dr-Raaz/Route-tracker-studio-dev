@@ -4,7 +4,6 @@ import {
   classifyHoldDragGesture,
   downsampleWaveform,
   formatVoiceDuration,
-  shouldConvertHoldReleaseToLockedTap,
   type CapturedVoiceRecording,
   type VoiceComposerPhase,
 } from '../../services/chat/voiceAudioLogic';
@@ -38,8 +37,8 @@ export interface VoiceComposerController {
   handleMicPointerCancel: () => void;
   handleMicKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => void;
   stopLockedRecording: () => Promise<void>;
+  sendLockedRecording: () => Promise<void>;
   cancelActiveRecording: () => Promise<void>;
-  lockRecording: () => void;
   togglePreviewPlayback: () => void;
   discardRecording: () => void;
   sendOrRetryVoice: () => Promise<void>;
@@ -96,7 +95,7 @@ export function useVoiceComposerController({
     startY: number;
     startedAtMs: number;
     maxTravelPx: number;
-    pendingResolution: 'hold' | 'tap_lock' | 'released_stop' | 'cancelled';
+    pendingResolution: 'hold' | 'released_send' | 'locked' | 'cancelled';
   } | null>(null);
 
   const cleanupPreviewAudio = useCallback(() => {
@@ -166,6 +165,44 @@ export function useVoiceComposerController({
     [cleanupPreviewAudio]
   );
 
+  const uploadCapturedRecording = useCallback(
+    async (captured: CapturedVoiceRecording) => {
+      if (!onSendVoiceMessage || phaseRef.current === 'uploading') return;
+
+      cleanupPreviewAudio();
+      setRecording(captured);
+      setElapsedMs(captured.durationMs);
+      setDragHint('none');
+      setErrorMessage(null);
+      setUploadProgress(5);
+      setPhase('uploading');
+
+      try {
+        const result = await onSendVoiceMessage(captured, {
+          mediaPath: pendingMediaPathRef.current,
+          replyToMessageId,
+          onProgress: (pct) => setUploadProgress(pct),
+        });
+
+        if (result.mediaPath) {
+          pendingMediaPathRef.current = result.mediaPath;
+        }
+
+        if (result.ok) {
+          onClearReply?.();
+          resetAll();
+        } else {
+          setErrorMessage(result.error ?? 'Could not send voice message. Tap Retry to try again.');
+          setPhase('upload_failed');
+        }
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Could not send voice message. Tap Retry to try again.');
+        setPhase('upload_failed');
+      }
+    },
+    [cleanupPreviewAudio, onClearReply, onSendVoiceMessage, replyToMessageId, resetAll]
+  );
+
   const finalizeRecordingToPreview = useCallback(async () => {
     const active = sessionRef.current;
     sessionRef.current = null;
@@ -180,6 +217,21 @@ export function useVoiceComposerController({
       setErrorMessage(err instanceof Error ? err.message : 'Recording was too short.');
     }
   }, [enterPreview]);
+
+  const finalizeRecordingAndSend = useCallback(async () => {
+    const active = sessionRef.current;
+    sessionRef.current = null;
+    if (!active) return;
+    try {
+      const captured = await active.stop();
+      await uploadCapturedRecording(captured);
+    } catch (err) {
+      setDragHint('none');
+      setMeterBars(INITIAL_METER_BARS);
+      setPhase('idle');
+      setErrorMessage(err instanceof Error ? err.message : 'Recording was too short.');
+    }
+  }, [uploadCapturedRecording]);
 
   const cancelActiveRecording = useCallback(async () => {
     if (gestureRef.current) {
@@ -231,17 +283,20 @@ export function useVoiceComposerController({
 
         const pending = gestureRef.current?.pendingResolution;
         if (pending === 'cancelled') {
+          gestureRef.current = null;
           await session.cancel();
           setPhase('idle');
           return;
         }
 
         sessionRef.current = session;
-        if (pending === 'released_stop') {
-          await finalizeRecordingToPreview();
+        if (pending === 'released_send') {
+          gestureRef.current = null;
+          await finalizeRecordingAndSend();
           return;
         }
-        if (pending === 'tap_lock' || initialMode === 'recording_locked') {
+        if (pending === 'locked' || initialMode === 'recording_locked') {
+          gestureRef.current = null;
           setPhase('recording_locked');
         } else {
           setPhase('recording_hold');
@@ -263,7 +318,7 @@ export function useVoiceComposerController({
         }
       }
     },
-    [canCompose, cleanupPreviewAudio, enterPreview, finalizeRecordingToPreview, onSendVoiceMessage]
+    [canCompose, cleanupPreviewAudio, enterPreview, finalizeRecordingAndSend, finalizeRecordingToPreview, onSendVoiceMessage]
   );
 
   const handleMicPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
@@ -295,25 +350,22 @@ export function useVoiceComposerController({
     const classified = classifyHoldDragGesture(dx, dy);
     if (classified === 'cancel') {
       setDragHint('cancel');
-      if (phaseRef.current === 'recording_hold') {
-        void cancelActiveRecording();
-      } else {
-        gesture.pendingResolution = 'cancelled';
-      }
+      gesture.pendingResolution = 'cancelled';
       return;
     }
 
     if (classified === 'lock') {
       setDragHint('lock');
       if (phaseRef.current === 'recording_hold') {
-        setPhase('recording_locked');
         gestureRef.current = null;
+        setPhase('recording_locked');
       } else {
-        gesture.pendingResolution = 'tap_lock';
+        gesture.pendingResolution = 'locked';
       }
       return;
     }
 
+    gesture.pendingResolution = 'hold';
     if (dx <= -28) {
       setDragHint('cancel');
     } else if (dy <= -24) {
@@ -327,28 +379,30 @@ export function useVoiceComposerController({
     const gesture = gestureRef.current;
     if (!gesture || gesture.pointerId !== event.pointerId) return;
 
-    const elapsedHoldMs = Date.now() - gesture.startedAtMs;
     const dx = event.clientX - gesture.startX;
     const dy = event.clientY - gesture.startY;
     gesture.maxTravelPx = Math.max(gesture.maxTravelPx, Math.hypot(dx, dy));
-
-    const isTap = shouldConvertHoldReleaseToLockedTap(elapsedHoldMs, gesture.maxTravelPx);
+    const classified = classifyHoldDragGesture(dx, dy);
+    const resolution = classified === 'cancel' ? 'cancelled' : classified === 'lock' ? 'locked' : gesture.pendingResolution;
 
     if (phaseRef.current === 'requesting_permission') {
-      gesture.pendingResolution = isTap ? 'tap_lock' : 'released_stop';
+      gesture.pendingResolution = resolution === 'hold' ? 'released_send' : resolution;
       return;
     }
 
     gestureRef.current = null;
-    if (phaseRef.current !== 'recording_hold') return;
-
-    if (isTap) {
+    if (resolution === 'cancelled') {
+      void cancelActiveRecording();
+      return;
+    }
+    if (resolution === 'locked') {
       setDragHint('none');
       setPhase('recording_locked');
       return;
     }
+    if (phaseRef.current !== 'recording_hold') return;
 
-    void finalizeRecordingToPreview();
+    void finalizeRecordingAndSend();
   };
 
   const handleMicPointerCancel = () => {
@@ -367,17 +421,14 @@ export function useVoiceComposerController({
     }
   };
 
-  const lockRecording = () => {
-    if (phaseRef.current === 'recording_hold') {
-      gestureRef.current = null;
-      setDragHint('none');
-      setPhase('recording_locked');
-    }
-  };
-
   const stopLockedRecording = async () => {
     if (phaseRef.current !== 'recording_locked') return;
     await finalizeRecordingToPreview();
+  };
+
+  const sendLockedRecording = async () => {
+    if (phaseRef.current !== 'recording_locked') return;
+    await finalizeRecordingAndSend();
   };
 
   const togglePreviewPlayback = () => {
@@ -418,30 +469,7 @@ export function useVoiceComposerController({
 
   const sendOrRetryVoice = async () => {
     if (!recording || !onSendVoiceMessage) return;
-    if (phaseRef.current === 'uploading') return;
-
-    cleanupPreviewAudio();
-    setErrorMessage(null);
-    setUploadProgress(5);
-    setPhase('uploading');
-
-    const result = await onSendVoiceMessage(recording, {
-      mediaPath: pendingMediaPathRef.current,
-      replyToMessageId,
-      onProgress: (pct) => setUploadProgress(pct),
-    });
-
-    if (result.mediaPath) {
-      pendingMediaPathRef.current = result.mediaPath;
-    }
-
-    if (result.ok) {
-      onClearReply?.();
-      resetAll();
-    } else {
-      setErrorMessage(result.error ?? 'Could not send voice message. Tap Retry to try again.');
-      setPhase('upload_failed');
-    }
+    await uploadCapturedRecording(recording);
   };
 
   const dismissErrorState = () => {
@@ -473,8 +501,8 @@ export function useVoiceComposerController({
     handleMicPointerCancel,
     handleMicKeyDown,
     stopLockedRecording,
+    sendLockedRecording,
     cancelActiveRecording,
-    lockRecording,
     togglePreviewPlayback,
     discardRecording,
     sendOrRetryVoice,
@@ -631,26 +659,6 @@ export const VoiceComposerBar: React.FC<VoiceComposerBarProps> = ({ controller }
                   ? 'Slide up to lock'
                   : '← Slide cancel'}
             </span>
-            <button
-              type="button"
-              onClick={controller.lockRecording}
-              aria-label="Lock hands-free recording"
-              title="Lock recording"
-              data-testid="voice-lock-btn"
-              className="w3d-btn-secondary w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0"
-            >
-              <Lock className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => void controller.cancelActiveRecording()}
-              aria-label="Cancel voice recording"
-              title="Cancel recording"
-              data-testid="voice-cancel-btn"
-              className="w3d-btn-danger-soft w-8 h-8 rounded-full bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 flex items-center justify-center shrink-0"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
           </div>
         ) : (
           <div className="flex items-center gap-1.5 shrink-0">
@@ -671,12 +679,22 @@ export const VoiceComposerBar: React.FC<VoiceComposerBarProps> = ({ controller }
             <button
               type="button"
               onClick={() => void controller.stopLockedRecording()}
-              aria-label="Stop recording to preview"
-              title="Stop & preview"
+              aria-label="Stop recording"
+              title="Stop recording"
               data-testid="voice-stop-btn"
-              className="w3d-btn-primary w-9 h-9 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shrink-0 shadow-sm"
+              className="w3d-btn-secondary w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 flex items-center justify-center shrink-0"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void controller.sendLockedRecording()}
+              aria-label="Send voice message"
+              title="Send voice message"
+              data-testid="voice-locked-send-btn"
+              className="w3d-btn-primary w-9 h-9 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shrink-0 shadow-sm"
+            >
+              <Send className="w-4 h-4" />
             </button>
           </div>
         )}
