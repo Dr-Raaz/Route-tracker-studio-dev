@@ -41,6 +41,7 @@ export interface VoiceComposerController {
   beginHoldFromSharedGesture?: (pointerId: number, startX: number, startY: number, startedAtMs: number) => void;
   stopLockedRecording: () => Promise<void>;
   sendLockedRecording: () => Promise<void>;
+  sendActiveRecording: () => Promise<void>;
   cancelActiveRecording: () => Promise<void>;
   togglePreviewPlayback: () => void;
   discardRecording: () => void;
@@ -441,6 +442,11 @@ export function useVoiceComposerController({
     await finalizeRecordingAndSend();
   };
 
+  const sendActiveRecording = async () => {
+    if (phaseRef.current !== 'recording_hold' && phaseRef.current !== 'recording_locked') return;
+    await finalizeRecordingAndSend();
+  };
+
   const togglePreviewPlayback = () => {
     if (!recording) return;
     let audio = previewAudioRef.current;
@@ -512,6 +518,7 @@ export function useVoiceComposerController({
     beginHoldFromSharedGesture,
     stopLockedRecording,
     sendLockedRecording,
+    sendActiveRecording,
     cancelActiveRecording,
     togglePreviewPlayback,
     discardRecording,
@@ -706,16 +713,6 @@ export const VoiceComposerBar: React.FC<VoiceComposerBarProps> = ({ controller }
               className="w3d-btn-secondary w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 flex items-center justify-center shrink-0"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
-            </button>
-            <button
-              type="button"
-              onClick={() => void controller.sendLockedRecording()}
-              aria-label="Send voice message"
-              title="Send voice message"
-              data-testid="voice-locked-send-btn"
-              className="w3d-btn-primary w-9 h-9 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shrink-0 shadow-sm"
-            >
-              <Send className="w-4 h-4" />
             </button>
           </div>
         )}
