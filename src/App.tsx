@@ -457,6 +457,10 @@ export default function App() {
           onResolveVoiceUrl={chat.resolveVoiceUrl}
           onSendVideoMessage={chat.sendVideoMessage}
           onResolveVideoUrl={chat.resolveVideoUrl}
+          onSendAttachmentMessages={chat.sendAttachmentMessages}
+          onResolveAttachmentUrl={chat.resolveAttachmentUrl}
+          onOpenAttachmentLocalCopy={chat.openAttachmentLocalCopy}
+          onSaveAttachmentToDevice={chat.saveAttachmentToDevice}
           onRetryMediaMessage={chat.retryMediaMessage}
           onDiscardFailedMediaMessage={chat.discardFailedMediaMessage}
           onDeleteMessage={chat.deleteMessage}
@@ -515,6 +519,10 @@ export default function App() {
           onResolveVoiceUrl={chat.resolveVoiceUrl}
           onSendVideoMessage={chat.sendVideoMessage}
           onResolveVideoUrl={chat.resolveVideoUrl}
+          onSendAttachmentMessages={chat.sendAttachmentMessages}
+          onResolveAttachmentUrl={chat.resolveAttachmentUrl}
+          onOpenAttachmentLocalCopy={chat.openAttachmentLocalCopy}
+          onSaveAttachmentToDevice={chat.saveAttachmentToDevice}
           onRetryMediaMessage={chat.retryMediaMessage}
           onDiscardFailedMediaMessage={chat.discardFailedMediaMessage}
           onDeleteMessage={chat.deleteMessage}
@@ -696,6 +704,10 @@ export default function App() {
                 onResolveVoiceUrl={chat.resolveVoiceUrl}
                 onSendVideoMessage={chat.sendVideoMessage}
                 onResolveVideoUrl={chat.resolveVideoUrl}
+                onSendAttachmentMessages={chat.sendAttachmentMessages}
+                onResolveAttachmentUrl={chat.resolveAttachmentUrl}
+                onOpenAttachmentLocalCopy={chat.openAttachmentLocalCopy}
+                onSaveAttachmentToDevice={chat.saveAttachmentToDevice}
                 onRetryMediaMessage={chat.retryMediaMessage}
                 onDiscardFailedMediaMessage={chat.discardFailedMediaMessage}
                 onDeleteMessage={chat.deleteMessage}

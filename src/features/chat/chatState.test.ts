@@ -7,6 +7,7 @@ import {
   applySentMessageToConversations,
   applySentMessageToThread,
   markConversationUnreadCleared,
+  patchThreadMessageMetadata,
   reconcileOptimisticMediaMessage,
   removeOptimisticMediaMessage,
   updateOptimisticMediaMessage,
@@ -220,5 +221,25 @@ test('optimistic media helpers track upload lifecycle, preserve across refreshes
     discarded?.messages.map((m) => m.id),
     ['m1', 'server-voice-1']
   );
+
+  // Patch receiver attachment download/expiry metadata and update conversation lastMessageType
+  const srvAttach: ChatMessage = {
+    ...makeMessage('srv-attach-1', '2026-11-19T10:04:00Z', 'plan.pdf'),
+    messageType: 'file',
+    fileName: 'plan.pdf',
+    fileSizeBytes: 1200,
+    cloudExpiresAt: '2026-12-19T10:04:00Z',
+  };
+  const withAttach = applySentMessageToThread(discarded, srvAttach);
+  const patched = patchThreadMessageMetadata(withAttach, 'srv-attach-1', {
+    downloadedAt: '2026-11-19T10:05:00Z',
+    cloudExpiresAt: '2026-11-20T10:05:00Z',
+  });
+  const patchedMsg = patched?.messages.find((m) => m.id === 'srv-attach-1');
+  assert.equal(patchedMsg?.downloadedAt, '2026-11-19T10:05:00Z');
+  assert.equal(patchedMsg?.cloudExpiresAt, '2026-11-20T10:05:00Z');
+
+  const updatedConvs = applySentMessageToConversations([makeConversation()], srvAttach);
+  assert.equal(updatedConvs[0].lastMessageType, 'file');
 });
 
