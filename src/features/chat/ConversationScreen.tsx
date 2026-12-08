@@ -240,6 +240,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const [composerMediaMode, setComposerMediaMode] = useState<ComposerMediaMode>('voice');
   const [modeSwitchNotice, setModeSwitchNotice] = useState<string | null>(null);
   const modeNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suppressNextMediaClickRef = useRef(false);
   const sharedActionGestureRef = useRef<{
     pointerId: number;
     startX: number;
@@ -603,6 +604,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   };
 
   const handleSharedMediaPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
+    // Reset stale suppression before every new pointer sequence. Some WebViews
+    // do not synthesize a click after pointer capture ends.
+    suppressNextMediaClickRef.current = false;
     if (!canCompose || isSending || isMediaBarActive) return;
     if (composerMediaMode === 'voice' && !onSendVoiceMessage) return;
     if (composerMediaMode === 'video' && !onSendVideoMessage && !onSendVoiceMessage) return;
@@ -650,6 +654,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const handleSharedMediaPointerUp = (event: React.PointerEvent<HTMLButtonElement>) => {
     const g = sharedActionGestureRef.current;
     if (!g || g.pointerId !== event.pointerId) return;
+
+    // Prevent the synthetic click following pointerup from sending a locked
+    // recording a second time. The gesture handler remains mounted throughout.
+    suppressNextMediaClickRef.current = true;
 
     if (g.timer) {
       clearTimeout(g.timer);
@@ -1535,21 +1543,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 />
               </div>
             )}
-            {isVoiceRecording || isVideoRecording ? (
-              <button
-                type="button"
-                onClick={() => void (isVoiceRecording
-                  ? voiceController.sendActiveRecording()
-                  : videoController.sendActiveRecording())}
-                disabled={!canCompose || isSending}
-                aria-label={isVoiceRecording ? 'Send voice message' : 'Send video message'}
-                title={isVoiceRecording ? 'Send voice message' : 'Send video message'}
-                data-testid="composer-media-send-btn"
-                className="w3d-btn-primary w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
-              >
-                <Send className="w-4 h-4" />
-              </button>
-            ) : !isMediaBarActive && composerActionMode === 'send' ? (
+            {!isMediaBarActive && composerActionMode === 'send' ? (
               <button
                 type="submit"
                 onPointerDown={(event) => event.preventDefault()}
@@ -1575,33 +1569,56 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 onPointerUp={handleSharedMediaPointerUp}
                 onPointerCancel={handleSharedMediaPointerCancel}
                 onKeyDown={handleSharedMediaKeyDown}
+                onClick={() => {
+                  if (suppressNextMediaClickRef.current) {
+                    suppressNextMediaClickRef.current = false;
+                    return;
+                  }
+                  if (voiceController.phase === 'recording_locked') {
+                    void voiceController.sendActiveRecording();
+                  } else if (videoController.phase === 'recording_locked') {
+                    void videoController.sendActiveRecording();
+                  }
+                }}
                 aria-label={
-                  isVoiceBarActive
-                    ? 'Voice recording in progress'
-                    : isVideoBarActive
-                      ? 'Video recording in progress'
-                      : composerMediaMode === 'video'
-                        ? 'Video mode · Tap to switch to voice, hold to record video message'
-                        : 'Voice mode · Tap to switch to video, hold to record voice message'
+                  isVoiceRecording || isVideoRecording
+                    ? isVoiceRecording ? 'Send voice message' : 'Send video message'
+                    : isVoiceBarActive
+                      ? 'Voice recording in progress'
+                      : isVideoBarActive
+                        ? 'Video recording in progress'
+                        : composerMediaMode === 'video'
+                          ? 'Video mode · Tap to switch to voice, hold to record video message'
+                          : 'Voice mode · Tap to switch to video, hold to record voice message'
                 }
                 title={
-                  isMediaBarActive
-                    ? 'Recording in progress'
-                    : composerMediaMode === 'video'
-                      ? 'Hold to record video · Tap to switch to voice · Swipe left to cancel · Swipe up to lock'
-                      : 'Hold to record voice · Tap to switch to video · Swipe left to cancel · Swipe up to lock'
+                  isVoiceRecording || isVideoRecording
+                    ? isVoiceRecording ? 'Send voice message' : 'Send video message'
+                    : isMediaBarActive
+                      ? 'Recording in progress'
+                      : composerMediaMode === 'video'
+                        ? 'Hold to record video · Tap to switch to voice · Swipe left to cancel · Swipe up to lock'
+                        : 'Hold to record voice · Tap to switch to video · Swipe left to cancel · Swipe up to lock'
                 }
-                data-testid={composerMediaMode === 'video' ? 'composer-video-btn' : 'composer-mic-btn'}
+                data-testid={
+                  isVoiceRecording || isVideoRecording
+                    ? 'composer-media-send-btn'
+                    : composerMediaMode === 'video' ? 'composer-video-btn' : 'composer-mic-btn'
+                }
                 data-composer-mode={composerMediaMode}
                 className={`w3d-btn-primary touch-none select-none relative w-10 h-10 rounded-full flex items-center justify-center transition-colors shrink-0 shadow-sm ${
-                  isMediaBarActive
+                  isMediaBarActive && !(isVoiceRecording || isVideoRecording)
                     ? 'bg-rose-600 text-white ring-2 ring-rose-300/70 dark:ring-rose-900'
-                    : composerMediaMode === 'video'
+                    : isVoiceRecording || isVideoRecording
+                      ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                      : composerMediaMode === 'video'
                       ? 'bg-indigo-600 hover:bg-indigo-700 text-white ring-2 ring-indigo-300/60 dark:ring-indigo-800/70'
                       : 'bg-blue-600 hover:bg-blue-700 text-white'
                 } disabled:opacity-60 disabled:cursor-not-allowed`}
               >
-                {composerMediaMode === 'video' ? (
+                {isVoiceRecording || isVideoRecording ? (
+                  <Send className="w-4 h-4" />
+                ) : composerMediaMode === 'video' ? (
                   <Video className="w-4 h-4" />
                 ) : (
                   <Mic className="w-4 h-4" />
