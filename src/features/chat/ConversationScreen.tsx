@@ -568,6 +568,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     videoController.phase !== 'idle' && videoController.phase !== 'permission_denied';
 
   const isMediaBarActive = isVoiceBarActive || isVideoBarActive;
+  const isVoiceRecording = voiceController.phase === 'recording_hold' || voiceController.phase === 'recording_locked';
+  const isVideoRecording = videoController.phase === 'recording_hold' || videoController.phase === 'recording_locked';
 
   const announceModeToggle = (nextMode: ComposerMediaMode) => {
     if (modeNoticeTimerRef.current) {
@@ -1533,7 +1535,21 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 />
               </div>
             )}
-            {!isMediaBarActive && composerActionMode === 'send' ? (
+            {isVoiceRecording || isVideoRecording ? (
+              <button
+                type="button"
+                onClick={() => void (isVoiceRecording
+                  ? voiceController.sendActiveRecording()
+                  : videoController.sendActiveRecording())}
+                disabled={!canCompose || isSending}
+                aria-label={isVoiceRecording ? 'Send voice message' : 'Send video message'}
+                title={isVoiceRecording ? 'Send voice message' : 'Send video message'}
+                data-testid="composer-media-send-btn"
+                className="w3d-btn-primary w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            ) : !isMediaBarActive && composerActionMode === 'send' ? (
               <button
                 type="submit"
                 onPointerDown={(event) => event.preventDefault()}

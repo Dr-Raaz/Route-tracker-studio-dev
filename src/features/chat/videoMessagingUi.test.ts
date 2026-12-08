@@ -83,6 +83,7 @@ function makeVideoController(overrides: Partial<VideoComposerController> = {}): 
     switchCamera: async () => undefined,
     stopLockedRecording: async () => undefined,
     sendLockedRecording: async () => undefined,
+    sendActiveRecording: async () => undefined,
     cancelActiveRecording: async () => undefined,
     togglePreviewPlayback: () => undefined,
     setPreviewPlayingState: () => undefined,
@@ -192,7 +193,7 @@ test('VideoComposerBar renders hold, locked, preview, and permission_denied stat
   assert.ok(lockedHtml.includes('data-testid="video-recording-locked-bar"'));
   assert.ok(lockedHtml.includes('data-testid="video-cancel-btn"'));
   assert.ok(lockedHtml.includes('data-testid="video-stop-btn"'));
-  assert.ok(lockedHtml.includes('data-testid="video-locked-send-btn"'));
+  assert.ok(!lockedHtml.includes('data-testid="video-locked-send-btn"'));
 
   const previewHtml = renderToStaticMarkup(
     React.createElement(VideoComposerBar, {

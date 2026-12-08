@@ -70,6 +70,7 @@ export interface VideoComposerController {
   switchCamera: () => Promise<void>;
   stopLockedRecording: () => Promise<void>;
   sendLockedRecording: () => Promise<void>;
+  sendActiveRecording: () => Promise<void>;
   cancelActiveRecording: () => Promise<void>;
   togglePreviewPlayback: () => void;
   setPreviewPlayingState: (playing: boolean) => void;
@@ -495,6 +496,11 @@ export function useVideoComposerController({
     await finalizeRecordingAndSend();
   };
 
+  const sendActiveRecording = async () => {
+    if (phaseRef.current !== 'recording_hold' && phaseRef.current !== 'recording_locked') return;
+    await finalizeRecordingAndSend();
+  };
+
   const togglePreviewPlayback = () => {
     setIsPreviewPlaying((prev) => !prev);
   };
@@ -541,6 +547,7 @@ export function useVideoComposerController({
     switchCamera,
     stopLockedRecording,
     sendLockedRecording,
+    sendActiveRecording,
     cancelActiveRecording,
     togglePreviewPlayback,
     setPreviewPlayingState: setIsPreviewPlaying,
@@ -791,15 +798,6 @@ export const VideoComposerBar: React.FC<VideoComposerBarProps> = ({ controller }
               <Square className="w-3.5 h-3.5 fill-current" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => void controller.sendLockedRecording()}
-              aria-label="Send video message"
-              data-testid="video-locked-send-btn"
-              className="w3d-btn-primary w-8 h-8 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shrink-0"
-            >
-              <Send className="w-3.5 h-3.5" />
-            </button>
           </div>
         )}
       </div>

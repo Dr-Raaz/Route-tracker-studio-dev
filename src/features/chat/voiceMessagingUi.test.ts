@@ -79,6 +79,7 @@ function makeController(overrides: Partial<VoiceComposerController> = {}): Voice
     handleMicKeyDown: () => undefined,
     stopLockedRecording: async () => undefined,
     sendLockedRecording: async () => undefined,
+    sendActiveRecording: async () => undefined,
     cancelActiveRecording: async () => undefined,
     togglePreviewPlayback: () => undefined,
     discardRecording: () => undefined,
@@ -195,7 +196,7 @@ test('VoiceComposerBar renders hold, locked, preview, and permission_denied stat
   assert.ok(lockedHtml.includes('data-testid="voice-recording-locked-bar"'));
   assert.ok(lockedHtml.includes('data-testid="voice-stop-btn"'));
   assert.ok(lockedHtml.includes('data-testid="voice-cancel-btn"'));
-  assert.ok(lockedHtml.includes('data-testid="voice-locked-send-btn"'));
+  assert.ok(!lockedHtml.includes('data-testid="voice-locked-send-btn"'));
 
   const previewHtml = renderToStaticMarkup(
     React.createElement(VoiceComposerBar, {
