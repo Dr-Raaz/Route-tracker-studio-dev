@@ -67,6 +67,41 @@ interface UseVoiceComposerParams {
 
 const INITIAL_METER_BARS = Array.from({ length: 18 }, () => 0.16);
 
+/**
+ * Builds a compact ECG-style trace from the rolling microphone level samples.
+ * Pulse height is driven by measured input amplitude, not a CSS animation.
+ */
+function buildVoicePulsePath(samples: readonly number[]): string {
+  const width = 240;
+  const centerY = 12;
+  const pulseCount = 3;
+  const samplesPerPulse = Math.max(1, Math.ceil(samples.length / pulseCount));
+  const segmentWidth = width / pulseCount;
+  const commands: string[] = [];
+
+  for (let pulse = 0; pulse < pulseCount; pulse += 1) {
+    const group = samples.slice(pulse * samplesPerPulse, (pulse + 1) * samplesPerPulse);
+    const peakLevel = group.reduce((peak, value) => Math.max(peak, Number.isFinite(value) ? value : 0.12), 0.12);
+    const intensity = Math.max(0, Math.min(1, (peakLevel - 0.12) / 0.88));
+    const amplitude = 2 + intensity * 8;
+    const x = pulse * segmentWidth;
+
+    commands.push(
+      `M ${x} ${centerY}`,
+      `L ${x + 8} ${centerY}`,
+      `L ${x + 13} ${centerY - amplitude * 0.16}`,
+      `L ${x + 18} ${centerY + amplitude * 0.24}`,
+      `L ${x + 24} ${centerY - amplitude}`,
+      `L ${x + 29} ${centerY + amplitude * 0.34}`,
+      `L ${x + 36} ${centerY - amplitude * 0.16}`,
+      `L ${x + 43} ${centerY}`,
+      `L ${x + segmentWidth} ${centerY}`
+    );
+  }
+
+  return commands.join(' ');
+}
+
 export function useVoiceComposerController({
   conversationId,
   canCompose,
@@ -649,14 +684,26 @@ export const VoiceComposerBar: React.FC<VoiceComposerBarProps> = ({ controller }
           {formatVoiceDuration(elapsedMs)}
         </span>
 
-        <div className="h-6 flex-1 min-w-[44px] flex items-center justify-center gap-[2px]" aria-hidden="true">
-          {meterBars.map((level, index) => (
-            <span
-              key={index}
-              style={{ height: `${Math.round(22 + level * 78)}%` }}
-              className="w3d-voice-live-bar flex-1 min-w-[2px] max-w-[4px] rounded-full bg-rose-500/80 dark:bg-rose-400/80 transition-[height] duration-75"
+        <div
+          className="h-6 flex-1 min-w-[44px] flex items-center"
+          aria-hidden="true"
+          data-testid="voice-live-waveform"
+        >
+          <svg
+            className="w-full h-6 overflow-visible text-rose-500 dark:text-rose-400"
+            viewBox="0 0 240 24"
+            preserveAspectRatio="none"
+          >
+            <path
+              d={buildVoicePulsePath(meterBars)}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              opacity="0.95"
             />
-          ))}
+          </svg>
         </div>
 
         {!isLocked ? (
