@@ -27,6 +27,7 @@ import {
   getFileExtension,
   isAttachmentCloudExpired,
 } from '../../services/chat/attachmentLogic';
+import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
 import {
   getPrivateAttachmentCopy,
   hasPrivateAttachmentCopy,
@@ -193,6 +194,12 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
     viewerObjectUrlRef.current = null;
     setViewerState(null);
   }, [revokeUrl]);
+
+  useAndroidBackHandler(() => {
+    if (!viewerState) return false;
+    closeViewer();
+    return true;
+  }, Boolean(viewerState), 300);
 
   useEffect(() => {
     if (!viewerState) return;
@@ -519,7 +526,7 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
 
   return (
     <div
-      className="w3d-attachment-bubble min-w-[228px] max-w-[290px] sm:max-w-[320px] select-none"
+      className="w3d-attachment-bubble w-fit max-w-[260px] select-none"
       data-testid={`attachment-message-bubble-${message.id}`}
       data-attachment-kind={category}
       data-upload-status={uploadStatus ?? undefined}
@@ -533,8 +540,8 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
         <div
           className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
             isOwn
-              ? 'bg-black/20 text-white'
-              : 'bg-blue-100 dark:bg-blue-950/70 text-blue-600 dark:text-blue-300'
+              ? 'text-white'
+              : 'text-blue-600 dark:text-blue-300'
           }`}
         >
           {uploadStatus === 'uploading' || uploadStatus === 'sending' || isOpening ? (
@@ -548,7 +555,13 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
           )}
         </div>
 
-        <div className="min-w-0 flex-1">
+        <div
+          className={`w-fit min-w-0 max-w-[190px] rounded-xl px-2.5 py-1.5 ${
+            isOwn
+              ? 'bg-black/15'
+              : 'bg-blue-50/90 dark:bg-blue-950/45'
+          }`}
+        >
           <p className="text-xs font-semibold leading-snug truncate" title={fileName}>
             {fileName}
           </p>

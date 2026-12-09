@@ -16,6 +16,7 @@ import {
 import type { ChatMessage } from '../../services/chat/chatService';
 import type { VoicePlaybackCoordinator } from '../../services/chat/voiceAudioLogic';
 import { formatVideoDuration } from '../../services/chat/videoMediaLogic';
+import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
 
 export interface VideoMessageBubbleProps {
   message: ChatMessage;
@@ -235,6 +236,12 @@ export const VideoMessageBubble: React.FC<VideoMessageBubbleProps> = ({
     coordinator?.deactivate(`${message.id}:expanded`);
     setIsExpanded(false);
   };
+
+  useAndroidBackHandler(() => {
+    if (!isExpanded) return false;
+    handleCloseExpanded();
+    return true;
+  }, isExpanded, 300);
 
   const effectiveDurationMs = Math.max(durationMs, 1);
   const uploadStatus = message.localUploadStatus;

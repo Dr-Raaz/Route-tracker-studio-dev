@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef } from 'react';
+import { useAndroidBackHandler } from '../utils/androidBackNavigation';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -24,6 +25,12 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   const titleId = useId();
   const descriptionId = useId();
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useAndroidBackHandler(() => {
+    if (!open) return false;
+    onCancel();
+    return true;
+  }, open, 400);
 
   useEffect(() => {
     if (!open) return;

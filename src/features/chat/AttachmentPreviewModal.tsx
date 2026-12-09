@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
 import {
   formatAttachmentBadgeLabel,
   formatFileSize,
@@ -51,6 +52,12 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
   onCancel,
   onSend,
 }) => {
+  useAndroidBackHandler(() => {
+    if (!open) return false;
+    if (!isSubmitting) onCancel();
+    return true;
+  }, open, 240);
+
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
