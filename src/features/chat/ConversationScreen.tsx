@@ -8,7 +8,6 @@ import {
   Check,
   CheckCheck,
   MoreVertical,
-  Paperclip,
   Reply,
   Copy,
   Trash2,
@@ -1796,7 +1795,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                     data-testid="composer-attach-btn"
                     className="w3d-btn-ghost absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 hover:text-slate-800 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                   >
-                    <Paperclip className="w-4 h-4" />
+                    <span className="text-[18px] leading-none" aria-hidden="true">📂</span>
                   </button>
                 )}
               </div>
