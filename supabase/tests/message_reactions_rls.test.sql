@@ -220,14 +220,6 @@ begin
       'Bob adds independent reactions with accurate per-emoji counts and reacted_by_me'
     )
   );
-
-  insert into tap_output (seq, tap)
-  values (
-    130,
-    'DEBUG test13 actions=' || coalesce(v_heart_action, 'NULL') || ',' ||
-    coalesce(v_surprised_action, 'NULL') ||
-    '; reactions=' || coalesce(v_reactions::text, 'NULL')
-  );
 end;
 $$;
 
