@@ -27,6 +27,7 @@ import {
   getFileExtension,
   isAttachmentCloudExpired,
 } from '../../services/chat/attachmentLogic';
+import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
 import {
   getPrivateAttachmentCopy,
   hasPrivateAttachmentCopy,
@@ -193,6 +194,12 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
     viewerObjectUrlRef.current = null;
     setViewerState(null);
   }, [revokeUrl]);
+
+  useAndroidBackHandler(() => {
+    if (!viewerState) return false;
+    closeViewer();
+    return true;
+  }, Boolean(viewerState), 300);
 
   useEffect(() => {
     if (!viewerState) return;
