@@ -533,8 +533,8 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
         <div
           className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
             isOwn
-              ? 'bg-black/20 text-white'
-              : 'bg-blue-100 dark:bg-blue-950/70 text-blue-600 dark:text-blue-300'
+              ? 'text-white'
+              : 'text-blue-600 dark:text-blue-300'
           }`}
         >
           {uploadStatus === 'uploading' || uploadStatus === 'sending' || isOpening ? (
@@ -548,7 +548,13 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
           )}
         </div>
 
-        <div className="min-w-0 flex-1">
+        <div
+          className={`min-w-0 flex-1 rounded-xl px-2.5 py-2 ${
+            isOwn
+              ? 'bg-black/15'
+              : 'bg-blue-50/90 dark:bg-blue-950/45'
+          }`}
+        >
           <p className="text-xs font-semibold leading-snug truncate" title={fileName}>
             {fileName}
           </p>
