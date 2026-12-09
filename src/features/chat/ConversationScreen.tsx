@@ -1871,7 +1871,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         : `Message @${conversation.peerUsername}`
                   }
                   autoComplete="off"
-                  className="w3d-input w-full min-w-0 min-h-[42px] pl-4 pr-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed`}
+                  className="w3d-input w-full min-w-0 min-h-[42px] pl-4 pr-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
             )}
