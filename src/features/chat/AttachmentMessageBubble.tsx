@@ -345,7 +345,6 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
         data-testid={`attachment-message-bubble-${message.id}`}
         data-attachment-kind="image"
         data-upload-status={uploadStatus ?? undefined}
-        onPointerDown={(event) => event.stopPropagation()}
       >
         <div
           onClick={isOptimisticUpload ? undefined : (event) => void handleOpenAttachment(event)}
@@ -416,6 +415,7 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
                 {onDiscardFailedUpload && (
                   <button
                     type="button"
+                    onPointerDown={(event) => event.stopPropagation()}
                     onClick={(event) => {
                       event.stopPropagation();
                       onDiscardFailedUpload(message.id);
@@ -430,6 +430,7 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
                 {onRetryUpload && (
                   <button
                     type="button"
+                    onPointerDown={(event) => event.stopPropagation()}
                     onClick={(event) => {
                       event.stopPropagation();
                       onRetryUpload(message.id);
@@ -448,6 +449,7 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
           {!isOptimisticUpload && !isUnavailable && (
             <button
               type="button"
+              onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => void handleOpenAttachment(event)}
               aria-label={`View ${fileName}`}
               data-testid={`attachment-open-btn-${message.id}`}
@@ -471,6 +473,7 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
               <button
                 type="button"
                 disabled={isSaving}
+                onPointerDown={(event) => event.stopPropagation()}
                 onClick={(event) => void handleSaveToDevice(event)}
                 data-testid={`attachment-save-btn-${message.id}`}
                 className={`px-2 py-1 rounded-lg font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
@@ -520,7 +523,6 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
       data-testid={`attachment-message-bubble-${message.id}`}
       data-attachment-kind={category}
       data-upload-status={uploadStatus ?? undefined}
-      onPointerDown={(event) => event.stopPropagation()}
     >
       <div
         onClick={isOptimisticUpload || isUnavailable ? undefined : (event) => void handleOpenAttachment(event)}
@@ -589,6 +591,7 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
             {onDiscardFailedUpload && (
               <button
                 type="button"
+                onPointerDown={(event) => event.stopPropagation()}
                 onClick={(event) => {
                   event.stopPropagation();
                   onDiscardFailedUpload(message.id);
@@ -603,6 +606,7 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
             {onRetryUpload && (
               <button
                 type="button"
+                onPointerDown={(event) => event.stopPropagation()}
                 onClick={(event) => {
                   event.stopPropagation();
                   onRetryUpload(message.id);
@@ -624,6 +628,7 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
             <button
               type="button"
               disabled={isOpening}
+              onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => void handleOpenAttachment(event)}
               data-testid={`attachment-open-btn-${message.id}`}
               className={`px-2 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
@@ -640,6 +645,7 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
             <button
               type="button"
               disabled={isSaving}
+              onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => void handleSaveToDevice(event)}
               data-testid={`attachment-save-btn-${message.id}`}
               className={`px-2 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${

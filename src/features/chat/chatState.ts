@@ -151,6 +151,21 @@ export function patchThreadMessageMetadata(
   return changed ? { ...previous, messages } : previous;
 }
 
+export function patchThreadMessageReactions(
+  previous: ConversationThreadState | undefined,
+  messageId: string,
+  reactions: ChatMessage['reactions']
+): ConversationThreadState | undefined {
+  if (!previous) return previous;
+  let changed = false;
+  const messages = previous.messages.map((msg) => {
+    if (msg.id !== messageId) return msg;
+    changed = true;
+    return { ...msg, reactions: reactions ?? [] };
+  });
+  return changed ? { ...previous, messages } : previous;
+}
+
 export function reconcileOptimisticMediaMessage(
   previous: ConversationThreadState | undefined,
   localId: string,

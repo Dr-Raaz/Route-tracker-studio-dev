@@ -432,3 +432,23 @@ test('parseFamilyInvalidationPayload accepts pause/resume and membership kinds w
   assert.equal(parseFamilyInvalidationPayload(null), null);
   assert.equal(parseFamilyInvalidationPayload({ kind: 'family_unknown' }), null);
 });
+
+test('parseChatInvalidationPayload accepts reaction_updated metadata without leaking extra fields', () => {
+  assert.deepEqual(
+    parseChatInvalidationPayload({
+      event: 'chat_invalidation',
+      payload: {
+        kind: 'reaction_updated',
+        conversation_id: 'conv-react-1',
+        message_id: 'msg-react-1',
+        emoji: 'ignored-secret',
+      },
+    }),
+    {
+      kind: 'reaction_updated',
+      conversationId: 'conv-react-1',
+      messageId: 'msg-react-1',
+    }
+  );
+});
+

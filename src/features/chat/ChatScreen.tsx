@@ -82,6 +82,7 @@ export interface ChatScreenProps {
   onSaveAttachmentToDevice?: (message: ChatMessage) => Promise<SaveToDeviceResult>;
   onRetryMediaMessage?: (messageId: string) => Promise<void> | void;
   onDiscardFailedMediaMessage?: (messageId: string) => void;
+  onToggleReaction?: (messageId: string, emoji: string) => Promise<void> | void;
   onDeleteMessage: (messageId: string, forBoth: boolean) => Promise<boolean>;
   onDeleteConversation: (forBoth: boolean) => Promise<boolean>;
   onSetConversationMute: (mutedUntil: string | null) => Promise<boolean>;
@@ -180,6 +181,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   onSaveAttachmentToDevice,
   onRetryMediaMessage,
   onDiscardFailedMediaMessage,
+  onToggleReaction,
   onDeleteMessage,
   onDeleteConversation,
   onSetConversationMute,
@@ -656,6 +658,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
               onSaveAttachmentToDevice={onSaveAttachmentToDevice}
               onRetryMediaMessage={onRetryMediaMessage}
               onDiscardFailedMediaMessage={onDiscardFailedMediaMessage}
+              onToggleReaction={onToggleReaction}
               onDeleteMessage={onDeleteMessage}
               onDeleteConversation={onDeleteConversation}
               onSetConversationMute={onSetConversationMute}

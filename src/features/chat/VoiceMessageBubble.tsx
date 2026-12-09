@@ -290,7 +290,6 @@ export const VoiceMessageBubble: React.FC<VoiceMessageBubbleProps> = ({
         className="w3d-voice-bubble min-w-[218px] max-w-[280px] sm:min-w-[244px] sm:max-w-[310px] select-none"
         data-testid={`voice-message-bubble-${message.id}`}
         data-upload-status={uploadStatus}
-        onPointerDown={(event) => event.stopPropagation()}
       >
         <div className="flex items-center gap-2.5">
           <div
@@ -368,7 +367,6 @@ export const VoiceMessageBubble: React.FC<VoiceMessageBubbleProps> = ({
         className="w3d-voice-bubble min-w-[218px] max-w-[280px] sm:min-w-[244px] sm:max-w-[310px] select-none"
         data-testid={`voice-message-bubble-${message.id}`}
         data-upload-status="failed"
-        onPointerDown={(event) => event.stopPropagation()}
       >
         <div className="flex items-center gap-2.5">
           <div
@@ -399,6 +397,7 @@ export const VoiceMessageBubble: React.FC<VoiceMessageBubbleProps> = ({
             {onDiscardFailedUpload && (
               <button
                 type="button"
+                onPointerDown={(event) => event.stopPropagation()}
                 onClick={(event) => {
                   event.stopPropagation();
                   onDiscardFailedUpload(message.id);
@@ -414,6 +413,7 @@ export const VoiceMessageBubble: React.FC<VoiceMessageBubbleProps> = ({
             {onRetryUpload && (
               <button
                 type="button"
+                onPointerDown={(event) => event.stopPropagation()}
                 onClick={(event) => {
                   event.stopPropagation();
                   onRetryUpload(message.id);
@@ -446,11 +446,11 @@ export const VoiceMessageBubble: React.FC<VoiceMessageBubbleProps> = ({
     <div
       className="w3d-voice-bubble min-w-[218px] max-w-[280px] sm:min-w-[244px] sm:max-w-[310px] select-none"
       data-testid={`voice-message-bubble-${message.id}`}
-      onPointerDown={(event) => event.stopPropagation()}
     >
       <div className="flex items-center gap-2.5">
         <button
           type="button"
+          onPointerDown={(event) => event.stopPropagation()}
           onClick={playbackError ? handleRetry : handleTogglePlay}
           aria-label={
             playbackError
@@ -554,6 +554,7 @@ export const VoiceMessageBubble: React.FC<VoiceMessageBubbleProps> = ({
 
             <button
               type="button"
+              onPointerDown={(event) => event.stopPropagation()}
               onClick={handleToggleSpeed}
               aria-label={`Playback speed ${playbackRate}x`}
               data-testid="voice-speed-btn"

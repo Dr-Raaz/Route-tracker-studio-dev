@@ -2,6 +2,12 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthState } from '../auth/authState';
 import type { Database } from '../supabase/database.types';
 import { parseWaveformArray } from './voiceAudioLogic';
+import {
+  normalizeMessageReactions,
+  type MessageReactionSummary,
+} from './messageReactionsLogic';
+
+export type { MessageReactionSummary } from './messageReactionsLogic';
 
 export const MESSAGE_MAX_LENGTH = 2000;
 export const DEFAULT_MESSAGE_PAGE_SIZE = 50;
@@ -56,6 +62,7 @@ export interface ChatMessage {
   downloadedAt?: string | null;
   cloudDeletedAt?: string | null;
   cloudExpiresAt?: string | null;
+  reactions?: MessageReactionSummary[];
   localUploadStatus?: LocalMediaUploadStatus;
   localUploadProgress?: number;
   localUploadError?: string | null;
@@ -343,6 +350,7 @@ export async function listMessages(
     downloadedAt: row.downloaded_at ?? null,
     cloudDeletedAt: row.cloud_deleted_at ?? null,
     cloudExpiresAt: row.cloud_expires_at ?? null,
+    reactions: normalizeMessageReactions(row.reactions),
   }));
 
   const hasMore = rows.length > safeLimit;
@@ -446,3 +454,49 @@ export async function markConversationRead(
 
   return typeof data === 'string' ? data : new Date().toISOString();
 }
+
+export interface ToggleMessageReactionResult {
+  limitReached: boolean;
+  action?: 'added' | 'removed';
+  reactions: MessageReactionSummary[] | null;
+}
+
+export async function toggleMessageReaction(
+  client: SupabaseClient<Database>,
+  messageId: string,
+  emoji: string
+): Promise<ToggleMessageReactionResult> {
+  const { data, error, status } = await client.rpc('toggle_message_reaction', {
+    p_message_id: messageId,
+    p_emoji: emoji,
+  });
+
+  if (error) {
+    const code = safeErrorMetadata(error).code?.toUpperCase() ?? '';
+    if (code === '23514') {
+      return { limitReached: true, reactions: null };
+    }
+    throw withStatus(error, status);
+  }
+
+  const row = Array.isArray(data) ? data[0] : null;
+  return {
+    limitReached: false,
+    action: row?.action === 'removed' ? 'removed' : 'added',
+    reactions: row ? normalizeMessageReactions(row.reactions) : null,
+  };
+}
+
+export async function getMessageReactions(
+  client: SupabaseClient<Database>,
+  messageId: string
+): Promise<MessageReactionSummary[]> {
+  const { data, error, status } = await client.rpc('get_message_reactions', {
+    p_message_id: messageId,
+  });
+  if (error) {
+    throw withStatus(error, status);
+  }
+  return normalizeMessageReactions(data);
+}
+

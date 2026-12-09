@@ -8,6 +8,7 @@ import {
   applySentMessageToThread,
   markConversationUnreadCleared,
   patchThreadMessageMetadata,
+  patchThreadMessageReactions,
   reconcileOptimisticMediaMessage,
   removeOptimisticMediaMessage,
   updateOptimisticMediaMessage,
@@ -242,4 +243,24 @@ test('optimistic media helpers track upload lifecycle, preserve across refreshes
   const updatedConvs = applySentMessageToConversations([makeConversation()], srvAttach);
   assert.equal(updatedConvs[0].lastMessageType, 'file');
 });
+
+test('patchThreadMessageReactions updates only the targeted message reactions', () => {
+  const m1 = makeMessage('m1', '2026-11-19T10:00:00Z', 'First');
+  const m2 = makeMessage('m2', '2026-11-19T10:01:00Z', 'Second');
+  const thread = applyLatestMessagesPage(undefined, {
+    messages: [m1, m2],
+    hasMore: false,
+    nextCursor: null,
+  });
+
+  const next = patchThreadMessageReactions(thread, 'm2', [
+    { emoji: '❤️', count: 2, reactedByMe: true },
+  ]);
+  assert.equal(next?.messages[0].reactions, undefined);
+  assert.deepEqual(next?.messages[1].reactions, [
+    { emoji: '❤️', count: 2, reactedByMe: true },
+  ]);
+  assert.equal(patchThreadMessageReactions(undefined, 'm2', []), undefined);
+});
+
 

@@ -779,6 +779,33 @@ html[data-theme-system="3d"] body,
   -webkit-backdrop-filter: none !important;
 }
 
+/* 10c. Message Emoji Reaction Counters & Picker States */
+[data-theme-system="3d"] .w3d-reaction-chip {
+  background-color: var(--w3d-surface) !important;
+  color: var(--w3d-text) !important;
+  border: 1px solid var(--w3d-card-border) !important;
+  box-shadow: var(--w3d-shadow-surface-raised) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+[data-theme-system="3d"] .w3d-reaction-chip:hover:not(:disabled) {
+  background-color: var(--w3d-surface-secondary) !important;
+}
+
+[data-theme-system="3d"] .w3d-reaction-chip-active {
+  background-color: var(--w3d-accent-soft-bg) !important;
+  color: var(--w3d-accent-soft-text) !important;
+  border: 1px solid var(--w3d-accent-active-border) !important;
+  box-shadow: var(--w3d-shadow-inset) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+[data-theme-system="3d"] .w3d-reaction-chip-active * {
+  color: var(--w3d-accent-soft-text) !important;
+}
+
 /* 11. Map Wells & Floating Map Controls */
 [data-theme-system="3d"] .w3d-map-well {
   background-color: var(--w3d-surface-inset) !important;
