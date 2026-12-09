@@ -465,6 +465,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   };
 
   useAndroidBackHandler(() => {
+    if (isSharedMapOpen) {
+      closeSharedMap();
+      return true;
+    }
     if (isSharePopupOpen) {
       setIsSharePopupOpen(false);
       return true;
@@ -479,10 +483,6 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     }
     if (onPopupClose) {
       onPopupClose();
-      return true;
-    }
-    if (isSharedMapOpen) {
-      closeSharedMap();
       return true;
     }
     return false;
