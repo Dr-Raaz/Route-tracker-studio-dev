@@ -1883,9 +1883,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 aria-label="Attach files"
                 title="Attach photo, video, or file"
                 data-testid="composer-attach-btn"
-                className="w3d-btn-ghost w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-slate-500 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 hover:text-slate-800 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                className="w3d-btn-ghost w-10 h-10 -mr-1 rounded-full flex items-center justify-center shrink-0 text-slate-500 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 hover:text-slate-800 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
-                <span className="text-[18px] leading-none" aria-hidden="true">📂</span>
+                <span className="text-[22px] leading-none" aria-hidden="true">📂</span>
               </button>
             )}
             {!isMediaBarActive && composerActionMode === 'send' ? (
