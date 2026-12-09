@@ -4,7 +4,9 @@ import type { AuthState } from '../services/auth/authState';
 import {
   canUseChat,
   DEFAULT_MESSAGE_PAGE_SIZE,
+  getMessageReactions as getMessageReactionsRpc,
   getOrCreateConversation,
+  isOptimisticLocalMessage,
   listConversations,
   listMessages,
   markConversationRead,
@@ -13,10 +15,12 @@ import {
   deleteChatMessage as deleteChatMessageRpc,
   deleteChatConversation as deleteChatConversationRpc,
   setChatMute as setChatMuteRpc,
+  toggleMessageReaction as toggleMessageReactionRpc,
   toUserFacingChatError,
   type ChatMessage,
   type ConversationListItem,
 } from '../services/chat/chatService';
+import { applyOptimisticReactionToggle } from '../services/chat/messageReactionsLogic';
 import { VoiceSignedUrlCache, type CapturedVoiceRecording } from '../services/chat/voiceAudioLogic';
 import {
   deleteVoiceMediaObject,
@@ -78,6 +82,7 @@ import {
   EMPTY_THREAD_STATE,
   markConversationUnreadCleared,
   patchThreadMessageMetadata,
+  patchThreadMessageReactions,
   reconcileOptimisticMediaMessage,
   removeOptimisticMediaMessage,
   updateOptimisticMediaMessage,
@@ -145,6 +150,7 @@ export function useChat(
   const prevFriendsSignatureRef = useRef<string | null>(null);
   const selectedConversationRef = useRef<ConversationListItem | null>(null);
   const mediaUploadSeqRef = useRef(0);
+  const reactionSeqByMessageRef = useRef<Map<string, number>>(new Map());
   const pendingMediaUploadsRef = useRef<
     Map<
       string,
@@ -337,6 +343,7 @@ export function useChat(
     locationShareInFlightRef.current = false;
     selectedConversationIdRef.current = null;
     prevFriendsSignatureRef.current = null;
+    reactionSeqByMessageRef.current.clear();
 
     setConversations([]);
     setLocationShareSessions([]);
@@ -561,6 +568,40 @@ export function useChat(
   const handleChatInvalidation = useCallback(
     (event: ChatInvalidationEvent) => {
       if (!eligible || !supabaseClient || !activeUserId) return;
+
+      if (event.kind === 'reaction_updated') {
+        const targetMessageId = event.messageId;
+        const targetConversationId = event.conversationId;
+        if (!targetMessageId) return;
+        const hasLoadedMessage = Boolean(
+          threadsByIdRef.current[targetConversationId]?.messages.some(
+            (item) => item.id === targetMessageId
+          )
+        );
+        if (!hasLoadedMessage) return;
+
+        const generation = generationRef.current;
+        const seqAtDispatch = reactionSeqByMessageRef.current.get(targetMessageId) ?? 0;
+        void getMessageReactionsRpc(supabaseClient, targetMessageId)
+          .then((serverReactions) => {
+            if (generation !== generationRef.current) return;
+            if ((reactionSeqByMessageRef.current.get(targetMessageId) ?? 0) !== seqAtDispatch) {
+              return;
+            }
+            setThreadsById((prev) => {
+              const updated = patchThreadMessageReactions(
+                prev[targetConversationId],
+                targetMessageId,
+                serverReactions
+              );
+              if (!updated || updated === prev[targetConversationId]) return prev;
+              return { ...prev, [targetConversationId]: updated };
+            });
+          })
+          .catch(() => undefined);
+        return;
+      }
+
       void refreshConversations().catch(() => undefined);
       if (event.kind === 'conversation_deleted' && event.conversationId === selectedConversationIdRef.current) {
         selectedConversationIdRef.current = null;
@@ -1396,6 +1437,115 @@ export function useChat(
     }
   }, [activeUserId, eligible, loadLatestMessagesForConversation, refreshConversations]);
 
+  const toggleMessageReaction = useCallback(
+    async (messageId: string, emoji: string): Promise<void> => {
+      const client = supabaseClient;
+      if (!eligible || !client || !messageId) return;
+
+      let targetConversationId: string | null = null;
+      let targetMessage: ChatMessage | undefined;
+
+      const selectedId = selectedConversationIdRef.current;
+      if (selectedId) {
+        const found = threadsByIdRef.current[selectedId]?.messages.find((m) => m.id === messageId);
+        if (found) {
+          targetConversationId = selectedId;
+          targetMessage = found;
+        }
+      }
+
+      if (!targetMessage) {
+        for (const [convId, thread] of Object.entries(threadsByIdRef.current)) {
+          const found = thread.messages.find((m) => m.id === messageId);
+          if (found) {
+            targetConversationId = convId;
+            targetMessage = found;
+            break;
+          }
+        }
+      }
+
+      if (!targetMessage || !targetConversationId || isOptimisticLocalMessage(targetMessage)) {
+        return;
+      }
+
+      const previousReactions = targetMessage.reactions ?? [];
+      const optimistic = applyOptimisticReactionToggle(previousReactions, emoji);
+      if (!optimistic.changed) {
+        // Silently do nothing if emoji is invalid or user already has 3 reactions.
+        return;
+      }
+
+      const generation = generationRef.current;
+      const seq = (reactionSeqByMessageRef.current.get(messageId) ?? 0) + 1;
+      reactionSeqByMessageRef.current.set(messageId, seq);
+
+      setThreadsById((prev) => {
+        const updated = patchThreadMessageReactions(
+          prev[targetConversationId!],
+          messageId,
+          optimistic.reactions
+        );
+        if (!updated || updated === prev[targetConversationId!]) return prev;
+        return { ...prev, [targetConversationId!]: updated };
+      });
+
+      try {
+        const result = await toggleMessageReactionRpc(client, messageId, emoji);
+        if (generation !== generationRef.current) return;
+        if ((reactionSeqByMessageRef.current.get(messageId) ?? 0) !== seq) return;
+
+        if (result.limitReached) {
+          const authoritative = await getMessageReactionsRpc(client, messageId).catch(
+            () => previousReactions
+          );
+          if (generation !== generationRef.current) return;
+          if ((reactionSeqByMessageRef.current.get(messageId) ?? 0) !== seq) return;
+          setThreadsById((prev) => {
+            const updated = patchThreadMessageReactions(
+              prev[targetConversationId!],
+              messageId,
+              authoritative
+            );
+            if (!updated || updated === prev[targetConversationId!]) return prev;
+            return { ...prev, [targetConversationId!]: updated };
+          });
+          return;
+        }
+
+        if (result.reactions) {
+          setThreadsById((prev) => {
+            const updated = patchThreadMessageReactions(
+              prev[targetConversationId!],
+              messageId,
+              result.reactions!
+            );
+            if (!updated || updated === prev[targetConversationId!]) return prev;
+            return { ...prev, [targetConversationId!]: updated };
+          });
+        }
+      } catch {
+        if (generation !== generationRef.current) return;
+        if ((reactionSeqByMessageRef.current.get(messageId) ?? 0) !== seq) return;
+        const authoritative = await getMessageReactionsRpc(client, messageId).catch(
+          () => previousReactions
+        );
+        if (generation !== generationRef.current) return;
+        if ((reactionSeqByMessageRef.current.get(messageId) ?? 0) !== seq) return;
+        setThreadsById((prev) => {
+          const updated = patchThreadMessageReactions(
+            prev[targetConversationId!],
+            messageId,
+            authoritative
+          );
+          if (!updated || updated === prev[targetConversationId!]) return prev;
+          return { ...prev, [targetConversationId!]: updated };
+        });
+      }
+    },
+    [eligible]
+  );
+
   const deleteConversation = useCallback(async (forBoth: boolean): Promise<boolean> => {
     const client = supabaseClient;
     const conversationId = selectedConversationIdRef.current;
@@ -1683,6 +1833,7 @@ export function useChat(
     resolveAttachmentUrl,
     openAttachmentLocalCopy,
     saveAttachmentToDevice,
+    toggleMessageReaction,
     deleteMessage,
     deleteConversation,
     setConversationMute,

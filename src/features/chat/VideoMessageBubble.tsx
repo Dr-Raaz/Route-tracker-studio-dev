@@ -248,7 +248,6 @@ export const VideoMessageBubble: React.FC<VideoMessageBubbleProps> = ({
       className="w3d-video-bubble select-none"
       data-testid={`video-message-bubble-${message.id}`}
       data-upload-status={uploadStatus ?? undefined}
-      onPointerDown={(event) => event.stopPropagation()}
     >
       {/* Square 1:1 rounded-square viewport (never circular) */}
       <div
@@ -373,6 +372,7 @@ export const VideoMessageBubble: React.FC<VideoMessageBubbleProps> = ({
               {onDiscardFailedUpload && (
                 <button
                   type="button"
+                  onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => {
                     event.stopPropagation();
                     onDiscardFailedUpload(message.id);
@@ -397,6 +397,7 @@ export const VideoMessageBubble: React.FC<VideoMessageBubbleProps> = ({
               {onRetryUpload && (
                 <button
                   type="button"
+                  onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => {
                     event.stopPropagation();
                     onRetryUpload(message.id);
@@ -420,6 +421,7 @@ export const VideoMessageBubble: React.FC<VideoMessageBubbleProps> = ({
             {/* Top-right expand button for viewing full uncropped original aspect ratio */}
             <button
               type="button"
+              onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => void handleOpenExpanded(event)}
               aria-label="Expand video"
               data-testid={`video-expand-btn-${message.id}`}
@@ -431,6 +433,7 @@ export const VideoMessageBubble: React.FC<VideoMessageBubbleProps> = ({
             {/* Centered Play / Pause / Retry overlay */}
             <button
               type="button"
+              onPointerDown={(event) => event.stopPropagation()}
               onClick={playbackError ? handleRetry : handleTogglePlay}
               aria-label={
                 playbackError

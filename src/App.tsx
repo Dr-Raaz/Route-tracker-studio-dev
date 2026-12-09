@@ -466,6 +466,7 @@ export default function App() {
           onSaveAttachmentToDevice={chat.saveAttachmentToDevice}
           onRetryMediaMessage={chat.retryMediaMessage}
           onDiscardFailedMediaMessage={chat.discardFailedMediaMessage}
+          onToggleReaction={chat.toggleMessageReaction}
           onDeleteMessage={chat.deleteMessage}
           onDeleteConversation={chat.deleteConversation}
           onSetConversationMute={chat.setConversationMute}
@@ -528,6 +529,7 @@ export default function App() {
           onSaveAttachmentToDevice={chat.saveAttachmentToDevice}
           onRetryMediaMessage={chat.retryMediaMessage}
           onDiscardFailedMediaMessage={chat.discardFailedMediaMessage}
+          onToggleReaction={chat.toggleMessageReaction}
           onDeleteMessage={chat.deleteMessage}
           onDeleteConversation={chat.deleteConversation}
           onSetConversationMute={chat.setConversationMute}
@@ -713,6 +715,7 @@ export default function App() {
                 onSaveAttachmentToDevice={chat.saveAttachmentToDevice}
                 onRetryMediaMessage={chat.retryMediaMessage}
                 onDiscardFailedMediaMessage={chat.discardFailedMediaMessage}
+                onToggleReaction={chat.toggleMessageReaction}
                 onDeleteMessage={chat.deleteMessage}
                 onRequestLocationShare={chat.requestLocationShare}
                 onAcceptLocationShare={chat.acceptLocationShare}

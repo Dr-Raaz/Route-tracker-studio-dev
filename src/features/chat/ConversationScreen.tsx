@@ -9,7 +9,6 @@ import {
   CheckCheck,
   MoreVertical,
   Reply,
-  Copy,
   Trash2,
   UserMinus,
   Clock,
@@ -83,6 +82,8 @@ import { VideoMessageBubble } from './VideoMessageBubble';
 import { AttachmentPickerSheet } from './AttachmentPickerSheet';
 import { AttachmentPreviewModal } from './AttachmentPreviewModal';
 import { AttachmentMessageBubble } from './AttachmentMessageBubble';
+import { MessageReactionCounters } from './MessageReactionCounters';
+import { MessageReactionOverlay } from './MessageReactionOverlay';
 
 const SharedLocationMap = React.lazy(() =>
   import('./SharedLocationMap').then((mod) => ({ default: mod.SharedLocationMap }))
@@ -136,6 +137,7 @@ export interface ConversationScreenProps {
   onSaveAttachmentToDevice?: (message: ChatMessage) => Promise<SaveToDeviceResult>;
   onRetryMediaMessage?: (messageId: string) => Promise<void> | void;
   onDiscardFailedMediaMessage?: (messageId: string) => void;
+  onToggleReaction?: (messageId: string, emoji: string) => Promise<void> | void;
   onDeleteMessage?: (messageId: string, forBoth: boolean) => Promise<boolean>;
   onDeleteConversation?: (forBoth: boolean) => Promise<boolean>;
   onSetConversationMute?: (mutedUntil: string | null) => Promise<boolean>;
@@ -213,6 +215,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   onSaveAttachmentToDevice,
   onRetryMediaMessage,
   onDiscardFailedMediaMessage,
+  onToggleReaction,
   onDeleteMessage,
   onDeleteConversation,
   onSetConversationMute,
@@ -252,8 +255,13 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     | null
   >(null);
   const messageGestureRef = useRef<{ messageId: string; x: number; y: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  const suppressBubbleClickRef = useRef<{ messageId: string; resetTimer: ReturnType<typeof setTimeout> | null } | null>(null);
   const inputId = useId();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const headerRowRef = useRef<HTMLDivElement | null>(null);
+  const fixedBannerRef = useRef<HTMLDivElement | null>(null);
+  const bubbleElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const rowElementsRef = useRef<Map<string, HTMLLIElement>>(new Map());
   const messageInputRef = useRef<HTMLInputElement | null>(null);
   const sharePopupContainerRef = useRef<HTMLDivElement | null>(null);
   const sharePopupOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -351,6 +359,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       if (modeNoticeTimerRef.current) {
         clearTimeout(modeNoticeTimerRef.current);
       }
+      if (suppressBubbleClickRef.current?.resetTimer) {
+        clearTimeout(suppressBubbleClickRef.current.resetTimer);
+      }
     };
   }, []);
 
@@ -377,7 +388,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
       if (
         activeMessageId &&
-        !target.closest('[data-testid="message-actions"]')
+        !target.closest('[data-testid="message-overlay"]')
       ) {
         setActiveMessageId(null);
       }
@@ -513,6 +524,30 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       // Keep the chat usable if the WebView denies clipboard access.
       setCopyError('Could not copy this message. Please try again.');
     }
+  };
+
+  const clearSelectionRange = () => {
+    try {
+      window.getSelection?.()?.removeAllRanges();
+    } catch {
+      // ignore
+    }
+  };
+
+  const markSuppressNextBubbleClick = (messageId: string) => {
+    if (suppressBubbleClickRef.current?.resetTimer) {
+      clearTimeout(suppressBubbleClickRef.current.resetTimer);
+    }
+    const resetTimer = setTimeout(() => {
+      if (suppressBubbleClickRef.current?.messageId === messageId) {
+        suppressBubbleClickRef.current = null;
+      }
+    }, 650);
+    suppressBubbleClickRef.current = { messageId, resetTimer };
+  };
+
+  const handleToggleReaction = (messageId: string, emoji: string) => {
+    void onToggleReaction?.(messageId, emoji);
   };
 
   const handleJumpToReply = (messageId: string) => {
@@ -1011,7 +1046,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       aria-label="Conversation"
       data-testid="conversation-panel"
     >
-      <div className="absolute top-2 left-1 right-1 z-30 min-h-[64px] mx-1 flex items-center gap-2.5">
+      <div ref={headerRowRef} className="absolute top-2 left-1 right-1 z-30 min-h-[64px] mx-1 flex items-center gap-2.5">
         {onBack && (
           <button
             type="button"
@@ -1091,6 +1126,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
       {(conversation && (shareView.kind === 'pending_incoming' || shareView.kind === 'pending_outgoing' || ((!isMapPopup || showActiveLocationCardInPopup) && shareView.kind === 'active'))) && (
         <div
+          ref={fixedBannerRef}
           className="absolute top-[76px] sm:top-[84px] left-0 right-0 z-20 px-3 sm:px-4 pointer-events-none"
           data-testid="location-share-fixed-banner"
         >
@@ -1371,10 +1407,23 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 {messages.map((message) => {
                   const isOwn = currentUserId !== null && message.senderId === currentUserId;
                   const isOptimistic = isOptimisticLocalMessage(message);
+                  const canCopy =
+                    message.messageType !== 'voice' &&
+                    message.messageType !== 'video' &&
+                    message.messageType !== 'image' &&
+                    message.messageType !== 'file';
+                  const isOverlayOpen = !isOptimistic && activeMessageId === message.id;
                   return (
                     <li
                       key={message.id}
-                      className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'} touch-pan-y ${highlightedMessageId === message.id ? 'rounded-2xl ring-2 ring-blue-400/80 bg-blue-50/40 dark:bg-blue-950/20' : ''}`}
+                      ref={(el) => {
+                        if (el) {
+                          rowElementsRef.current.set(message.id, el);
+                        } else {
+                          rowElementsRef.current.delete(message.id);
+                        }
+                      }}
+                      className={`chat-message-surface flex flex-col ${isOwn ? 'items-end' : 'items-start'} touch-pan-y ${highlightedMessageId === message.id ? 'rounded-2xl ring-2 ring-blue-400/80 bg-blue-50/40 dark:bg-blue-950/20' : ''}`}
                       data-testid={isOwn ? 'message-bubble-own' : 'message-bubble-peer'}
                       data-message-id={message.id}
                       style={{
@@ -1382,10 +1431,15 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         transition: swipeDrag?.messageId === message.id ? 'none' : 'transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1)',
                         scrollMarginBlock: '45%',
                       }}
+                      onDragStart={(event) => event.preventDefault()}
                       onPointerDown={(event) => {
                         if (isOptimistic) return;
                         const startX = event.clientX, startY = event.clientY;
-                        const timer = setTimeout(() => setActiveMessageId(message.id), 550);
+                        const timer = setTimeout(() => {
+                          clearSelectionRange();
+                          markSuppressNextBubbleClick(message.id);
+                          setActiveMessageId(message.id);
+                        }, 550);
                         messageGestureRef.current = { messageId: message.id, x: startX, y: startY, timer };
                       }}
                       onPointerUp={(event) => {
@@ -1395,6 +1449,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         if (gesture.timer) clearTimeout(gesture.timer);
                         const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
                         if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+                          markSuppressNextBubbleClick(message.id);
                           handleReply(message);
                         }
                         messageGestureRef.current = null;
@@ -1411,6 +1466,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                           gesture.timer = null;
                         }
                         if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+                          markSuppressNextBubbleClick(message.id);
                           setSwipeDrag({ messageId: message.id, offsetX: Math.max(-112, Math.min(112, dx)) });
                         }
                       }}
@@ -1422,12 +1478,35 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       onContextMenu={(event) => {
                         if (isOptimistic) return;
                         event.preventDefault();
+                        clearSelectionRange();
                         setActiveMessageId(message.id);
                       }}
                     >
+                      {!isOptimistic && (
+                        <MessageReactionOverlay
+                          message={message}
+                          isOwn={isOwn}
+                          isOpen={isOverlayOpen}
+                          canCopy={canCopy}
+                          bubbleElement={bubbleElementsRef.current.get(message.id) ?? null}
+                          rowElement={rowElementsRef.current.get(message.id) ?? null}
+                          containerElement={scrollContainerRef.current}
+                          safeTopElement={headerRowRef.current}
+                          safeBannerElement={fixedBannerRef.current}
+                          onSelectEmoji={handleToggleReaction}
+                          onReply={handleReply}
+                          onCopy={(targetMsg) => void handleCopyMessage(targetMsg)}
+                          onDelete={(targetId, forBoth) => {
+                            setActiveMessageId(null);
+                            setPendingConfirm({ kind: 'delete_message', messageId: targetId, forBoth });
+                          }}
+                          onClose={() => setActiveMessageId(null)}
+                        />
+                      )}
                       {message.replyBody && (
                         <button
                           type="button"
+                          onPointerDown={(event) => event.stopPropagation()}
                           onClick={(event) => {
                             event.stopPropagation();
                             if (message.replyToMessageId) handleJumpToReply(message.replyToMessageId);
@@ -1442,6 +1521,23 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         </button>
                       )}
                       <div
+                        ref={(el) => {
+                          if (el) {
+                            bubbleElementsRef.current.set(message.id, el);
+                          } else {
+                            bubbleElementsRef.current.delete(message.id);
+                          }
+                        }}
+                        onClickCapture={(event) => {
+                          if (suppressBubbleClickRef.current?.messageId === message.id) {
+                            if (suppressBubbleClickRef.current.resetTimer) {
+                              clearTimeout(suppressBubbleClickRef.current.resetTimer);
+                            }
+                            suppressBubbleClickRef.current = null;
+                            event.preventDefault();
+                            event.stopPropagation();
+                          }
+                        }}
                         className={`max-w-[82%] sm:max-w-[75%] rounded-2xl px-3 ${isOwn ? 'pt-2 pb-1' : 'py-2'} whitespace-pre-wrap break-words ${
                           isOwn
                             ? 'w3d-chat-bubble-sent bg-blue-600 text-white rounded-br-md'
@@ -1523,24 +1619,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         )}
                       </div>
                       {!isOptimistic && (
-                        <div
-                          className={`grid transition-[grid-template-rows,margin] duration-200 ease-out ${activeMessageId === message.id ? 'grid-rows-[1fr] mt-1' : 'grid-rows-[0fr]'}`}
-                          aria-hidden={activeMessageId !== message.id}
-                        >
-                          <div className="min-h-0 overflow-hidden">
-                            <div
-                              className={`w3d-popover flex items-center gap-1 p-1 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-lg origin-top transition-[opacity,transform] duration-200 ease-out ${activeMessageId === message.id ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-95 pointer-events-none'}`}
-                              data-testid="message-actions"
-                            >
-                              <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => handleReply(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
-                              {message.messageType !== 'voice' && message.messageType !== 'video' && message.messageType !== 'image' && message.messageType !== 'file' && (
-                                <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => void handleCopyMessage(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800" data-testid={`copy-message-${message.id}`}><Copy className="w-3.5 h-3.5" />Copy</button>
-                              )}
-                              <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: false }); }} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
-                              <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: true }); }} className="w3d-menu-item w3d-menu-item-danger px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-3.5 h-3.5" />For both</button>
-                            </div>
-                          </div>
-                        </div>
+                        <MessageReactionCounters
+                          messageId={message.id}
+                          reactions={message.reactions}
+                          isOwn={isOwn}
+                          onToggleReaction={handleToggleReaction}
+                        />
                       )}
                     </li>
                   );

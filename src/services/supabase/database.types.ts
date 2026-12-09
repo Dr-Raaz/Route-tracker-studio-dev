@@ -249,6 +249,30 @@ export interface Database {
         Update: { message_id?: string; user_id?: string; deleted_at?: string };
         Relationships: [];
       };
+      message_reactions: {
+        Row: {
+          id: string;
+          message_id: string;
+          user_id: string;
+          emoji: string;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          message_id: string;
+          user_id: string;
+          emoji: string;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          message_id?: string;
+          user_id?: string;
+          emoji?: string;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
       location_share_sessions: {
         Row: {
           id: string;
@@ -720,6 +744,7 @@ export interface Database {
           downloaded_at?: string | null;
           cloud_deleted_at?: string | null;
           cloud_expires_at?: string | null;
+          reactions?: unknown;
         }>;
       };
       send_message_v2: {
@@ -822,6 +847,19 @@ export interface Database {
       chat_delete_message: { Args: { p_message_id: string; p_for_both: boolean }; Returns: boolean };
       chat_delete_conversation: { Args: { p_conversation_id: string; p_for_both: boolean }; Returns: boolean };
       chat_set_mute: { Args: { p_conversation_id: string; p_muted_until: string | null }; Returns: string | null };
+      toggle_message_reaction: {
+        Args: { p_message_id: string; p_emoji: string };
+        Returns: Array<{
+          message_id: string;
+          conversation_id: string;
+          action: 'added' | 'removed';
+          reactions: unknown;
+        }>;
+      };
+      get_message_reactions: {
+        Args: { p_message_id: string };
+        Returns: unknown;
+      };
       touch_my_presence: { Args: Record<string, never>; Returns: string };
       mark_conversation_delivered: { Args: { p_conversation_id: string; p_message_id: string }; Returns: string };
       mark_conversation_read: {
