@@ -1871,22 +1871,22 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         : `Message @${conversation.peerUsername}`
                   }
                   autoComplete="off"
-                  className={`w3d-input w-full min-w-0 min-h-[42px] pl-4 ${onSendAttachmentMessages ? 'pr-11' : 'pr-4'} rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed`}
+                  className="w3d-input w-full min-w-0 min-h-[42px] pl-4 pr-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed`}
                 />
-                {onSendAttachmentMessages && (
-                  <button
-                    type="button"
-                    disabled={!canCompose || isSending}
-                    onClick={() => setIsAttachmentSheetOpen(true)}
-                    aria-label="Attach files"
-                    title="Attach photo, video, or file"
-                    data-testid="composer-attach-btn"
-                    className="w3d-btn-ghost absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 hover:text-slate-800 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                  >
-                    <span className="text-[18px] leading-none" aria-hidden="true">📂</span>
-                  </button>
-                )}
               </div>
+            )}
+            {onSendAttachmentMessages && !isVoiceBarActive && !isVideoBarActive && (
+              <button
+                type="button"
+                disabled={!canCompose || isSending}
+                onClick={() => setIsAttachmentSheetOpen(true)}
+                aria-label="Attach files"
+                title="Attach photo, video, or file"
+                data-testid="composer-attach-btn"
+                className="w3d-btn-ghost w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-slate-500 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 hover:text-slate-800 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              >
+                <span className="text-[18px] leading-none" aria-hidden="true">📂</span>
+              </button>
             )}
             {!isMediaBarActive && composerActionMode === 'send' ? (
               <button
