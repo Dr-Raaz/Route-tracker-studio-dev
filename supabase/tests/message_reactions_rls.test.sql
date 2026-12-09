@@ -193,6 +193,51 @@ select 13, ok(
   'Bob adds independent reactions with accurate per-emoji counts and reacted_by_me'
 );
 
+-- Diagnostic output for failed assertion 13 (kept inside the test transaction).
+-- These rows are printed by the final tap_output SELECT and roll back with the test.
+insert into tap_output (seq, tap)
+select 130,
+  'DEBUG get_message_reactions=' ||
+  coalesce(
+    public.get_message_reactions((select msg_id from react_test_ids))::text,
+    'NULL'
+  );
+
+insert into tap_output (seq, tap)
+select 131,
+  'DEBUG raw reaction rows=' ||
+  coalesce(
+    (
+      select string_agg(
+        mr.emoji || ' | user=' || mr.user_id::text,
+        '; ' order by mr.emoji, mr.user_id
+      )
+      from public.message_reactions mr
+      where mr.message_id = (select msg_id from react_test_ids)
+    ),
+    'none'
+  );
+
+insert into tap_output (seq, tap)
+select 132,
+  'DEBUG Bob reaction count=' ||
+  (
+    select count(*)::text
+    from public.message_reactions mr
+    where mr.message_id = (select msg_id from react_test_ids)
+      and mr.user_id = '91000000-0000-4000-8000-000000000002'
+  );
+
+insert into tap_output (seq, tap)
+select 133,
+  'DEBUG Alice reaction count=' ||
+  (
+    select count(*)::text
+    from public.message_reactions mr
+    where mr.message_id = (select msg_id from react_test_ids)
+      and mr.user_id = '91000000-0000-4000-8000-000000000001'
+  );
+
 -- 14. list_messages_v2 includes reactions array for participant
 insert into tap_output (seq, tap)
 select 14, ok(
