@@ -29,6 +29,8 @@ create temp table att_receipt_ids (
   expired_token text
 );
 
+grant all privileges on table att_receipt_ids to authenticated;
+
 set local role authenticated;
 set local request.jwt.claim.role = 'authenticated';
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000001';
