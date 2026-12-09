@@ -83,9 +83,11 @@ function makeCandidate(overrides: Partial<AttachmentCandidate> = {}): Attachment
  */
 class ReceiptServerHarness {
   readonly participants = new Set<string>(['user-bob', 'user-alice']);
+  readonly storageObjects = new Set<string>(['conv-1/user-bob/notes.txt', 'conv-native/user-bob/trail-video.mp4']);
   readonly message: {
     id: string;
     senderId: string;
+    mediaPath: string;
     downloadedAt: string | null;
     cloudExpiresAt: string | null;
     cloudDeletedAt: string | null;
@@ -103,14 +105,16 @@ class ReceiptServerHarness {
   nowMs = Date.parse('2026-12-08T12:00:00.000Z');
   private seq = 0;
 
-  constructor(initialExpiresAt = '2027-01-07T10:00:00.000Z') {
+  constructor(initialExpiresAt = '2027-01-07T10:00:00.000Z', mediaPath = 'conv-1/user-bob/notes.txt') {
     this.message = {
       id: 'srv-receipt-msg-1',
       senderId: 'user-bob',
+      mediaPath,
       downloadedAt: null,
       cloudExpiresAt: initialExpiresAt,
       cloudDeletedAt: null,
     };
+    this.storageObjects.add(mediaPath);
   }
 
   createReceipt(actorId: string, messageId: string) {
@@ -126,8 +130,8 @@ class ReceiptServerHarness {
     const cloudExpired =
       Boolean(this.message.cloudDeletedAt) ||
       (this.message.cloudExpiresAt !== null && Date.parse(this.message.cloudExpiresAt) <= this.nowMs);
-    if (cloudExpired) {
-      return { data: null, error: { code: 'P0001', message: 'This attachment is no longer available in cloud storage' } };
+    if (cloudExpired || !this.storageObjects.has(this.message.mediaPath)) {
+      return { data: null, error: { code: 'P0002', message: 'Attachment is no longer available in cloud storage.' } };
     }
 
     const token = `receipt-${++this.seq}-${'a'.repeat(54)}`;
@@ -204,6 +208,30 @@ function createHarnessClient(
 ): SupabaseClient<Database> {
   let signedCount = 0;
   return {
+    from: (table: string) => {
+      if (table !== 'messages') {
+        throw new Error(`Unexpected table query: ${table}`);
+      }
+      return {
+        select: () => ({
+          eq: (_col: string, id: string) => ({
+            maybeSingle: async () => {
+              if (id !== harness.message.id || !harness.participants.has(actorId)) {
+                return { data: null, error: null };
+              }
+              return {
+                data: {
+                  downloaded_at: harness.message.downloadedAt,
+                  cloud_expires_at: harness.message.cloudExpiresAt,
+                  cloud_deleted_at: harness.message.cloudDeletedAt,
+                },
+                error: null,
+              };
+            },
+          }),
+        }),
+      };
+    },
     storage: {
       from: () => ({
         createSignedUrl: async (path: string) => {
@@ -700,6 +728,13 @@ test('download receipt protocol enforces receiver-only receipt creation, single-
   harness.nowMs += 16 * 60 * 1000;
   const expired = await confirmAttachmentDownload(receiverClient, harness.message.id, receipt2.receiptToken);
   assert.equal(expired.ok, false);
+
+  // Missing object in chat-attachments rejects receipt creation
+  harness.storageObjects.delete(harness.message.mediaPath);
+  await assert.rejects(
+    () => createAttachmentDownloadReceipt(receiverClient, harness.message.id),
+    /no longer available/i
+  );
 });
 
 test('ensureAttachmentLocalCopy uses receipt -> download -> persist -> confirm sequence, retries pending confirmation without re-requesting receipt, and does not extend cached retention', async () => {
@@ -729,7 +764,8 @@ test('ensureAttachmentLocalCopy uses receipt -> download -> persist -> confirm s
     cloudExpiresAt: '2027-01-07T10:00:00.000Z',
   };
 
-  // 1. Failed download must NOT call confirm_attachment_download
+  // 1. Failed download must persist pending BEFORE download, then remove pending receipt and NOT confirm
+  let pendingSeenDuringDownload = false;
   await assert.rejects(
     () =>
       ensureAttachmentLocalCopy({
@@ -737,12 +773,18 @@ test('ensureAttachmentLocalCopy uses receipt -> download -> persist -> confirm s
         message: baseMessage,
         currentUserId: 'user-alice',
         isAndroidNative: false,
-        fetcher: async () => new Response('missing', { status: 500 }),
+        fetcher: async () => {
+          const pendingDuringFetch = await getPendingAttachmentConfirmation(msgId);
+          pendingSeenDuringDownload = Boolean(pendingDuringFetch?.receiptToken);
+          return new Response('missing', { status: 500 });
+        },
       }),
     /could not download/i
   );
+  assert.equal(pendingSeenDuringDownload, true);
   assert.deepEqual(rpcSequence, ['create_attachment_download_receipt']);
   assert.equal(harness.message.downloadedAt, null);
+  assert.equal(await getPendingAttachmentConfirmation(msgId), null);
 
   // 2. Download succeeds, local save succeeds, confirm_attachment_download fails transiently ->
   // local copy remains usable and pending confirmation is retained.
@@ -1069,4 +1111,187 @@ test('Android native picker, streaming upload/progress, temp cleanup, download, 
     }),
     true
   );
+});
+
+test('crash-safe receipt persistence: persistence failure aborts before download, local save failure deletes pending, and expired receipts recover only when downloaded_at is null', async () => {
+  const harness = new ReceiptServerHarness('2027-01-07T10:00:00.000Z');
+  const msgId = harness.message.id;
+  await deletePrivateAttachmentCopy(msgId);
+  await deletePendingAttachmentConfirmation(msgId);
+
+  const baseMessage: ChatMessage = {
+    id: msgId,
+    conversationId: 'conv-1',
+    senderId: 'user-bob',
+    body: 'notes.txt',
+    createdAt: '2026-12-08T10:00:00.000Z',
+    messageType: 'file',
+    mediaPath: 'conv-1/user-bob/notes.txt',
+    mediaMimeType: 'text/plain',
+    fileName: 'notes.txt',
+    fileSizeBytes: 5,
+    downloadedAt: null,
+    cloudDeletedAt: null,
+    cloudExpiresAt: '2027-01-07T10:00:00.000Z',
+  };
+
+  // A. Failure to persist pending receipt must abort BEFORE starting download or calling confirm
+  const rpcA: string[] = [];
+  let fetchCalledA = false;
+  const originalOpen = globalThis.indexedDB.open.bind(globalThis.indexedDB);
+  let failPendingOpen = false;
+  const clientA = createHarnessClient(harness, 'user-alice', {
+    onRpc: (fn) => {
+      rpcA.push(fn);
+      if (fn === 'create_attachment_download_receipt') {
+        failPendingOpen = true;
+      }
+    },
+  });
+
+  (globalThis.indexedDB as { open: typeof originalOpen }).open = ((...args: Parameters<typeof originalOpen>) => {
+    if (failPendingOpen) {
+      failPendingOpen = false;
+      throw new Error('IndexedDB write blocked');
+    }
+    return originalOpen(...args);
+  }) as typeof originalOpen;
+
+  try {
+    await assert.rejects(
+      () =>
+        ensureAttachmentLocalCopy({
+          client: clientA,
+          message: baseMessage,
+          currentUserId: 'user-alice',
+          isAndroidNative: false,
+          fetcher: async () => {
+            fetchCalledA = true;
+            return new Response('hello', { status: 200 });
+          },
+        }),
+      /IndexedDB write blocked/i
+    );
+  } finally {
+    (globalThis.indexedDB as { open: typeof originalOpen }).open = originalOpen;
+  }
+  assert.equal(fetchCalledA, false);
+  assert.deepEqual(rpcA, ['create_attachment_download_receipt']);
+  assert.equal(await getPendingAttachmentConfirmation(msgId), null);
+
+  // B. Failure during local blob persistence removes pending receipt and does NOT call confirm
+  const rpcB: string[] = [];
+  const clientB = createHarnessClient(harness, 'user-alice', {
+    onRpc: (fn) => rpcB.push(fn),
+  });
+  let failBlobSaveOpen = false;
+  (globalThis.indexedDB as { open: typeof originalOpen }).open = ((...args: Parameters<typeof originalOpen>) => {
+    if (failBlobSaveOpen) {
+      failBlobSaveOpen = false;
+      throw new Error('QuotaExceededError');
+    }
+    return originalOpen(...args);
+  }) as typeof originalOpen;
+
+  try {
+    await assert.rejects(
+      () =>
+        ensureAttachmentLocalCopy({
+          client: clientB,
+          message: baseMessage,
+          currentUserId: 'user-alice',
+          isAndroidNative: false,
+          fetcher: async () => {
+            failBlobSaveOpen = true;
+            return new Response('hello', { status: 200 });
+          },
+        }),
+      /QuotaExceededError/i
+    );
+  } finally {
+    (globalThis.indexedDB as { open: typeof originalOpen }).open = originalOpen;
+  }
+  assert.deepEqual(rpcB, ['create_attachment_download_receipt']);
+  assert.equal(await getPendingAttachmentConfirmation(msgId), null);
+  assert.equal(harness.message.downloadedAt, null);
+
+  // C. Crash after local save -> pending receipt expires BEFORE confirm while server downloaded_at is null ->
+  // Reopen detects expired receipt, checks server downloaded_at === null, issues a new receipt, and confirms.
+  const transientClient = createHarnessClient(harness, 'user-alice', {
+    overrideConfirmError: { code: '57014', message: 'Offline right after save' },
+  });
+  await ensureAttachmentLocalCopy({
+    client: transientClient,
+    message: baseMessage,
+    currentUserId: 'user-alice',
+    isAndroidNative: false,
+    fetcher: async () => new Response('hello', { status: 200 }),
+  });
+  const expiredPending = await getPendingAttachmentConfirmation(msgId);
+  assert.ok(expiredPending?.receiptToken);
+
+  harness.nowMs += 20 * 60 * 1000;
+  const rpcC: string[] = [];
+  const recoveryClient = createHarnessClient(harness, 'user-alice', {
+    onRpc: (fn) => rpcC.push(fn),
+  });
+
+  const recovered = await ensureAttachmentLocalCopy({
+    client: recoveryClient,
+    message: baseMessage,
+    currentUserId: 'user-alice',
+    isAndroidNative: false,
+    fetcher: async () => {
+      throw new Error('Must not re-download already persisted local copy');
+    },
+  });
+
+  assert.equal(recovered.fromCache, true);
+  assert.deepEqual(rpcC, [
+    'confirm_attachment_download',
+    'create_attachment_download_receipt',
+    'confirm_attachment_download',
+  ]);
+  assert.ok(recovered.downloadedAt);
+  assert.equal(recovered.cloudExpiresAt, '2026-12-09T12:20:00.000Z');
+  assert.equal(await getPendingAttachmentConfirmation(msgId), null);
+
+  // D. Already confirmed on server (downloaded_at set, stale client message.downloadedAt === null) + expired pending receipt ->
+  // Must NOT issue a new receipt or extend/restart the 24-hour cleanup timer.
+  const earlierConfirmedAt = '2026-12-08T08:00:00.000Z';
+  const earlierExpiryAt = '2026-12-09T08:00:00.000Z';
+  harness.message.downloadedAt = earlierConfirmedAt;
+  harness.message.cloudExpiresAt = earlierExpiryAt;
+
+  // Seed an expired pending receipt for the cached copy (simulating crash on another client)
+  const staleReceipt = await createAttachmentDownloadReceipt(recoveryClient, msgId);
+  const { savePendingAttachmentConfirmation } = await import('./attachmentLocalStore');
+  await savePendingAttachmentConfirmation({
+    messageId: msgId,
+    receiptToken: staleReceipt.receiptToken,
+    expiresAt: staleReceipt.expiresAt,
+    createdAt: new Date(harness.nowMs).toISOString(),
+  });
+  harness.nowMs += 20 * 60 * 1000;
+
+  const rpcD: string[] = [];
+  const postConfirmClient = createHarnessClient(harness, 'user-alice', {
+    onRpc: (fn) => rpcD.push(fn),
+  });
+
+  const staleClientOpen = await ensureAttachmentLocalCopy({
+    client: postConfirmClient,
+    message: baseMessage, // stale downloadedAt: null
+    currentUserId: 'user-alice',
+    isAndroidNative: false,
+  });
+
+  assert.equal(staleClientOpen.fromCache, true);
+  assert.deepEqual(rpcD, ['confirm_attachment_download']);
+  assert.equal(staleClientOpen.downloadedAt, earlierConfirmedAt);
+  assert.equal(staleClientOpen.cloudExpiresAt, earlierExpiryAt);
+  assert.equal(harness.message.cloudExpiresAt, earlierExpiryAt);
+  assert.equal(await getPendingAttachmentConfirmation(msgId), null);
+
+  await deletePrivateAttachmentCopy(msgId);
 });

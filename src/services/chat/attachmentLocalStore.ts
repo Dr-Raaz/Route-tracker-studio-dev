@@ -132,7 +132,9 @@ async function deleteWebLocalAttachment(messageId: string): Promise<void> {
 export async function savePendingAttachmentConfirmation(
   record: PendingAttachmentConfirmation
 ): Promise<void> {
-  if (typeof indexedDB === 'undefined' || !record.messageId || !record.receiptToken) return;
+  if (!record.messageId || !record.receiptToken) {
+    throw new Error('Pending attachment confirmation details are missing.');
+  }
   const db = await openAttachmentsDb();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -165,7 +167,7 @@ export async function getPendingAttachmentConfirmation(
 }
 
 export async function deletePendingAttachmentConfirmation(messageId: string): Promise<void> {
-  if (typeof indexedDB === 'undefined' || !messageId) return;
+  if (!messageId) return;
   const db = await openAttachmentsDb();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -173,6 +175,7 @@ export async function deletePendingAttachmentConfirmation(messageId: string): Pr
       tx.objectStore(STORE_PENDING_CONFIRMATIONS).delete(messageId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error('Failed to delete pending confirmation.'));
+      tx.onabort = () => reject(tx.error ?? new Error('Aborted deleting pending confirmation.'));
     });
   } finally {
     db.close();

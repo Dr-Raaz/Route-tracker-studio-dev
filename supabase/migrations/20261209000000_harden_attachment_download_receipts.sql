@@ -108,6 +108,15 @@ begin
     raise exception using errcode = 'P0002', message = 'Attachment message is unavailable.';
   end if;
 
+  if not exists (
+    select 1
+    from storage.objects as o
+    where o.bucket_id = 'chat-attachments'
+      and o.name = v_msg.media_path
+  ) then
+    raise exception using errcode = 'P0002', message = 'Attachment is no longer available in cloud storage.';
+  end if;
+
   -- Clean up old expired unconsumed receipts for this receiver/message to keep table bounded.
   delete from public.attachment_download_receipts as r
   where r.message_id = v_msg.id
@@ -257,10 +266,15 @@ begin
   end if;
 
   if v_msg.cloud_deleted_at is null then
-    v_next_expiry := least(
-      coalesce(v_msg.cloud_expires_at, v_now + interval '24 hours'),
-      v_now + interval '24 hours'
-    );
+    v_next_expiry := case
+      when v_msg.downloaded_at is not null then
+        coalesce(v_msg.cloud_expires_at, v_msg.downloaded_at + interval '24 hours')
+      else
+        least(
+          coalesce(v_msg.cloud_expires_at, v_now + interval '24 hours'),
+          v_now + interval '24 hours'
+        )
+    end;
     update public.messages as m
       set downloaded_at = coalesce(m.downloaded_at, v_now),
           cloud_expires_at = v_next_expiry

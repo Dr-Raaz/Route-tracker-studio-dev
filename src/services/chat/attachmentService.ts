@@ -129,6 +129,131 @@ function isPermanentReceiptFailureMessage(message: string): boolean {
   );
 }
 
+function isExpiredReceiptFailureMessage(message: string): boolean {
+  return /expired/i.test(message);
+}
+
+function isCloudMissingOrUnavailableMessage(message: string): boolean {
+  return /no longer available|not found|unavailable/i.test(message);
+}
+
+async function fetchServerAttachmentState(
+  client: SupabaseClient<Database>,
+  messageId: string
+): Promise<
+  | {
+      status: 'loaded';
+      downloadedAt: string | null;
+      cloudExpiresAt: string | null;
+      cloudDeletedAt: string | null;
+    }
+  | { status: 'unavailable' }
+> {
+  if (typeof client.from !== 'function') {
+    return { status: 'unavailable' };
+  }
+  try {
+    const { data, error } = await client
+      .from('messages')
+      .select('downloaded_at, cloud_expires_at, cloud_deleted_at')
+      .eq('id', messageId)
+      .maybeSingle();
+    if (error || !data) {
+      return { status: 'unavailable' };
+    }
+    return {
+      status: 'loaded',
+      downloadedAt: data.downloaded_at ?? null,
+      cloudExpiresAt: data.cloud_expires_at ?? null,
+      cloudDeletedAt: data.cloud_deleted_at ?? null,
+    };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
+async function recoverExpiredPendingConfirmation(params: {
+  client: SupabaseClient<Database>;
+  message: ChatMessage;
+}): Promise<{ downloadedAt: string | null; cloudExpiresAt: string | null }> {
+  const { client, message } = params;
+
+  if (message.downloadedAt) {
+    await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+    return {
+      downloadedAt: message.downloadedAt,
+      cloudExpiresAt: message.cloudExpiresAt ?? null,
+    };
+  }
+
+  const serverState = await fetchServerAttachmentState(client, message.id);
+  if (serverState.status === 'unavailable') {
+    // Keep pending confirmation until server downloaded_at can be checked cleanly.
+    return {
+      downloadedAt: message.downloadedAt ?? null,
+      cloudExpiresAt: message.cloudExpiresAt ?? null,
+    };
+  }
+
+  if (serverState.downloadedAt !== null) {
+    await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+    return {
+      downloadedAt: serverState.downloadedAt,
+      cloudExpiresAt: serverState.cloudExpiresAt,
+    };
+  }
+
+  const cloudUnavailable =
+    Boolean(serverState.cloudDeletedAt) ||
+    (serverState.cloudExpiresAt !== null && Date.parse(serverState.cloudExpiresAt) <= Date.now());
+  if (cloudUnavailable) {
+    await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+    return {
+      downloadedAt: null,
+      cloudExpiresAt: serverState.cloudExpiresAt,
+    };
+  }
+
+  let freshReceipt: DownloadReceiptRecord;
+  try {
+    freshReceipt = await createAttachmentDownloadReceipt(client, message.id);
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : '';
+    if (isCloudMissingOrUnavailableMessage(errMsg)) {
+      await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+    }
+    return {
+      downloadedAt: null,
+      cloudExpiresAt: serverState.cloudExpiresAt,
+    };
+  }
+
+  await savePendingAttachmentConfirmation({
+    messageId: message.id,
+    receiptToken: freshReceipt.receiptToken,
+    expiresAt: freshReceipt.expiresAt,
+    createdAt: new Date().toISOString(),
+  });
+
+  const retried = await confirmAttachmentDownload(client, message.id, freshReceipt.receiptToken);
+  if (retried.ok) {
+    await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+    return {
+      downloadedAt: retried.downloadedAt,
+      cloudExpiresAt: retried.cloudExpiresAt,
+    };
+  }
+
+  if (retried.permanent) {
+    await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+  }
+
+  return {
+    downloadedAt: null,
+    cloudExpiresAt: serverState.cloudExpiresAt,
+  };
+}
+
 export async function uploadAndSendAttachmentMessage({
   client,
   conversationId,
@@ -477,13 +602,23 @@ export async function ensureAttachmentLocalCopy(params: {
     if (isReceiver) {
       const pending = await getPendingAttachmentConfirmation(message.id).catch(() => null);
       if (pending) {
-        const confirmed = await confirmAttachmentDownload(client, message.id, pending.receiptToken);
-        if (confirmed.ok) {
+        if (downloadedAt) {
           await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
-          downloadedAt = confirmed.downloadedAt;
-          cloudExpiresAt = confirmed.cloudExpiresAt;
-        } else if (confirmed.permanent) {
-          await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+        } else {
+          const confirmed = await confirmAttachmentDownload(client, message.id, pending.receiptToken);
+          if (confirmed.ok) {
+            await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+            downloadedAt = confirmed.downloadedAt;
+            cloudExpiresAt = confirmed.cloudExpiresAt;
+          } else if (confirmed.permanent) {
+            if (isExpiredReceiptFailureMessage(confirmed.message)) {
+              const recovered = await recoverExpiredPendingConfirmation({ client, message });
+              downloadedAt = recovered.downloadedAt;
+              cloudExpiresAt = recovered.cloudExpiresAt;
+            } else {
+              await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+            }
+          }
         }
       }
     }
@@ -504,70 +639,10 @@ export async function ensureAttachmentLocalCopy(params: {
     throw new Error('Attachment path is unavailable.');
   }
 
-  // Request a short-lived single-use receipt BEFORE downloading when the receiver downloads.
+  // Request and durably persist a short-lived receipt BEFORE beginning the download.
   const receipt = isReceiver
     ? await createAttachmentDownloadReceipt(client, message.id)
     : null;
-
-  const signedUrl = await resolveAttachmentSignedUrl({
-    client,
-    mediaPath: message.mediaPath,
-    cache,
-  });
-
-  const fileName = message.fileName || message.body || 'attachment.bin';
-  const expectedSizeBytes = message.fileSizeBytes ?? message.mediaSizeBytes ?? null;
-
-  let record: LocalAttachmentRecord;
-  if (useAndroidNative) {
-    try {
-      record = await downloadAndSaveNativePrivateAttachment(
-        {
-          messageId: message.id,
-          mediaPath: message.mediaPath,
-          signedUrl,
-          fileName,
-          mimeType: message.mediaMimeType || 'application/octet-stream',
-          expectedSizeBytes,
-        },
-        storeDeps
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (/HTTP 404|HTTP 400|no longer available/i.test(msg)) {
-        throw new Error('This file is no longer available in cloud storage.');
-      }
-      throw new Error(msg || 'Could not download attachment. Please try again.');
-    }
-  } else {
-    const response = await fetcher(signedUrl);
-    if (!response.ok) {
-      if (response.status === 404 || response.status === 400) {
-        throw new Error('This file is no longer available in cloud storage.');
-      }
-      throw new Error('Could not download attachment. Please try again.');
-    }
-
-    const blob = await response.blob();
-    if (!blob || blob.size === 0) {
-      throw new Error('Downloaded attachment was empty.');
-    }
-    if (expectedSizeBytes && expectedSizeBytes > 0 && blob.size !== expectedSizeBytes) {
-      throw new Error('Downloaded attachment was incomplete. Please try again.');
-    }
-
-    const mimeType = message.mediaMimeType || blob.type || 'application/octet-stream';
-    record = await savePrivateAttachmentCopy({
-      messageId: message.id,
-      mediaPath: message.mediaPath,
-      fileName,
-      mimeType,
-      blob,
-    });
-  }
-
-  let downloadedAt = message.downloadedAt ?? null;
-  let cloudExpiresAt = message.cloudExpiresAt ?? null;
 
   if (isReceiver && receipt) {
     await savePendingAttachmentConfirmation({
@@ -575,15 +650,90 @@ export async function ensureAttachmentLocalCopy(params: {
       receiptToken: receipt.receiptToken,
       expiresAt: receipt.expiresAt,
       createdAt: new Date().toISOString(),
-    }).catch(() => undefined);
+    });
+  }
 
+  const fileName = message.fileName || message.body || 'attachment.bin';
+  const expectedSizeBytes = message.fileSizeBytes ?? message.mediaSizeBytes ?? null;
+
+  let record: LocalAttachmentRecord;
+  try {
+    const signedUrl = await resolveAttachmentSignedUrl({
+      client,
+      mediaPath: message.mediaPath,
+      cache,
+    });
+
+    if (useAndroidNative) {
+      try {
+        record = await downloadAndSaveNativePrivateAttachment(
+          {
+            messageId: message.id,
+            mediaPath: message.mediaPath,
+            signedUrl,
+            fileName,
+            mimeType: message.mediaMimeType || 'application/octet-stream',
+            expectedSizeBytes,
+          },
+          storeDeps
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (/HTTP 404|HTTP 400|no longer available/i.test(msg)) {
+          throw new Error('This file is no longer available in cloud storage.');
+        }
+        throw new Error(msg || 'Could not download attachment. Please try again.');
+      }
+    } else {
+      const response = await fetcher(signedUrl);
+      if (!response.ok) {
+        if (response.status === 404 || response.status === 400) {
+          throw new Error('This file is no longer available in cloud storage.');
+        }
+        throw new Error('Could not download attachment. Please try again.');
+      }
+
+      const blob = await response.blob();
+      if (!blob || blob.size === 0) {
+        throw new Error('Downloaded attachment was empty.');
+      }
+      if (expectedSizeBytes && expectedSizeBytes > 0 && blob.size !== expectedSizeBytes) {
+        throw new Error('Downloaded attachment was incomplete. Please try again.');
+      }
+
+      const mimeType = message.mediaMimeType || blob.type || 'application/octet-stream';
+      record = await savePrivateAttachmentCopy({
+        messageId: message.id,
+        mediaPath: message.mediaPath,
+        fileName,
+        mimeType,
+        blob,
+      });
+    }
+  } catch (err) {
+    if (isReceiver && receipt) {
+      await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+    }
+    throw err;
+  }
+
+  let downloadedAt = message.downloadedAt ?? null;
+  let cloudExpiresAt = message.cloudExpiresAt ?? null;
+
+  if (isReceiver && receipt) {
     const confirmed = await confirmAttachmentDownload(client, message.id, receipt.receiptToken);
     if (confirmed.ok) {
       await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
       downloadedAt = confirmed.downloadedAt;
       cloudExpiresAt = confirmed.cloudExpiresAt;
     } else if (confirmed.permanent) {
-      await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+      if (isExpiredReceiptFailureMessage(confirmed.message)) {
+        const recovered = await recoverExpiredPendingConfirmation({ client, message });
+        downloadedAt = recovered.downloadedAt;
+        cloudExpiresAt = recovered.cloudExpiresAt;
+      } else {
+        await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+      }
     }
   }
 

@@ -1,6 +1,6 @@
 begin;
 
-select plan(13);
+select plan(15);
 
 insert into auth.users (id, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data)
 values
@@ -223,6 +223,52 @@ select throws_ok(
   $$select * from public.create_attachment_download_receipt((select msg_id from att_receipt_ids))$$,
   'P0002', null,
   'receiver cannot request receipt for self-deleted message'
+);
+
+-- 15. Missing storage.objects entry blocks receipt creation even when message row appears unexpired
+reset role;
+insert into storage.objects (bucket_id, name, owner, metadata)
+select
+  'chat-attachments',
+  conv_id::text || '/70000000-0000-4000-8000-000000000001/80000000-0000-4000-8000-000000000002.pdf',
+  '70000000-0000-4000-8000-000000000001',
+  jsonb_build_object('mimetype', 'application/pdf', 'size', 512)
+from att_receipt_ids;
+
+set local role authenticated;
+set local request.jwt.claim.role = 'authenticated';
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000001';
+
+update att_receipt_ids
+set second_msg_id = (
+  select id from public.send_attachment_message(
+    conv_id,
+    'file',
+    conv_id::text || '/70000000-0000-4000-8000-000000000001/80000000-0000-4000-8000-000000000002.pdf',
+    'application/pdf',
+    'missing-in-bucket.pdf',
+    512,
+    null,
+    null
+  )
+);
+
+reset role;
+delete from storage.objects
+where bucket_id = 'chat-attachments'
+  and name = (
+    select conv_id::text || '/70000000-0000-4000-8000-000000000001/80000000-0000-4000-8000-000000000002.pdf'
+    from att_receipt_ids
+  );
+
+set local role authenticated;
+set local request.jwt.claim.role = 'authenticated';
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000002';
+
+select throws_ok(
+  $$select * from public.create_attachment_download_receipt((select second_msg_id from att_receipt_ids))$$,
+  'P0002', null,
+  'missing storage object blocks receipt creation'
 );
 
 select * from finish();
