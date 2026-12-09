@@ -1,9 +1,11 @@
 import React, { useLayoutEffect, useRef } from 'react';
-import { Loader2, MapPin, MessageCircle, Mic, ShieldCheck, UsersRound, Video, X } from 'lucide-react';
+import { Image as ImageIcon, Loader2, MapPin, MessageCircle, Mic, Paperclip, ShieldCheck, UsersRound, Video, X } from 'lucide-react';
 import type { AuthState } from '../../services/auth/authState';
 import type { ChatMessage, ConversationListItem } from '../../services/chat/chatService';
 import type { CapturedVoiceRecording } from '../../services/chat/voiceAudioLogic';
 import type { CapturedVideoRecording } from '../../services/chat/videoMediaLogic';
+import type { AttachmentCandidate } from '../../services/chat/attachmentLogic';
+import type { LocalAttachmentRecord, SaveToDeviceResult } from '../../services/chat/attachmentLocalStore';
 import type { FriendListItem } from '../../services/friends/friendsService';
 import type { LocationShareSession } from '../../services/locationSharing/locationSharingService';
 import type { FamilyPeerRelationship } from '../../services/family/familyLogic';
@@ -69,6 +71,15 @@ export interface ChatScreenProps {
     }
   ) => Promise<VideoSendResult>;
   onResolveVideoUrl?: (mediaPath: string, forceRefresh?: boolean) => Promise<string>;
+  onSendAttachmentMessages?: (
+    attachments: readonly AttachmentCandidate[],
+    options?: { replyToMessageId?: string | null }
+  ) => Promise<{ ok: boolean; localIds: string[]; error?: string }>;
+  onResolveAttachmentUrl?: (mediaPath: string, forceRefresh?: boolean) => Promise<string>;
+  onOpenAttachmentLocalCopy?: (
+    message: ChatMessage
+  ) => Promise<{ record: LocalAttachmentRecord; objectUrl: string }>;
+  onSaveAttachmentToDevice?: (message: ChatMessage) => Promise<SaveToDeviceResult>;
   onRetryMediaMessage?: (messageId: string) => Promise<void> | void;
   onDiscardFailedMediaMessage?: (messageId: string) => void;
   onDeleteMessage: (messageId: string, forBoth: boolean) => Promise<boolean>;
@@ -163,6 +174,10 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   onResolveVoiceUrl,
   onSendVideoMessage,
   onResolveVideoUrl,
+  onSendAttachmentMessages,
+  onResolveAttachmentUrl,
+  onOpenAttachmentLocalCopy,
+  onSaveAttachmentToDevice,
   onRetryMediaMessage,
   onDiscardFailedMediaMessage,
   onDeleteMessage,
@@ -461,11 +476,17 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                             conv.lastMessageType === 'voice' || conv.lastMessageBody === 'Voice message';
                           const isVideoPreview =
                             conv.lastMessageType === 'video' || conv.lastMessageBody === 'Video message';
+                          const isImagePreview = conv.lastMessageType === 'image';
+                          const isFilePreview = conv.lastMessageType === 'file';
                           const fallbackMediaLabel = isVideoPreview
                             ? 'Video message'
                             : isVoicePreview
                               ? 'Voice message'
-                              : null;
+                              : isImagePreview
+                                ? '📷 Photo'
+                                : isFilePreview
+                                  ? '📎 File'
+                                  : null;
                           const preview = conv.lastMessageBody
                             ? conv.lastMessageSenderId === currentUserId
                               ? `You: ${conv.lastMessageBody}`
@@ -531,6 +552,8 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                                   <p className="w3d-muted mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate flex items-center gap-1">
                                     {isVoicePreview && <Mic className="w-3 h-3 shrink-0" aria-hidden="true" />}
                                     {isVideoPreview && <Video className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                                    {isImagePreview && <ImageIcon className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                                    {isFilePreview && <Paperclip className="w-3 h-3 shrink-0" aria-hidden="true" />}
                                     <span className="truncate">{preview}</span>
                                   </p>
                                 </div>
@@ -627,6 +650,10 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
               onResolveVoiceUrl={onResolveVoiceUrl}
               onSendVideoMessage={onSendVideoMessage}
               onResolveVideoUrl={onResolveVideoUrl}
+              onSendAttachmentMessages={onSendAttachmentMessages}
+              onResolveAttachmentUrl={onResolveAttachmentUrl}
+              onOpenAttachmentLocalCopy={onOpenAttachmentLocalCopy}
+              onSaveAttachmentToDevice={onSaveAttachmentToDevice}
               onRetryMediaMessage={onRetryMediaMessage}
               onDiscardFailedMediaMessage={onDiscardFailedMediaMessage}
               onDeleteMessage={onDeleteMessage}

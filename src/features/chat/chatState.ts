@@ -131,6 +131,26 @@ export function updateOptimisticMediaMessage(
   return changed ? { ...previous, messages } : previous;
 }
 
+export function patchThreadMessageMetadata(
+  previous: ConversationThreadState | undefined,
+  messageId: string,
+  patch: Partial<
+    Pick<
+      ChatMessage,
+      'downloadedAt' | 'cloudDeletedAt' | 'cloudExpiresAt' | 'fileName' | 'fileSizeBytes'
+    >
+  >
+): ConversationThreadState | undefined {
+  if (!previous) return previous;
+  let changed = false;
+  const messages = previous.messages.map((msg) => {
+    if (msg.id !== messageId) return msg;
+    changed = true;
+    return { ...msg, ...patch };
+  });
+  return changed ? { ...previous, messages } : previous;
+}
+
 export function reconcileOptimisticMediaMessage(
   previous: ConversationThreadState | undefined,
   localId: string,

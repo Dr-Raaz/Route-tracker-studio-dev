@@ -31,6 +31,24 @@ import {
   toUserFacingVideoError,
   uploadAndSendVideoMessage,
 } from '../services/chat/videoMessageService';
+import {
+  AttachmentSignedUrlCache,
+  type AttachmentCandidate,
+} from '../services/chat/attachmentLogic';
+import { deleteNativeTempAttachments } from '../services/chat/attachmentPicker';
+import {
+  deletePrivateAttachmentCopy,
+  type LocalAttachmentRecord,
+  type SaveToDeviceResult,
+} from '../services/chat/attachmentLocalStore';
+import {
+  deleteAttachmentMediaObject,
+  ensureAttachmentLocalCopy,
+  resolveAttachmentSignedUrl,
+  saveAttachmentMessageToDevice,
+  toUserFacingAttachmentError,
+  uploadAndSendAttachmentMessage,
+} from '../services/chat/attachmentService';
 import type { FriendListItem } from '../services/friends/friendsService';
 import {
   acceptLocationShare as acceptLocationShareRpc,
@@ -59,6 +77,7 @@ import {
   applySentMessageToThread,
   EMPTY_THREAD_STATE,
   markConversationUnreadCleared,
+  patchThreadMessageMetadata,
   reconcileOptimisticMediaMessage,
   removeOptimisticMediaMessage,
   updateOptimisticMediaMessage,
@@ -129,18 +148,30 @@ export function useChat(
   const pendingMediaUploadsRef = useRef<
     Map<
       string,
-      {
-        localId: string;
-        kind: 'voice' | 'video';
-        conversationId: string;
-        senderId: string;
-        generation: number;
-        recording: CapturedVoiceRecording | CapturedVideoRecording;
-        mediaPath: string | null;
-        replyToMessageId: string | null;
-        previewUrl: string | null;
-        inFlight: boolean;
-      }
+      | {
+          localId: string;
+          kind: 'voice' | 'video';
+          conversationId: string;
+          senderId: string;
+          generation: number;
+          recording: CapturedVoiceRecording | CapturedVideoRecording;
+          mediaPath: string | null;
+          replyToMessageId: string | null;
+          previewUrl: string | null;
+          inFlight: boolean;
+        }
+      | {
+          localId: string;
+          kind: 'attachment';
+          conversationId: string;
+          senderId: string;
+          generation: number;
+          attachment: AttachmentCandidate;
+          mediaPath: string | null;
+          replyToMessageId: string | null;
+          previewUrl: string | null;
+          inFlight: boolean;
+        }
     >
   >(new Map());
   const voiceUrlCacheRef = useRef<VoiceSignedUrlCache | null>(null);
@@ -151,9 +182,13 @@ export function useChat(
   if (!videoUrlCacheRef.current) {
     videoUrlCacheRef.current = new VideoSignedUrlCache();
   }
+  const attachmentUrlCacheRef = useRef<AttachmentSignedUrlCache | null>(null);
+  if (!attachmentUrlCacheRef.current) {
+    attachmentUrlCacheRef.current = new AttachmentSignedUrlCache();
+  }
 
   const revokeMediaUploadPreviewUrl = useCallback((previewUrl: string | null | undefined) => {
-    if (!previewUrl) return;
+    if (!previewUrl || !previewUrl.startsWith('blob:')) return;
     if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
       try {
         URL.revokeObjectURL(previewUrl);
@@ -164,11 +199,19 @@ export function useChat(
   }, []);
 
   const clearAllPendingMediaUploads = useCallback(() => {
+    const abandonedTempCandidates: AttachmentCandidate[] = [];
     for (const entry of pendingMediaUploadsRef.current.values()) {
       revokeMediaUploadPreviewUrl(entry.previewUrl);
       entry.previewUrl = null;
+      if (entry.kind === 'attachment' && entry.attachment.nativeTempFileId) {
+        abandonedTempCandidates.push(entry.attachment);
+      }
+    }
+    if (abandonedTempCandidates.length > 0) {
+      void deleteNativeTempAttachments(abandonedTempCandidates);
     }
     pendingMediaUploadsRef.current.clear();
+    attachmentUrlCacheRef.current?.clear();
   }, [revokeMediaUploadPreviewUrl]);
 
   selectedConversationIdRef.current = selectedConversationId;
@@ -844,25 +887,35 @@ export function useChat(
 
       try {
         const result =
-          kind === 'voice'
-            ? await uploadAndSendVoiceMessage({
+          entry.kind === 'attachment'
+            ? await uploadAndSendAttachmentMessage({
                 client,
                 conversationId,
                 senderId,
-                recording: entry.recording as CapturedVoiceRecording,
+                attachment: entry.attachment,
                 existingMediaPath: entry.mediaPath,
                 replyToMessageId: entry.replyToMessageId,
                 onProgress: handleProgress,
               })
-            : await uploadAndSendVideoMessage({
-                client,
-                conversationId,
-                senderId,
-                recording: entry.recording as CapturedVideoRecording,
-                existingMediaPath: entry.mediaPath,
-                replyToMessageId: entry.replyToMessageId,
-                onProgress: handleProgress,
-              });
+            : entry.kind === 'voice'
+              ? await uploadAndSendVoiceMessage({
+                  client,
+                  conversationId,
+                  senderId,
+                  recording: entry.recording as CapturedVoiceRecording,
+                  existingMediaPath: entry.mediaPath,
+                  replyToMessageId: entry.replyToMessageId,
+                  onProgress: handleProgress,
+                })
+              : await uploadAndSendVideoMessage({
+                  client,
+                  conversationId,
+                  senderId,
+                  recording: entry.recording as CapturedVideoRecording,
+                  existingMediaPath: entry.mediaPath,
+                  replyToMessageId: entry.replyToMessageId,
+                  onProgress: handleProgress,
+                });
 
         entry.mediaPath = result.mediaPath;
         entry.inFlight = false;
@@ -894,7 +947,11 @@ export function useChat(
         }
 
         const failureMessage =
-          kind === 'voice' ? toUserFacingVoiceError(err) : toUserFacingVideoError(err);
+          kind === 'voice'
+            ? toUserFacingVoiceError(err)
+            : kind === 'video'
+              ? toUserFacingVideoError(err)
+              : toUserFacingAttachmentError(err);
 
         setThreadsById((prev) => {
           const updated = updateOptimisticMediaMessage(prev[conversationId], localId, {
@@ -967,7 +1024,11 @@ export function useChat(
             ? 'Voice message'
             : replySource.messageType === 'video'
               ? 'Video message'
-              : replySource.body
+              : replySource.messageType === 'image'
+                ? 'Photo'
+                : replySource.messageType === 'file'
+                  ? replySource.fileName || replySource.body || 'File'
+                  : replySource.body
           : null,
         replySenderId: replySource?.senderId ?? null,
         deliveryState: null,
@@ -991,6 +1052,115 @@ export function useChat(
       void executePendingMediaUpload(localId);
 
       return { ok: true, localId, mediaPath: options?.mediaPath ?? undefined };
+    },
+    [activeUserId, eligible, executePendingMediaUpload]
+  );
+
+  const sendAttachmentMessages = useCallback(
+    async (
+      attachments: readonly AttachmentCandidate[],
+      options?: { replyToMessageId?: string | null }
+    ): Promise<{ ok: boolean; localIds: string[]; error?: string }> => {
+      const client = supabaseClient;
+      const conversationId = selectedConversationIdRef.current;
+      if (!eligible || !client || !activeUserId || !conversationId || conversationId.startsWith('pending:')) {
+        return {
+          ok: false,
+          localIds: [],
+          error: 'Conversation is not ready yet. Please try again.',
+        };
+      }
+      if (attachments.length === 0) {
+        return { ok: true, localIds: [] };
+      }
+
+      const generation = generationRef.current;
+      const replyToMessageId = options?.replyToMessageId ?? null;
+      const replySource = replyToMessageId
+        ? threadsByIdRef.current[conversationId]?.messages.find((item) => item.id === replyToMessageId)
+        : undefined;
+      const replyBody = replySource
+        ? replySource.messageType === 'voice'
+          ? 'Voice message'
+          : replySource.messageType === 'video'
+            ? 'Video message'
+            : replySource.messageType === 'image'
+              ? 'Photo'
+              : replySource.messageType === 'file'
+                ? replySource.fileName || replySource.body || 'File'
+                : replySource.body
+        : null;
+
+      const baseNowMs = Date.now();
+      const localIds: string[] = [];
+      const optimisticMessages: ChatMessage[] = [];
+
+      attachments.forEach((attachment, index) => {
+        const seq = ++mediaUploadSeqRef.current;
+        const localId = `local-media-${baseNowMs}-${seq}`;
+        const previewUrl =
+          (attachment.category === 'image' || attachment.category === 'video') &&
+          attachment.file &&
+          typeof URL !== 'undefined' &&
+          typeof URL.createObjectURL === 'function'
+            ? URL.createObjectURL(attachment.file)
+            : (attachment.previewUrl ?? null);
+
+        pendingMediaUploadsRef.current.set(localId, {
+          localId,
+          kind: 'attachment',
+          conversationId,
+          senderId: activeUserId,
+          generation,
+          attachment,
+          mediaPath: null,
+          replyToMessageId,
+          previewUrl,
+          inFlight: false,
+        });
+
+        localIds.push(localId);
+        optimisticMessages.push({
+          id: localId,
+          conversationId,
+          senderId: activeUserId,
+          body: attachment.messageType === 'image' ? 'Photo' : attachment.fileName,
+          createdAt: new Date(baseNowMs + index).toISOString(),
+          replyToMessageId,
+          replyBody,
+          replySenderId: replySource?.senderId ?? null,
+          deliveryState: null,
+          messageType: attachment.messageType,
+          mediaPath: null,
+          mediaMimeType: attachment.mimeType,
+          mediaDurationMs: attachment.durationMs ?? null,
+          mediaSizeBytes: attachment.sizeBytes,
+          mediaWaveform: null,
+          fileName: attachment.fileName,
+          fileSizeBytes: attachment.sizeBytes,
+          localUploadStatus: 'uploading',
+          localUploadProgress: 6,
+          localUploadError: null,
+          localPreviewUrl: previewUrl,
+        });
+      });
+
+      setThreadsById((prev) => {
+        let current = prev[conversationId];
+        for (const optimistic of optimisticMessages) {
+          current = upsertOptimisticMediaMessage(current, optimistic);
+        }
+        return {
+          ...prev,
+          [conversationId]: current,
+        };
+      });
+
+      for (const localId of localIds) {
+        void executePendingMediaUpload(localId);
+      }
+
+      return { ok: true, localIds };
     },
     [activeUserId, eligible, executePendingMediaUpload]
   );
@@ -1065,6 +1235,9 @@ export function useChat(
       if (!entry) return;
       revokeMediaUploadPreviewUrl(entry.previewUrl);
       entry.previewUrl = null;
+      if (entry.kind === 'attachment' && entry.attachment.nativeTempFileId) {
+        void deleteNativeTempAttachments([entry.attachment]);
+      }
       pendingMediaUploadsRef.current.delete(localId);
       setThreadsById((prev) => {
         const updated = removeOptimisticMediaMessage(prev[entry.conversationId], localId);
@@ -1091,6 +1264,92 @@ export function useChat(
     [eligible]
   );
 
+  const resolveAttachmentUrl = useCallback(
+    async (mediaPath: string, forceRefresh = false): Promise<string> => {
+      const client = supabaseClient;
+      if (!eligible || !client) {
+        throw new Error('Sign in to open attachments.');
+      }
+      return resolveAttachmentSignedUrl({
+        client,
+        mediaPath,
+        cache: attachmentUrlCacheRef.current ?? undefined,
+        forceRefresh,
+      });
+    },
+    [eligible]
+  );
+
+  const openAttachmentLocalCopy = useCallback(
+    async (
+      message: ChatMessage
+    ): Promise<{ record: LocalAttachmentRecord; objectUrl: string }> => {
+      const client = supabaseClient;
+      if (!eligible || !client) {
+        throw new Error('Sign in to open attachments.');
+      }
+      const ensured = await ensureAttachmentLocalCopy({
+        client,
+        message,
+        currentUserId: activeUserId,
+        cache: attachmentUrlCacheRef.current ?? undefined,
+      });
+      if (
+        ensured.downloadedAt !== (message.downloadedAt ?? null) ||
+        ensured.cloudExpiresAt !== (message.cloudExpiresAt ?? null)
+      ) {
+        setThreadsById((prev) => {
+          const updated = patchThreadMessageMetadata(prev[message.conversationId], message.id, {
+            downloadedAt: ensured.downloadedAt ?? null,
+            cloudExpiresAt: ensured.cloudExpiresAt ?? null,
+          });
+          if (!updated || updated === prev[message.conversationId]) return prev;
+          return { ...prev, [message.conversationId]: updated };
+        });
+      }
+      const objectUrl =
+        ensured.record.localUri ||
+        (ensured.record.blob &&
+        typeof URL !== 'undefined' &&
+        typeof URL.createObjectURL === 'function'
+          ? URL.createObjectURL(ensured.record.blob)
+          : '');
+      return { record: ensured.record, objectUrl };
+    },
+    [activeUserId, eligible]
+  );
+
+  const saveAttachmentToDevice = useCallback(
+    async (message: ChatMessage): Promise<SaveToDeviceResult> => {
+      const client = supabaseClient;
+      if (!eligible || !client) {
+        throw new Error('Sign in to save attachments.');
+      }
+      const result = await saveAttachmentMessageToDevice({
+        client,
+        message,
+        currentUserId: activeUserId,
+        cache: attachmentUrlCacheRef.current ?? undefined,
+      });
+      if (
+        result.downloadedAt !== undefined &&
+        (result.downloadedAt !== (message.downloadedAt ?? null) ||
+          result.cloudExpiresAt !== (message.cloudExpiresAt ?? null))
+      ) {
+        setThreadsById((prev) => {
+          const updated = patchThreadMessageMetadata(prev[message.conversationId], message.id, {
+            downloadedAt: result.downloadedAt ?? null,
+            cloudExpiresAt: result.cloudExpiresAt ?? null,
+          });
+          if (!updated || updated === prev[message.conversationId]) return prev;
+          return { ...prev, [message.conversationId]: updated };
+        });
+      }
+      return result;
+    },
+    [activeUserId, eligible]
+  );
+
   const deleteMessage = useCallback(async (messageId: string, forBoth: boolean): Promise<boolean> => {
     const client = supabaseClient;
     const conversationId = selectedConversationIdRef.current;
@@ -1112,6 +1371,11 @@ export function useChat(
         targetMessage.senderId === activeUserId
       ) {
         void deleteVideoMediaObject(client, targetMessage.mediaPath);
+      } else if (targetMessage?.messageType === 'image' || targetMessage?.messageType === 'file') {
+        void deletePrivateAttachmentCopy(messageId);
+        if (forBoth && targetMessage.mediaPath && targetMessage.senderId === activeUserId) {
+          void deleteAttachmentMediaObject(client, targetMessage.mediaPath);
+        }
       }
       setThreadsById((prev) => {
         const thread = prev[conversationId];
@@ -1412,9 +1676,13 @@ export function useChat(
     sendVoiceMessage,
     resolveVoiceUrl,
     sendVideoMessage,
+    sendAttachmentMessages,
     retryMediaMessage,
     discardFailedMediaMessage,
     resolveVideoUrl,
+    resolveAttachmentUrl,
+    openAttachmentLocalCopy,
+    saveAttachmentToDevice,
     deleteMessage,
     deleteConversation,
     setConversationMute,

@@ -51,6 +51,22 @@ import {
   type CapturedVideoRecording,
   type ComposerMediaMode,
 } from '../../services/chat/videoMediaLogic';
+import {
+  ATTACHMENT_MAX_FILES_PER_BATCH,
+  type AttachmentCandidate,
+} from '../../services/chat/attachmentLogic';
+import type {
+  LocalAttachmentRecord,
+  SaveToDeviceResult,
+} from '../../services/chat/attachmentLocalStore';
+import {
+  buildCandidatesFromFileList,
+  captureNativeCameraAttachment,
+  deleteNativeTempAttachments,
+  isAndroidNativePlatform,
+  pickNativeDocumentAttachments,
+  pickNativeGalleryAttachments,
+} from '../../services/chat/attachmentPicker';
 import { getConversationLocationShareViewState } from './chatViewModel';
 import {
   useVoiceComposerController,
@@ -64,6 +80,9 @@ import {
 } from './VideoComposerBar';
 import { VoiceMessageBubble } from './VoiceMessageBubble';
 import { VideoMessageBubble } from './VideoMessageBubble';
+import { AttachmentPickerSheet } from './AttachmentPickerSheet';
+import { AttachmentPreviewModal } from './AttachmentPreviewModal';
+import { AttachmentMessageBubble } from './AttachmentMessageBubble';
 
 const SharedLocationMap = React.lazy(() =>
   import('./SharedLocationMap').then((mod) => ({ default: mod.SharedLocationMap }))
@@ -106,6 +125,15 @@ export interface ConversationScreenProps {
     }
   ) => Promise<VideoSendResult>;
   onResolveVideoUrl?: (mediaPath: string, forceRefresh?: boolean) => Promise<string>;
+  onSendAttachmentMessages?: (
+    attachments: readonly AttachmentCandidate[],
+    options?: { replyToMessageId?: string | null }
+  ) => Promise<{ ok: boolean; localIds: string[]; error?: string }>;
+  onResolveAttachmentUrl?: (mediaPath: string, forceRefresh?: boolean) => Promise<string>;
+  onOpenAttachmentLocalCopy?: (
+    message: ChatMessage
+  ) => Promise<{ record: LocalAttachmentRecord; objectUrl: string }>;
+  onSaveAttachmentToDevice?: (message: ChatMessage) => Promise<SaveToDeviceResult>;
   onRetryMediaMessage?: (messageId: string) => Promise<void> | void;
   onDiscardFailedMediaMessage?: (messageId: string) => void;
   onDeleteMessage?: (messageId: string, forBoth: boolean) => Promise<boolean>;
@@ -179,6 +207,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   onResolveVoiceUrl,
   onSendVideoMessage,
   onResolveVideoUrl,
+  onSendAttachmentMessages,
+  onResolveAttachmentUrl,
+  onOpenAttachmentLocalCopy,
+  onSaveAttachmentToDevice,
   onRetryMediaMessage,
   onDiscardFailedMediaMessage,
   onDeleteMessage,
@@ -239,6 +271,17 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
   const [composerMediaMode, setComposerMediaMode] = useState<ComposerMediaMode>('voice');
   const [modeSwitchNotice, setModeSwitchNotice] = useState<string | null>(null);
+  const [isAttachmentSheetOpen, setIsAttachmentSheetOpen] = useState(false);
+  const [isAttachmentPreviewOpen, setIsAttachmentPreviewOpen] = useState(false);
+  const [isPickingAttachment, setIsPickingAttachment] = useState(false);
+  const [isSendingAttachments, setIsSendingAttachments] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<AttachmentCandidate[]>([]);
+  const [attachmentWarnings, setAttachmentWarnings] = useState<string[]>([]);
+  const pendingAttachmentsRef = useRef<AttachmentCandidate[]>([]);
+  pendingAttachmentsRef.current = pendingAttachments;
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const filesInputRef = useRef<HTMLInputElement | null>(null);
   const modeNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressNextMediaClickRef = useRef(false);
   const sharedActionGestureRef = useRef<{
@@ -250,6 +293,19 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     activeMode: ComposerMediaMode;
     timer: ReturnType<typeof setTimeout> | null;
   } | null>(null);
+
+  const revokeCandidatePreviewUrls = (candidates: readonly AttachmentCandidate[]) => {
+    if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+    for (const item of candidates) {
+      if (item.previewUrl && item.previewUrl.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(item.previewUrl);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
 
   useEffect(() => {
     playbackCoordinatorRef.current?.stopAll();
@@ -263,6 +319,16 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     }
     setComposerMediaMode('voice');
     setModeSwitchNotice(null);
+    setIsAttachmentSheetOpen(false);
+    setIsAttachmentPreviewOpen(false);
+    if (pendingAttachmentsRef.current.length > 0) {
+      const leftover = pendingAttachmentsRef.current;
+      revokeCandidatePreviewUrls(leftover);
+      void deleteNativeTempAttachments(leftover);
+      pendingAttachmentsRef.current = [];
+      setPendingAttachments([]);
+    }
+    setAttachmentWarnings([]);
     setDraft('');
     setIsSharePopupOpen(false);
     setIsSharedMapOpen(false);
@@ -277,6 +343,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
   useEffect(() => {
     return () => {
+      revokeCandidatePreviewUrls(pendingAttachmentsRef.current);
+      void deleteNativeTempAttachments(pendingAttachmentsRef.current);
       if (sharedActionGestureRef.current?.timer) {
         clearTimeout(sharedActionGestureRef.current.timer);
       }
@@ -730,6 +798,166 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       // Restore the failed message only when the user has not started a new draft.
       setDraft((current) => current.length === 0 ? submittedDraft : current);
       setReplyTarget((current) => current ?? submittedReplyTarget);
+    }
+  };
+
+  const applyPickedBatch = (
+    candidates: AttachmentCandidate[],
+    rejectedReasons: string[]
+  ) => {
+    setIsAttachmentSheetOpen(false);
+    if (candidates.length === 0 && rejectedReasons.length === 0) return;
+
+    setPendingAttachments((prev) => {
+      const merged = [...prev, ...candidates];
+      if (merged.length > ATTACHMENT_MAX_FILES_PER_BATCH) {
+        const overflow = merged.slice(ATTACHMENT_MAX_FILES_PER_BATCH);
+        revokeCandidatePreviewUrls(overflow);
+        setAttachmentWarnings((prevWarnings) => [
+          ...prevWarnings,
+          ...rejectedReasons,
+          `Only ${ATTACHMENT_MAX_FILES_PER_BATCH} files can be sent at once.`,
+        ]);
+        return merged.slice(0, ATTACHMENT_MAX_FILES_PER_BATCH);
+      }
+      setAttachmentWarnings((prevWarnings) => [...prevWarnings, ...rejectedReasons]);
+      return merged;
+    });
+    setIsAttachmentPreviewOpen(true);
+  };
+
+  const handleFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = event.target.files;
+    if (!files || files.length === 0) return;
+    const result = buildCandidatesFromFileList(files);
+    event.target.value = '';
+    applyPickedBatch(result.candidates, result.rejectedReasons);
+  };
+
+  const handleSelectGallery = async () => {
+    if (isPickingAttachment) return;
+    if (!isAndroidNativePlatform()) {
+      setIsAttachmentSheetOpen(false);
+      galleryInputRef.current?.click();
+      return;
+    }
+    setIsPickingAttachment(true);
+    try {
+      const res = await pickNativeGalleryAttachments();
+      if (!res) {
+        setIsAttachmentSheetOpen(false);
+        galleryInputRef.current?.click();
+        return;
+      }
+      if (!res.canceled) {
+        applyPickedBatch(res.candidates, res.rejectedReasons);
+      } else {
+        setIsAttachmentSheetOpen(false);
+      }
+    } catch (err) {
+      applyPickedBatch([], [
+        err instanceof Error ? err.message : 'Could not access your photo gallery.',
+      ]);
+    } finally {
+      setIsPickingAttachment(false);
+    }
+  };
+
+  const handleSelectCamera = async () => {
+    if (isPickingAttachment) return;
+    if (!isAndroidNativePlatform()) {
+      setIsAttachmentSheetOpen(false);
+      cameraInputRef.current?.click();
+      return;
+    }
+    setIsPickingAttachment(true);
+    try {
+      const res = await captureNativeCameraAttachment();
+      if (!res) {
+        setIsAttachmentSheetOpen(false);
+        cameraInputRef.current?.click();
+        return;
+      }
+      if (!res.canceled) {
+        applyPickedBatch(res.candidates, res.rejectedReasons);
+      } else {
+        setIsAttachmentSheetOpen(false);
+      }
+    } catch (err) {
+      applyPickedBatch([], [
+        err instanceof Error ? err.message : 'Could not capture a photo with the camera.',
+      ]);
+    } finally {
+      setIsPickingAttachment(false);
+    }
+  };
+
+  const handleSelectFiles = async () => {
+    if (isPickingAttachment) return;
+    if (!isAndroidNativePlatform()) {
+      setIsAttachmentSheetOpen(false);
+      filesInputRef.current?.click();
+      return;
+    }
+    setIsPickingAttachment(true);
+    try {
+      const res = await pickNativeDocumentAttachments();
+      if (!res) {
+        setIsAttachmentSheetOpen(false);
+        filesInputRef.current?.click();
+        return;
+      }
+      if (!res.canceled) {
+        applyPickedBatch(res.candidates, res.rejectedReasons);
+      } else {
+        setIsAttachmentSheetOpen(false);
+      }
+    } catch (err) {
+      applyPickedBatch([], [
+        err instanceof Error ? err.message : 'Could not read the selected file.',
+      ]);
+    } finally {
+      setIsPickingAttachment(false);
+    }
+  };
+
+  const handleRemovePreviewItem = (id: string) => {
+    const target = pendingAttachmentsRef.current.find((item) => item.id === id);
+    if (target) {
+      revokeCandidatePreviewUrls([target]);
+      void deleteNativeTempAttachments([target]);
+    }
+    setPendingAttachments((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleCancelAttachmentPreview = () => {
+    revokeCandidatePreviewUrls(pendingAttachments);
+    void deleteNativeTempAttachments(pendingAttachments);
+    setPendingAttachments([]);
+    setAttachmentWarnings([]);
+    setIsAttachmentPreviewOpen(false);
+  };
+
+  const handleSendPendingAttachments = async () => {
+    if (!onSendAttachmentMessages || pendingAttachments.length === 0 || isSendingAttachments) {
+      return;
+    }
+    setIsSendingAttachments(true);
+    const batch = pendingAttachments;
+    const replyToId = replyTarget?.id ?? null;
+    try {
+      const res = await onSendAttachmentMessages(batch, { replyToMessageId: replyToId });
+      if (res.ok) {
+        revokeCandidatePreviewUrls(batch);
+        setPendingAttachments([]);
+        setAttachmentWarnings([]);
+        setIsAttachmentPreviewOpen(false);
+        setReplyTarget(null);
+      } else if (res.error) {
+        setAttachmentWarnings((prev) => [...prev, res.error!]);
+      }
+    } finally {
+      setIsSendingAttachments(false);
     }
   };
 
@@ -1242,6 +1470,18 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             onRetryUpload={onRetryMediaMessage}
                             onDiscardFailedUpload={onDiscardFailedMediaMessage}
                           />
+                        ) : message.messageType === 'image' || message.messageType === 'file' ? (
+                          <AttachmentMessageBubble
+                            message={message}
+                            isOwn={isOwn}
+                            formattedTime={formatMessageTime(message.createdAt)}
+                            fullTimestampLabel={formatMessageTimestampLabel(message.createdAt)}
+                            resolveAttachmentUrl={onResolveAttachmentUrl}
+                            onOpenLocalCopy={onOpenAttachmentLocalCopy}
+                            onSaveToDevice={onSaveAttachmentToDevice}
+                            onRetryUpload={onRetryMediaMessage}
+                            onDiscardFailedUpload={onDiscardFailedMediaMessage}
+                          />
                         ) : isOwn ? (
                           <>
                             <div className="text-[15px] leading-5 whitespace-pre-wrap break-words">
@@ -1293,7 +1533,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                               data-testid="message-actions"
                             >
                               <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => handleReply(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Reply className="w-3.5 h-3.5" />Reply</button>
-                              {message.messageType !== 'voice' && message.messageType !== 'video' && (
+                              {message.messageType !== 'voice' && message.messageType !== 'video' && message.messageType !== 'image' && message.messageType !== 'file' && (
                                 <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => void handleCopyMessage(message)} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800" data-testid={`copy-message-${message.id}`}><Copy className="w-3.5 h-3.5" />Copy</button>
                               )}
                               <button type="button" tabIndex={activeMessageId === message.id ? 0 : -1} onClick={() => { setActiveMessageId(null); setPendingConfirm({ kind: 'delete_message', messageId: message.id, forBoth: false }); }} className="w3d-menu-item px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="w-3.5 h-3.5" />For me</button>
@@ -1322,7 +1562,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                   ? `Voice message${replyTarget.mediaDurationMs ? ` (${formatVoiceDuration(replyTarget.mediaDurationMs)})` : ''}`
                   : replyTarget.messageType === 'video'
                     ? `Video message${replyTarget.mediaDurationMs ? ` (${formatVideoDuration(replyTarget.mediaDurationMs)})` : ''}`
-                    : replyTarget.body}
+                    : replyTarget.messageType === 'image'
+                      ? 'Photo'
+                      : replyTarget.messageType === 'file'
+                        ? replyTarget.fileName || replyTarget.body || 'File'
+                        : replyTarget.body}
               </p>
             </div>
             <button type="button" aria-label="Cancel reply" onClick={() => setReplyTarget(null)} className="w3d-btn-ghost p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800"><X className="w-4 h-4" /></button>
@@ -1519,7 +1763,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 <VideoComposerBar controller={videoController} />
               </div>
             ) : (
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 relative">
                 <label htmlFor={isMapPopup ? `${inputId}-map-popup` : inputId} className="sr-only">
                   Message
                 </label>
@@ -1539,8 +1783,21 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                         : `Message @${conversation.peerUsername}`
                   }
                   autoComplete="off"
-                  className="w3d-input w-full min-w-0 min-h-[42px] px-4 rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed"
+                  className={`w3d-input w-full min-w-0 min-h-[42px] pl-4 ${onSendAttachmentMessages ? 'pr-11' : 'pr-4'} rounded-full bg-white/75 dark:bg-slate-900/75 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60 disabled:cursor-not-allowed`}
                 />
+                {onSendAttachmentMessages && (
+                  <button
+                    type="button"
+                    disabled={!canCompose || isSending}
+                    onClick={() => setIsAttachmentSheetOpen(true)}
+                    aria-label="Attach files"
+                    title="Attach photo, video, or file"
+                    data-testid="composer-attach-btn"
+                    className="w3d-btn-ghost absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-slate-500 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 hover:text-slate-800 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <span className="text-[18px] leading-none" aria-hidden="true">📂</span>
+                  </button>
+                )}
               </div>
             )}
             {!isMediaBarActive && composerActionMode === 'send' ? (
@@ -1726,8 +1983,60 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     />
   );
 
-  if (onPopupClose) return <>{renderConversationPanel(true, onPopupClose)}{sharedMapOverlay}{confirmDialog}</>;
-  if (!onBack) return <>{renderConversationPanel(false)}{sharedMapOverlay}{confirmDialog}</>;
+  const attachmentOverlays = (
+    <>
+      <input
+        ref={galleryInputRef}
+        type="file"
+        accept="image/*,video/*"
+        multiple
+        onChange={handleFileInputChange}
+        className="hidden"
+        aria-hidden="true"
+        data-testid="attachment-gallery-input"
+      />
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleFileInputChange}
+        className="hidden"
+        aria-hidden="true"
+        data-testid="attachment-camera-input"
+      />
+      <input
+        ref={filesInputRef}
+        type="file"
+        multiple
+        onChange={handleFileInputChange}
+        className="hidden"
+        aria-hidden="true"
+        data-testid="attachment-files-input"
+      />
+      <AttachmentPickerSheet
+        open={isAttachmentSheetOpen}
+        busy={isPickingAttachment}
+        onClose={() => setIsAttachmentSheetOpen(false)}
+        onSelectGallery={() => void handleSelectGallery()}
+        onSelectCamera={() => void handleSelectCamera()}
+        onSelectFiles={() => void handleSelectFiles()}
+      />
+      <AttachmentPreviewModal
+        open={isAttachmentPreviewOpen}
+        items={pendingAttachments}
+        rejectedReasons={attachmentWarnings}
+        isSubmitting={isSendingAttachments}
+        onRemoveItem={handleRemovePreviewItem}
+        onAddMore={() => setIsAttachmentSheetOpen(true)}
+        onCancel={handleCancelAttachmentPreview}
+        onSend={() => void handleSendPendingAttachments()}
+      />
+    </>
+  );
+
+  if (onPopupClose) return <>{renderConversationPanel(true, onPopupClose)}{sharedMapOverlay}{confirmDialog}{attachmentOverlays}</>;
+  if (!onBack) return <>{renderConversationPanel(false)}{sharedMapOverlay}{confirmDialog}{attachmentOverlays}</>;
 
   return (
     <>
@@ -1741,6 +2050,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       </div>
       {sharedMapOverlay}
       {confirmDialog}
+      {attachmentOverlays}
     </>
   );
 };

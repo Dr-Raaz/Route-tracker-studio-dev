@@ -20,7 +20,7 @@ export interface ConversationListItem {
   unreadCount: number;
   createdAt: string;
   mutedUntil?: string | null;
-  lastMessageType?: 'text' | 'voice' | 'video' | null;
+  lastMessageType?: 'text' | 'voice' | 'video' | 'image' | 'file' | null;
 }
 
 export interface ConversationSummary {
@@ -45,12 +45,17 @@ export interface ChatMessage {
   replyBody?: string | null;
   replySenderId?: string | null;
   deliveryState?: 'sent' | 'delivered' | 'read' | null;
-  messageType?: 'text' | 'voice' | 'video';
+  messageType?: 'text' | 'voice' | 'video' | 'image' | 'file';
   mediaPath?: string | null;
   mediaMimeType?: string | null;
   mediaDurationMs?: number | null;
   mediaSizeBytes?: number | null;
   mediaWaveform?: number[] | null;
+  fileName?: string | null;
+  fileSizeBytes?: number | null;
+  downloadedAt?: string | null;
+  cloudDeletedAt?: string | null;
+  cloudExpiresAt?: string | null;
   localUploadStatus?: LocalMediaUploadStatus;
   localUploadProgress?: number;
   localUploadError?: string | null;
@@ -241,9 +246,13 @@ export async function listConversations(
         ? 'voice'
         : row.last_message_type === 'video'
           ? 'video'
-          : row.last_message_id
-            ? 'text'
-            : null,
+          : row.last_message_type === 'image'
+            ? 'image'
+            : row.last_message_type === 'file'
+              ? 'file'
+              : row.last_message_id
+                ? 'text'
+                : null,
   }));
 }
 
@@ -319,12 +328,21 @@ export async function listMessages(
         ? 'voice'
         : row.message_type === 'video'
           ? 'video'
-          : 'text',
+          : row.message_type === 'image'
+            ? 'image'
+            : row.message_type === 'file'
+              ? 'file'
+              : 'text',
     mediaPath: row.media_path ?? null,
     mediaMimeType: row.media_mime_type ?? null,
     mediaDurationMs: typeof row.media_duration_ms === 'number' ? row.media_duration_ms : null,
     mediaSizeBytes: typeof row.media_size_bytes === 'number' ? row.media_size_bytes : null,
     mediaWaveform: parseWaveformArray(row.media_waveform),
+    fileName: row.file_name ?? null,
+    fileSizeBytes: typeof row.file_size_bytes === 'number' ? row.file_size_bytes : null,
+    downloadedAt: row.downloaded_at ?? null,
+    cloudDeletedAt: row.cloud_deleted_at ?? null,
+    cloudExpiresAt: row.cloud_expires_at ?? null,
   }));
 
   const hasMore = rows.length > safeLimit;

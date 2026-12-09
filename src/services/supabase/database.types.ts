@@ -185,12 +185,17 @@ export interface Database {
           body: string;
           created_at: string;
           reply_to_message_id: string | null;
-          message_type: 'text' | 'voice' | 'video';
+          message_type: 'text' | 'voice' | 'video' | 'image' | 'file';
           media_path: string | null;
           media_mime_type: string | null;
           media_duration_ms: number | null;
           media_size_bytes: number | null;
           media_waveform: number[] | null;
+          file_name: string | null;
+          file_size_bytes: number | null;
+          downloaded_at: string | null;
+          cloud_deleted_at: string | null;
+          cloud_expires_at: string | null;
         };
         Insert: {
           id?: string;
@@ -199,12 +204,17 @@ export interface Database {
           body: string;
           created_at?: string;
           reply_to_message_id?: string | null;
-          message_type?: 'text' | 'voice' | 'video';
+          message_type?: 'text' | 'voice' | 'video' | 'image' | 'file';
           media_path?: string | null;
           media_mime_type?: string | null;
           media_duration_ms?: number | null;
           media_size_bytes?: number | null;
           media_waveform?: number[] | null;
+          file_name?: string | null;
+          file_size_bytes?: number | null;
+          downloaded_at?: string | null;
+          cloud_deleted_at?: string | null;
+          cloud_expires_at?: string | null;
         };
         Update: {
           id?: string;
@@ -213,12 +223,17 @@ export interface Database {
           body?: string;
           created_at?: string;
           reply_to_message_id?: string | null;
-          message_type?: 'text' | 'voice' | 'video';
+          message_type?: 'text' | 'voice' | 'video' | 'image' | 'file';
           media_path?: string | null;
           media_mime_type?: string | null;
           media_duration_ms?: number | null;
           media_size_bytes?: number | null;
           media_waveform?: number[] | null;
+          file_name?: string | null;
+          file_size_bytes?: number | null;
+          downloaded_at?: string | null;
+          cloud_deleted_at?: string | null;
+          cloud_expires_at?: string | null;
         };
         Relationships: [];
       };
@@ -685,7 +700,7 @@ export interface Database {
           last_message_sender_id: string | null; last_message_body: string | null;
           last_message_created_at: string | null; last_read_at: string | null;
           unread_count: number; created_at: string; muted_until: string | null;
-          last_message_type?: 'text' | 'voice' | 'video' | null;
+          last_message_type?: 'text' | 'voice' | 'video' | 'image' | 'file' | null;
         }>;
       };
       list_messages_v2: {
@@ -694,12 +709,17 @@ export interface Database {
           id: string; conversation_id: string; sender_id: string; body: string; created_at: string;
           reply_to_message_id: string | null; reply_body: string | null; reply_sender_id: string | null;
           delivery_state: 'sent' | 'delivered' | 'read' | null;
-          message_type?: 'text' | 'voice' | 'video' | null;
+          message_type?: 'text' | 'voice' | 'video' | 'image' | 'file' | null;
           media_path?: string | null;
           media_mime_type?: string | null;
           media_duration_ms?: number | null;
           media_size_bytes?: number | null;
           media_waveform?: number[] | null;
+          file_name?: string | null;
+          file_size_bytes?: number | null;
+          downloaded_at?: string | null;
+          cloud_deleted_at?: string | null;
+          cloud_expires_at?: string | null;
         }>;
       };
       send_message_v2: {
@@ -748,6 +768,55 @@ export interface Database {
           media_duration_ms: number;
           media_size_bytes: number;
           media_waveform: number[] | null;
+        }>;
+      };
+      send_attachment_message: {
+        Args: {
+          p_conversation_id: string;
+          p_message_type: 'image' | 'file';
+          p_media_path: string;
+          p_media_mime_type: string;
+          p_file_name: string;
+          p_file_size_bytes: number;
+          p_media_duration_ms?: number | null;
+          p_reply_to_message_id?: string | null;
+        };
+        Returns: Array<{
+          id: string; conversation_id: string; sender_id: string; body: string; created_at: string;
+          reply_to_message_id: string | null; reply_body: string | null; reply_sender_id: string | null;
+          message_type: 'image' | 'file';
+          media_path: string;
+          media_mime_type: string;
+          media_duration_ms: number | null;
+          media_size_bytes: number;
+          media_waveform: number[] | null;
+          file_name: string;
+          file_size_bytes: number;
+          downloaded_at: string | null;
+          cloud_deleted_at: string | null;
+          cloud_expires_at: string | null;
+        }>;
+      };
+      create_attachment_download_receipt: {
+        Args: {
+          p_message_id: string;
+        };
+        Returns: Array<{
+          receipt_token: string;
+          message_id: string;
+          expires_at: string;
+        }>;
+      };
+      confirm_attachment_download: {
+        Args: {
+          p_message_id: string;
+          p_receipt_token: string;
+        };
+        Returns: Array<{
+          message_id: string;
+          downloaded_at: string | null;
+          cloud_expires_at: string | null;
+          cloud_deleted_at: string | null;
         }>;
       };
       chat_delete_message: { Args: { p_message_id: string; p_for_both: boolean }; Returns: boolean };
