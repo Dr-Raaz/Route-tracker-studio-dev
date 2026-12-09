@@ -170,73 +170,51 @@ select 12, ok(
 );
 
 -- 13. Peer Bob can react independently with ❤️ and 😮; counts & reacted_by_me are accurate per user
+-- Use MATERIALIZED CTEs to force both VOLATILE toggle calls to finish before
+-- the STABLE reaction snapshot is evaluated. Otherwise PostgreSQL may evaluate
+-- get_message_reactions() before the toggles when optimizing one boolean expression.
 set local request.jwt.claim.sub = '91000000-0000-4000-8000-000000000002';
 insert into tap_output (seq, tap)
+with
+  add_heart as materialized (
+    select action
+    from public.toggle_message_reaction((select msg_id from react_test_ids), '❤️')
+  ),
+  add_surprised as materialized (
+    select t.action
+    from add_heart h
+    cross join lateral public.toggle_message_reaction(
+      (select msg_id from react_test_ids), '😮'
+    ) t
+  ),
+  reaction_snapshot as materialized (
+    select public.get_message_reactions((select msg_id from react_test_ids)) as reactions
+    from add_surprised
+  )
 select 13, ok(
-  (select action = 'added'
-   from public.toggle_message_reaction((select msg_id from react_test_ids), '❤️'))
+  (select action = 'added' from add_heart)
   and
-  (select action = 'added'
-   from public.toggle_message_reaction((select msg_id from react_test_ids), '😮'))
+  (select action = 'added' from add_surprised)
   and
   exists (
     select 1
-    from jsonb_array_elements(public.get_message_reactions((select msg_id from react_test_ids))) elem
-    where elem->>'emoji' = '❤️' and (elem->>'count')::int = 2 and (elem->>'reacted_by_me')::boolean = true
+    from reaction_snapshot,
+         jsonb_array_elements(reaction_snapshot.reactions) elem
+    where elem->>'emoji' = '❤️'
+      and (elem->>'count')::int = 2
+      and (elem->>'reacted_by_me')::boolean = true
   )
   and
   exists (
     select 1
-    from jsonb_array_elements(public.get_message_reactions((select msg_id from react_test_ids))) elem
-    where elem->>'emoji' = '😂' and (elem->>'count')::int = 1 and (elem->>'reacted_by_me')::boolean = false
+    from reaction_snapshot,
+         jsonb_array_elements(reaction_snapshot.reactions) elem
+    where elem->>'emoji' = '😂'
+      and (elem->>'count')::int = 1
+      and (elem->>'reacted_by_me')::boolean = false
   ),
   'Bob adds independent reactions with accurate per-emoji counts and reacted_by_me'
 );
-
--- Diagnostic output for failed assertion 13 (kept inside the test transaction).
--- These rows are printed by the final tap_output SELECT and roll back with the test.
-insert into tap_output (seq, tap)
-select 130,
-  'DEBUG get_message_reactions=' ||
-  coalesce(
-    public.get_message_reactions((select msg_id from react_test_ids))::text,
-    'NULL'
-  );
-
-insert into tap_output (seq, tap)
-select 131,
-  'DEBUG raw reaction rows=' ||
-  coalesce(
-    (
-      select string_agg(
-        mr.emoji || ' | user=' || mr.user_id::text,
-        '; ' order by mr.emoji, mr.user_id
-      )
-      from public.message_reactions mr
-      where mr.message_id = (select msg_id from react_test_ids)
-    ),
-    'none'
-  );
-
-insert into tap_output (seq, tap)
-select 132,
-  'DEBUG Bob reaction count=' ||
-  (
-    select count(*)::text
-    from public.message_reactions mr
-    where mr.message_id = (select msg_id from react_test_ids)
-      and mr.user_id = '91000000-0000-4000-8000-000000000002'
-  );
-
-insert into tap_output (seq, tap)
-select 133,
-  'DEBUG Alice reaction count=' ||
-  (
-    select count(*)::text
-    from public.message_reactions mr
-    where mr.message_id = (select msg_id from react_test_ids)
-      and mr.user_id = '91000000-0000-4000-8000-000000000001'
-  );
 
 -- 14. list_messages_v2 includes reactions array for participant
 insert into tap_output (seq, tap)
