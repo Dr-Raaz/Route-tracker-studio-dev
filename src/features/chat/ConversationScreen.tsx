@@ -67,6 +67,7 @@ import {
   pickNativeGalleryAttachments,
 } from '../../services/chat/attachmentPicker';
 import { getConversationLocationShareViewState } from './chatViewModel';
+import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
 import {
   useVoiceComposerController,
   VoiceComposerBar,
@@ -462,6 +463,30 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
       setIsSharedMapOpen(false);
     }
   };
+
+  useAndroidBackHandler(() => {
+    if (isSharePopupOpen) {
+      setIsSharePopupOpen(false);
+      return true;
+    }
+    if (isChatMenuOpen) {
+      setIsChatMenuOpen(false);
+      return true;
+    }
+    if (activeMessageId) {
+      setActiveMessageId(null);
+      return true;
+    }
+    if (onPopupClose) {
+      onPopupClose();
+      return true;
+    }
+    if (isSharedMapOpen) {
+      closeSharedMap();
+      return true;
+    }
+    return false;
+  }, true, 100);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
