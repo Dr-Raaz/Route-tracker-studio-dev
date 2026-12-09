@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Camera, FileUp, Image as ImageIcon, X } from 'lucide-react';
+import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
 
 export interface AttachmentPickerSheetProps {
   open: boolean;
@@ -19,6 +20,12 @@ export const AttachmentPickerSheet: React.FC<AttachmentPickerSheetProps> = ({
   onSelectCamera,
   onSelectFiles,
 }) => {
+  useAndroidBackHandler(() => {
+    if (!open) return false;
+    if (!busy) onClose();
+    return true;
+  }, open, 250);
+
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
