@@ -519,7 +519,7 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
 
   return (
     <div
-      className="w3d-attachment-bubble min-w-[228px] max-w-[290px] sm:max-w-[320px] select-none"
+      className="w3d-attachment-bubble w-fit max-w-[260px] select-none"
       data-testid={`attachment-message-bubble-${message.id}`}
       data-attachment-kind={category}
       data-upload-status={uploadStatus ?? undefined}
@@ -549,7 +549,7 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
         </div>
 
         <div
-          className={`min-w-0 flex-1 rounded-xl px-2.5 py-2 ${
+          className={`w-fit min-w-0 max-w-[190px] rounded-xl px-2.5 py-1.5 ${
             isOwn
               ? 'bg-black/15'
               : 'bg-blue-50/90 dark:bg-blue-950/45'
