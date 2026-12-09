@@ -231,5 +231,6 @@ select throws_ok(
 -- Supabase protects storage.objects from direct SQL deletion. Validate that case separately
 -- through the Storage API after creating a fixture attachment.
 
+reset role;
 select * from finish();
 rollback;
