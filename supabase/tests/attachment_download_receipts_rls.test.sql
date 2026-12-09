@@ -232,5 +232,6 @@ select throws_ok(
 -- through the Storage API after creating a fixture attachment.
 
 reset role;
-select * from finish();
+select string_agg(result, E'\n') as pgTAP_summary
+from finish() as result;
 rollback;
