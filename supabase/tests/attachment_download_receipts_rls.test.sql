@@ -180,7 +180,7 @@ select throws_ok(
 reset role;
 update public.messages
 set downloaded_at = '2026-12-01T10:00:00Z',
-    cloud_expires_at = '2026-12-09T02:00:00Z'
+    cloud_expires_at = now() + interval '2 hours'
 where id = (select msg_id from att_receipt_ids);
 
 set local role authenticated;
