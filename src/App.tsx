@@ -203,12 +203,12 @@ export default function App() {
         return;
       }
 
-      if (activeRouteRef.current === 'conversation') {
-        handleBackFromConversation();
+      if (dispatchAndroidBack()) {
         return;
       }
 
-      if (dispatchAndroidBack()) {
+      if (activeRouteRef.current === 'conversation') {
+        handleBackFromConversation();
         return;
       }
 
