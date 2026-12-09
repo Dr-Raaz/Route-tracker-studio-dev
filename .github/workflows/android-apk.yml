@@ -1,4 +1,4 @@
-# Release workflow retained on the permanent APK branch; builds debug and signed release artifacts.
+# Permanent APK release workflow for Wayline GPS 1.3; builds debug and signed release artifacts.
 name: Build Android debug and signed release APK
 
 on:
