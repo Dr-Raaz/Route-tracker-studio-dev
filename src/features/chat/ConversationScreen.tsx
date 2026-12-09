@@ -63,6 +63,7 @@ import type {
 import {
   buildCandidatesFromFileList,
   captureNativeCameraAttachment,
+  deleteNativeTempAttachments,
   isAndroidNativePlatform,
   pickNativeDocumentAttachments,
   pickNativeGalleryAttachments,
@@ -297,7 +298,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   const revokeCandidatePreviewUrls = (candidates: readonly AttachmentCandidate[]) => {
     if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
     for (const item of candidates) {
-      if (item.previewUrl) {
+      if (item.previewUrl && item.previewUrl.startsWith('blob:')) {
         try {
           URL.revokeObjectURL(item.previewUrl);
         } catch {
@@ -321,10 +322,13 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
     setModeSwitchNotice(null);
     setIsAttachmentSheetOpen(false);
     setIsAttachmentPreviewOpen(false);
-    setPendingAttachments((prev) => {
-      revokeCandidatePreviewUrls(prev);
-      return [];
-    });
+    if (pendingAttachmentsRef.current.length > 0) {
+      const leftover = pendingAttachmentsRef.current;
+      revokeCandidatePreviewUrls(leftover);
+      void deleteNativeTempAttachments(leftover);
+      pendingAttachmentsRef.current = [];
+      setPendingAttachments([]);
+    }
     setAttachmentWarnings([]);
     setDraft('');
     setIsSharePopupOpen(false);
@@ -341,6 +345,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   useEffect(() => {
     return () => {
       revokeCandidatePreviewUrls(pendingAttachmentsRef.current);
+      void deleteNativeTempAttachments(pendingAttachmentsRef.current);
       if (sharedActionGestureRef.current?.timer) {
         clearTimeout(sharedActionGestureRef.current.timer);
       }
@@ -918,15 +923,17 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   };
 
   const handleRemovePreviewItem = (id: string) => {
-    setPendingAttachments((prev) => {
-      const target = prev.find((item) => item.id === id);
-      if (target) revokeCandidatePreviewUrls([target]);
-      return prev.filter((item) => item.id !== id);
-    });
+    const target = pendingAttachmentsRef.current.find((item) => item.id === id);
+    if (target) {
+      revokeCandidatePreviewUrls([target]);
+      void deleteNativeTempAttachments([target]);
+    }
+    setPendingAttachments((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handleCancelAttachmentPreview = () => {
     revokeCandidatePreviewUrls(pendingAttachments);
+    void deleteNativeTempAttachments(pendingAttachments);
     setPendingAttachments([]);
     setAttachmentWarnings([]);
     setIsAttachmentPreviewOpen(false);

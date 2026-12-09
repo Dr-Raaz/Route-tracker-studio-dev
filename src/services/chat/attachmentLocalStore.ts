@@ -4,13 +4,13 @@ import {
   deduplicateFileName,
   resolveMediaStoreSubdir,
   sanitizeFileName,
-  type AttachmentCategory,
 } from './attachmentLogic';
-import { WaylineAttachment as WaylineAttachmentNative } from './waylineAttachmentPlugin';
+import { WaylineAttachment as WaylineAttachmentNative, type WaylineAttachmentPlugin } from './waylineAttachmentPlugin';
 
 const ATTACHMENTS_DB_NAME = 'wayline-attachments-db';
-const ATTACHMENTS_DB_VERSION = 1;
+const ATTACHMENTS_DB_VERSION = 2;
 const STORE_FILES = 'files';
+const STORE_PENDING_CONFIRMATIONS = 'pending_confirmations';
 
 export interface LocalAttachmentRecord {
   messageId: string;
@@ -18,8 +18,16 @@ export interface LocalAttachmentRecord {
   fileName: string;
   mimeType: string;
   sizeBytes: number;
-  blob: Blob;
+  blob: Blob | null;
+  localUri?: string | null;
   savedAt: string;
+}
+
+export interface PendingAttachmentConfirmation {
+  messageId: string;
+  receiptToken: string;
+  expiresAt: string;
+  createdAt: string;
 }
 
 export interface SaveToDeviceResult {
@@ -28,7 +36,21 @@ export interface SaveToDeviceResult {
   locationLabel: string;
 }
 
-function isAndroidNative(): boolean {
+export interface AttachmentLocalStoreDeps {
+  nativePlugin?: Pick<
+    WaylineAttachmentPlugin,
+    | 'hasPrivateAttachment'
+    | 'getPrivateAttachmentInfo'
+    | 'promoteTempToPrivateAttachment'
+    | 'downloadPrivateAttachment'
+    | 'deletePrivateAttachment'
+    | 'saveToMediaStore'
+  >;
+  isAndroidNative?: boolean;
+}
+
+function isAndroidNative(deps?: AttachmentLocalStoreDeps): boolean {
+  if (deps?.isAndroidNative !== undefined) return deps.isAndroidNative;
   try {
     return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
   } catch {
@@ -36,26 +58,8 @@ function isAndroidNative(): boolean {
   }
 }
 
-async function blobToBase64(blob: Blob): Promise<string> {
-  const buffer = await blob.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...slice);
-  }
-  return btoa(binary);
-}
-
-function base64ToBlob(base64: string, mimeType: string): Blob {
-  const binary = atob(base64);
-  const len = binary.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: mimeType || 'application/octet-stream' });
+function getNativePlugin(deps?: AttachmentLocalStoreDeps) {
+  return deps?.nativePlugin ?? WaylineAttachmentNative;
 }
 
 function openAttachmentsDb(): Promise<IDBDatabase> {
@@ -71,6 +75,9 @@ function openAttachmentsDb(): Promise<IDBDatabase> {
         const store = db.createObjectStore(STORE_FILES, { keyPath: 'messageId' });
         store.createIndex('mediaPath', 'mediaPath', { unique: false });
       }
+      if (!db.objectStoreNames.contains(STORE_PENDING_CONFIRMATIONS)) {
+        db.createObjectStore(STORE_PENDING_CONFIRMATIONS, { keyPath: 'messageId' });
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error('Could not open local attachment database.'));
@@ -82,8 +89,7 @@ async function putWebLocalAttachment(record: LocalAttachmentRecord): Promise<voi
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_FILES, 'readwrite');
-      const store = tx.objectStore(STORE_FILES);
-      store.put(record);
+      tx.objectStore(STORE_FILES).put(record);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error('Failed to store attachment locally.'));
       tx.onabort = () => reject(tx.error ?? new Error('Aborted storing attachment locally.'));
@@ -99,8 +105,7 @@ async function getWebLocalAttachment(messageId: string): Promise<LocalAttachment
   try {
     return await new Promise<LocalAttachmentRecord | null>((resolve, reject) => {
       const tx = db.transaction(STORE_FILES, 'readonly');
-      const store = tx.objectStore(STORE_FILES);
-      const req = store.get(messageId);
+      const req = tx.objectStore(STORE_FILES).get(messageId);
       req.onsuccess = () => resolve((req.result as LocalAttachmentRecord | undefined) ?? null);
       req.onerror = () => reject(req.error ?? new Error('Failed to read local attachment.'));
     });
@@ -124,14 +129,65 @@ async function deleteWebLocalAttachment(messageId: string): Promise<void> {
   }
 }
 
+export async function savePendingAttachmentConfirmation(
+  record: PendingAttachmentConfirmation
+): Promise<void> {
+  if (typeof indexedDB === 'undefined' || !record.messageId || !record.receiptToken) return;
+  const db = await openAttachmentsDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_PENDING_CONFIRMATIONS, 'readwrite');
+      tx.objectStore(STORE_PENDING_CONFIRMATIONS).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Failed to persist pending confirmation.'));
+      tx.onabort = () => reject(tx.error ?? new Error('Aborted persisting pending confirmation.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function getPendingAttachmentConfirmation(
+  messageId: string
+): Promise<PendingAttachmentConfirmation | null> {
+  if (typeof indexedDB === 'undefined' || !messageId) return null;
+  const db = await openAttachmentsDb();
+  try {
+    return await new Promise<PendingAttachmentConfirmation | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_PENDING_CONFIRMATIONS, 'readonly');
+      const req = tx.objectStore(STORE_PENDING_CONFIRMATIONS).get(messageId);
+      req.onsuccess = () => resolve((req.result as PendingAttachmentConfirmation | undefined) ?? null);
+      req.onerror = () => reject(req.error ?? new Error('Failed to read pending confirmation.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function deletePendingAttachmentConfirmation(messageId: string): Promise<void> {
+  if (typeof indexedDB === 'undefined' || !messageId) return;
+  const db = await openAttachmentsDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_PENDING_CONFIRMATIONS, 'readwrite');
+      tx.objectStore(STORE_PENDING_CONFIRMATIONS).delete(messageId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Failed to delete pending confirmation.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
 export async function hasPrivateAttachmentCopy(
   messageId: string,
-  fileName?: string | null
+  fileName?: string | null,
+  deps?: AttachmentLocalStoreDeps
 ): Promise<boolean> {
   if (!messageId) return false;
-  if (isAndroidNative()) {
+  if (isAndroidNative(deps)) {
     try {
-      const res = await WaylineAttachmentNative.hasPrivateAttachment({
+      const res = await getNativePlugin(deps).hasPrivateAttachment({
         messageId,
         fileName: fileName ?? undefined,
       });
@@ -146,25 +202,25 @@ export async function hasPrivateAttachmentCopy(
 
 export async function getPrivateAttachmentCopy(
   messageId: string,
-  fileName?: string | null
+  fileName?: string | null,
+  deps?: AttachmentLocalStoreDeps
 ): Promise<LocalAttachmentRecord | null> {
   if (!messageId) return null;
-  if (isAndroidNative()) {
+  if (isAndroidNative(deps)) {
     try {
-      const res = await WaylineAttachmentNative.readPrivateAttachment({
+      const res = await getNativePlugin(deps).getPrivateAttachmentInfo({
         messageId,
         fileName: fileName ?? undefined,
       });
-      if (!res.exists || !res.base64Data) return null;
-      const mimeType = res.mimeType || 'application/octet-stream';
-      const blob = base64ToBlob(res.base64Data, mimeType);
+      if (!res.exists || !res.localUri) return null;
       return {
         messageId,
-        mediaPath: res.filePath ?? messageId,
+        mediaPath: messageId,
         fileName: res.fileName ?? sanitizeFileName(fileName ?? 'attachment'),
-        mimeType,
-        sizeBytes: res.sizeBytes ?? blob.size,
-        blob,
+        mimeType: res.mimeType || 'application/octet-stream',
+        sizeBytes: res.sizeBytes ?? 0,
+        blob: null,
+        localUri: res.localUri,
         savedAt: new Date().toISOString(),
       };
     } catch {
@@ -172,6 +228,67 @@ export async function getPrivateAttachmentCopy(
     }
   }
   return getWebLocalAttachment(messageId).catch(() => null);
+}
+
+export async function promoteTempAttachmentToPrivate(
+  params: {
+    tempFileId: string;
+    messageId: string;
+    mediaPath: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes?: number;
+  },
+  deps?: AttachmentLocalStoreDeps
+): Promise<LocalAttachmentRecord> {
+  const safeName = sanitizeFileName(params.fileName);
+  const res = await getNativePlugin(deps).promoteTempToPrivateAttachment({
+    tempFileId: params.tempFileId,
+    messageId: params.messageId,
+    fileName: safeName,
+    mimeType: params.mimeType || 'application/octet-stream',
+  });
+  return {
+    messageId: params.messageId,
+    mediaPath: params.mediaPath,
+    fileName: res.fileName || safeName,
+    mimeType: res.mimeType || params.mimeType || 'application/octet-stream',
+    sizeBytes: res.sizeBytes ?? params.sizeBytes ?? 0,
+    blob: null,
+    localUri: res.localUri,
+    savedAt: new Date().toISOString(),
+  };
+}
+
+export async function downloadAndSaveNativePrivateAttachment(
+  params: {
+    messageId: string;
+    mediaPath: string;
+    signedUrl: string;
+    fileName: string;
+    mimeType: string;
+    expectedSizeBytes?: number | null;
+  },
+  deps?: AttachmentLocalStoreDeps
+): Promise<LocalAttachmentRecord> {
+  const safeName = sanitizeFileName(params.fileName);
+  const res = await getNativePlugin(deps).downloadPrivateAttachment({
+    messageId: params.messageId,
+    signedUrl: params.signedUrl,
+    fileName: safeName,
+    mimeType: params.mimeType || 'application/octet-stream',
+    expectedSizeBytes: params.expectedSizeBytes ?? null,
+  });
+  return {
+    messageId: params.messageId,
+    mediaPath: params.mediaPath,
+    fileName: res.fileName || safeName,
+    mimeType: res.mimeType || params.mimeType || 'application/octet-stream',
+    sizeBytes: res.sizeBytes ?? params.expectedSizeBytes ?? 0,
+    blob: null,
+    localUri: res.localUri,
+    savedAt: new Date().toISOString(),
+  };
 }
 
 export async function savePrivateAttachmentCopy(params: {
@@ -189,28 +306,22 @@ export async function savePrivateAttachmentCopy(params: {
     mimeType: params.mimeType || params.blob.type || 'application/octet-stream',
     sizeBytes: params.blob.size,
     blob: params.blob,
+    localUri: null,
     savedAt: new Date().toISOString(),
   };
-
-  if (isAndroidNative()) {
-    const base64Data = await blobToBase64(params.blob);
-    await WaylineAttachmentNative.savePrivateAttachment({
-      messageId: params.messageId,
-      fileName: safeName,
-      mimeType: record.mimeType,
-      base64Data,
-    });
-    return record;
-  }
 
   await putWebLocalAttachment(record);
   return record;
 }
 
-export async function deletePrivateAttachmentCopy(messageId: string): Promise<void> {
+export async function deletePrivateAttachmentCopy(
+  messageId: string,
+  deps?: AttachmentLocalStoreDeps
+): Promise<void> {
   if (!messageId) return;
-  if (isAndroidNative()) {
-    await WaylineAttachmentNative.deletePrivateAttachment({ messageId }).catch(() => undefined);
+  await deletePendingAttachmentConfirmation(messageId).catch(() => undefined);
+  if (isAndroidNative(deps)) {
+    await getNativePlugin(deps).deletePrivateAttachment({ messageId }).catch(() => undefined);
     return;
   }
   await deleteWebLocalAttachment(messageId).catch(() => undefined);
@@ -218,30 +329,38 @@ export async function deletePrivateAttachmentCopy(messageId: string): Promise<vo
 
 const webSavedFilenames = new Set<string>();
 
-export async function saveBlobToDeviceStorage(params: {
-  messageId?: string;
-  fileName: string;
-  mimeType: string;
-  blob: Blob;
-}): Promise<SaveToDeviceResult> {
+export async function saveBlobToDeviceStorage(
+  params: {
+    messageId?: string;
+    fileName: string;
+    mimeType: string;
+    blob?: Blob | null;
+  },
+  deps?: AttachmentLocalStoreDeps
+): Promise<SaveToDeviceResult> {
   const safeName = sanitizeFileName(params.fileName);
   const category = classifyAttachmentKind(params.mimeType, safeName);
   const targetDir = resolveMediaStoreSubdir(category);
 
-  if (isAndroidNative()) {
-    const base64Data = await blobToBase64(params.blob);
-    const res = await WaylineAttachmentNative.saveToMediaStore({
+  if (isAndroidNative(deps)) {
+    if (!params.messageId) {
+      throw new Error('Local attachment reference is missing.');
+    }
+    const res = await getNativePlugin(deps).saveToMediaStore({
       messageId: params.messageId,
       fileName: safeName,
       mimeType: params.mimeType || 'application/octet-stream',
       category,
-      base64Data,
     });
     return {
       saved: Boolean(res.saved),
       fileName: res.fileName || safeName,
       locationLabel: res.relativePath || targetDir,
     };
+  }
+
+  if (!params.blob) {
+    throw new Error('Attachment data is unavailable for download.');
   }
 
   const downloadName = deduplicateFileName(safeName, webSavedFilenames);

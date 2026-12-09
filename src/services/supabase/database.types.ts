@@ -797,9 +797,20 @@ export interface Database {
           cloud_expires_at: string | null;
         }>;
       };
+      create_attachment_download_receipt: {
+        Args: {
+          p_message_id: string;
+        };
+        Returns: Array<{
+          receipt_token: string;
+          message_id: string;
+          expires_at: string;
+        }>;
+      };
       confirm_attachment_download: {
         Args: {
           p_message_id: string;
+          p_receipt_token: string;
         };
         Returns: Array<{
           message_id: string;

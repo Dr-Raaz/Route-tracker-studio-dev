@@ -30,6 +30,7 @@ import { selectConversationLocationShareSession } from './features/chat/chatView
 import { hasValidFamilyCoordinates } from './services/family/familyLogic';
 import type { FamilyMembership } from './services/family/familyService';
 import type { LiveLocation } from './services/locationSharing/locationSharingService';
+import { cleanupStaleNativeTempFiles } from './services/chat/attachmentPicker';
 import { dispatchAndroidBack } from './utils/androidBackNavigation';
 
 const SharedLocationMap = lazy(() =>
@@ -147,6 +148,8 @@ export default function App() {
   // Routing is deferred until authentication is ready, so a cold launch cannot lose the tap.
   useEffect(() => {
     if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return;
+
+    void cleanupStaleNativeTempFiles();
 
     let cancelled = false;
     let listener: { remove: () => Promise<void> } | null = null;

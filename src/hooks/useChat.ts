@@ -35,6 +35,7 @@ import {
   AttachmentSignedUrlCache,
   type AttachmentCandidate,
 } from '../services/chat/attachmentLogic';
+import { deleteNativeTempAttachments } from '../services/chat/attachmentPicker';
 import {
   deletePrivateAttachmentCopy,
   type LocalAttachmentRecord,
@@ -187,7 +188,7 @@ export function useChat(
   }
 
   const revokeMediaUploadPreviewUrl = useCallback((previewUrl: string | null | undefined) => {
-    if (!previewUrl) return;
+    if (!previewUrl || !previewUrl.startsWith('blob:')) return;
     if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
       try {
         URL.revokeObjectURL(previewUrl);
@@ -198,9 +199,16 @@ export function useChat(
   }, []);
 
   const clearAllPendingMediaUploads = useCallback(() => {
+    const abandonedTempCandidates: AttachmentCandidate[] = [];
     for (const entry of pendingMediaUploadsRef.current.values()) {
       revokeMediaUploadPreviewUrl(entry.previewUrl);
       entry.previewUrl = null;
+      if (entry.kind === 'attachment' && entry.attachment.nativeTempFileId) {
+        abandonedTempCandidates.push(entry.attachment);
+      }
+    }
+    if (abandonedTempCandidates.length > 0) {
+      void deleteNativeTempAttachments(abandonedTempCandidates);
     }
     pendingMediaUploadsRef.current.clear();
     attachmentUrlCacheRef.current?.clear();
@@ -1092,10 +1100,11 @@ export function useChat(
         const localId = `local-media-${baseNowMs}-${seq}`;
         const previewUrl =
           (attachment.category === 'image' || attachment.category === 'video') &&
+          attachment.file &&
           typeof URL !== 'undefined' &&
           typeof URL.createObjectURL === 'function'
             ? URL.createObjectURL(attachment.file)
-            : null;
+            : (attachment.previewUrl ?? null);
 
         pendingMediaUploadsRef.current.set(localId, {
           localId,
@@ -1226,6 +1235,9 @@ export function useChat(
       if (!entry) return;
       revokeMediaUploadPreviewUrl(entry.previewUrl);
       entry.previewUrl = null;
+      if (entry.kind === 'attachment' && entry.attachment.nativeTempFileId) {
+        void deleteNativeTempAttachments([entry.attachment]);
+      }
       pendingMediaUploadsRef.current.delete(localId);
       setThreadsById((prev) => {
         const updated = removeOptimisticMediaMessage(prev[entry.conversationId], localId);
@@ -1296,9 +1308,12 @@ export function useChat(
         });
       }
       const objectUrl =
-        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ensured.record.localUri ||
+        (ensured.record.blob &&
+        typeof URL !== 'undefined' &&
+        typeof URL.createObjectURL === 'function'
           ? URL.createObjectURL(ensured.record.blob)
-          : '';
+          : '');
       return { record: ensured.record, objectUrl };
     },
     [activeUserId, eligible]

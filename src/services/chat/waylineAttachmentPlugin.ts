@@ -1,11 +1,19 @@
-import { registerPlugin } from '@capacitor/core';
+import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import type { AttachmentCategory } from './attachmentLogic';
 
 export interface PickedNativeItem {
+  tempFileId: string;
   fileName: string;
   mimeType: string;
   sizeBytes: number;
-  base64Data: string;
+  previewUrl?: string | null;
+}
+
+export interface AttachmentUploadProgressEvent {
+  uploadId: string;
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
 }
 
 export interface WaylineAttachmentPlugin {
@@ -23,37 +31,83 @@ export interface WaylineAttachmentPlugin {
     items?: PickedNativeItem[];
     rejectedCount?: number;
   }>;
-  savePrivateAttachment(options: {
+  uploadTempAttachment(options: {
+    uploadId: string;
+    tempFileId: string;
+    supabaseUrl: string;
+    anonKey: string;
+    accessToken: string;
+    bucket: string;
+    mediaPath: string;
+    contentType: string;
+  }): Promise<{ uploaded: boolean; duplicate?: boolean; sizeBytes: number }>;
+  promoteTempToPrivateAttachment(options: {
+    tempFileId: string;
+    messageId: string;
+    fileName?: string;
+    mimeType?: string;
+  }): Promise<{
+    saved: boolean;
     messageId: string;
     fileName: string;
     mimeType: string;
-    base64Data: string;
-  }): Promise<{ saved: boolean; filePath: string; sizeBytes: number }>;
-  hasPrivateAttachment(options: {
+    sizeBytes: number;
+    localUri: string;
+  }>;
+  downloadPrivateAttachment(options: {
     messageId: string;
-    fileName?: string;
-  }): Promise<{ exists: boolean; filePath?: string; fileName?: string; mimeType?: string; sizeBytes?: number }>;
-  readPrivateAttachment(options: {
+    signedUrl: string;
+    fileName: string;
+    mimeType: string;
+    expectedSizeBytes?: number | null;
+  }): Promise<{
+    saved: boolean;
+    messageId: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    localUri: string;
+  }>;
+  hasPrivateAttachment(options: {
     messageId: string;
     fileName?: string;
   }): Promise<{
     exists: boolean;
-    filePath?: string;
     fileName?: string;
     mimeType?: string;
     sizeBytes?: number;
-    base64Data?: string;
+    localUri?: string;
+  }>;
+  getPrivateAttachmentInfo(options: {
+    messageId: string;
+    fileName?: string;
+  }): Promise<{
+    exists: boolean;
+    messageId?: string;
+    fileName?: string;
+    mimeType?: string;
+    sizeBytes?: number;
+    localUri?: string;
   }>;
   deletePrivateAttachment(options: {
     messageId: string;
   }): Promise<{ deleted: boolean }>;
   saveToMediaStore(options: {
-    messageId?: string;
+    messageId: string;
     fileName: string;
     mimeType: string;
     category: AttachmentCategory;
-    base64Data?: string;
   }): Promise<{ saved: boolean; fileName: string; relativePath: string }>;
+  deleteTempAttachment(options: {
+    tempFileId: string;
+  }): Promise<{ deleted: boolean }>;
+  cleanupStaleTempFiles(options?: {
+    maxAgeMs?: number;
+  }): Promise<{ removedCount: number }>;
+  addListener(
+    eventName: 'attachmentUploadProgress',
+    listenerFunc: (event: AttachmentUploadProgressEvent) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 export const WaylineAttachment = registerPlugin<WaylineAttachmentPlugin>('WaylineAttachment');

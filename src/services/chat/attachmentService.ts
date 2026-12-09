@@ -1,24 +1,41 @@
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { supabaseConfiguration } from '../supabase/client';
 import type { Database } from '../supabase/database.types';
 import { toUserFacingChatError, type ChatMessage } from './chatService';
 import {
   ATTACHMENT_STORAGE_BUCKET,
   AttachmentSignedUrlCache,
   buildAttachmentMediaPath,
+  createAttachmentUuid,
   isAttachmentCloudExpired,
   sanitizeFileName,
   validateAttachmentCandidate,
   type AttachmentCandidate,
 } from './attachmentLogic';
 import {
+  deletePendingAttachmentConfirmation,
+  downloadAndSaveNativePrivateAttachment,
+  getPendingAttachmentConfirmation,
   getPrivateAttachmentCopy,
+  promoteTempAttachmentToPrivate,
   saveBlobToDeviceStorage,
+  savePendingAttachmentConfirmation,
   savePrivateAttachmentCopy,
+  type AttachmentLocalStoreDeps,
   type LocalAttachmentRecord,
   type SaveToDeviceResult,
 } from './attachmentLocalStore';
+import { WaylineAttachment, type WaylineAttachmentPlugin } from './waylineAttachmentPlugin';
 
-export interface UploadAndSendAttachmentParams {
+export interface AttachmentNativeBridgeDeps extends AttachmentLocalStoreDeps {
+  nativePlugin?: WaylineAttachmentPlugin;
+  isAndroidNative?: boolean;
+  supabaseUrl?: string | null;
+  supabaseAnonKey?: string | null;
+}
+
+export interface UploadAndSendAttachmentParams extends AttachmentNativeBridgeDeps {
   client: SupabaseClient<Database>;
   conversationId: string;
   senderId: string;
@@ -31,7 +48,27 @@ export interface UploadAndSendAttachmentParams {
 export interface UploadAndSendAttachmentResult {
   message: ChatMessage;
   mediaPath: string;
+  localRecord?: LocalAttachmentRecord;
 }
+
+export interface DownloadReceiptRecord {
+  receiptToken: string;
+  messageId: string;
+  expiresAt: string;
+}
+
+export type ConfirmDownloadOutcome =
+  | {
+      ok: true;
+      downloadedAt: string | null;
+      cloudExpiresAt: string | null;
+      cloudDeletedAt: string | null;
+    }
+  | {
+      ok: false;
+      permanent: boolean;
+      message: string;
+    };
 
 export class AttachmentUploadError extends Error {
   readonly mediaPath: string;
@@ -43,14 +80,34 @@ export class AttachmentUploadError extends Error {
   }
 }
 
+function resolveIsAndroidNative(deps?: { isAndroidNative?: boolean }): boolean {
+  if (deps?.isAndroidNative !== undefined) return deps.isAndroidNative;
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  } catch {
+    return false;
+  }
+}
+
 export function toUserFacingAttachmentError(error: unknown): string {
   if (error instanceof AttachmentUploadError) return error.message;
-  const msg = error instanceof Error ? error.message : '';
+  const msg =
+    error instanceof Error
+      ? error.message
+      : error && typeof error === 'object' && 'message' in error && typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message
+        : '';
   if (/payload too large|entity too large|size limit|exceeds/i.test(msg)) {
     return 'Attachment exceeds the 25 MB limit.';
   }
   if (/blocked|executable|not permitted|mime/i.test(msg)) {
     return 'This file type is blocked for security reasons.';
+  }
+  if (/no longer available|expired|deleted/i.test(msg)) {
+    return 'This file is no longer available in cloud storage.';
+  }
+  if (/only the attachment receiver|not allowed/i.test(msg)) {
+    return msg;
   }
   return toUserFacingChatError(error);
 }
@@ -66,6 +123,12 @@ function isStorageDuplicateError(error: unknown): boolean {
   );
 }
 
+function isPermanentReceiptFailureMessage(message: string): boolean {
+  return /expired|already been used|invalid|does not match|does not belong|no longer available|not found|not allowed|missing/i.test(
+    message
+  );
+}
+
 export async function uploadAndSendAttachmentMessage({
   client,
   conversationId,
@@ -74,6 +137,10 @@ export async function uploadAndSendAttachmentMessage({
   existingMediaPath = null,
   replyToMessageId = null,
   onProgress,
+  nativePlugin = WaylineAttachment,
+  isAndroidNative,
+  supabaseUrl = supabaseConfiguration?.url ?? null,
+  supabaseAnonKey = supabaseConfiguration?.publishableKey ?? null,
 }: UploadAndSendAttachmentParams): Promise<UploadAndSendAttachmentResult> {
   const safeName = sanitizeFileName(attachment.fileName);
   const validation = validateAttachmentCandidate({
@@ -98,34 +165,79 @@ export async function uploadAndSendAttachmentMessage({
           attachment.extension
         );
 
-  onProgress?.(12);
+  const useAndroidTempUpload =
+    resolveIsAndroidNative({ isAndroidNative }) && Boolean(attachment.nativeTempFileId);
 
-  let uploadProgress = 12;
-  const ticker =
-    typeof setInterval === 'function'
-      ? setInterval(() => {
-          uploadProgress = Math.min(82, uploadProgress + 8);
-          onProgress?.(uploadProgress);
-        }, 180)
-      : null;
-
-  let uploadRes;
-  try {
-    uploadRes = await client.storage
-      .from(ATTACHMENT_STORAGE_BUCKET)
-      .upload(mediaPath, attachment.file, {
-        contentType: attachment.mimeType || 'application/octet-stream',
-        cacheControl: '3600',
-        upsert: false,
-      });
-  } finally {
-    if (ticker !== null) {
-      clearInterval(ticker);
-    }
+  if (!useAndroidTempUpload && !attachment.file) {
+    throw new AttachmentUploadError('Attachment file payload is missing.', mediaPath);
   }
 
-  if (uploadRes.error && !isStorageDuplicateError(uploadRes.error)) {
-    throw new AttachmentUploadError(toUserFacingAttachmentError(uploadRes.error), mediaPath);
+  onProgress?.(12);
+
+  if (useAndroidTempUpload && attachment.nativeTempFileId) {
+    const { data: sessionData } = await client.auth.getSession();
+    const accessToken = sessionData.session?.access_token ?? '';
+    if (!accessToken || !supabaseUrl || !supabaseAnonKey) {
+      throw new AttachmentUploadError(
+        'Please sign in again to send attachments.',
+        mediaPath
+      );
+    }
+
+    const uploadId = createAttachmentUuid();
+    let progressHandle: PluginListenerHandle | null = null;
+    try {
+      progressHandle = await nativePlugin.addListener('attachmentUploadProgress', (event) => {
+        if (event.uploadId !== uploadId) return;
+        const pct = Math.min(86, Math.max(12, Math.round(12 + (event.percent * 74) / 100)));
+        onProgress?.(pct);
+      });
+
+      await nativePlugin.uploadTempAttachment({
+        uploadId,
+        tempFileId: attachment.nativeTempFileId,
+        supabaseUrl,
+        anonKey: supabaseAnonKey,
+        accessToken,
+        bucket: ATTACHMENT_STORAGE_BUCKET,
+        mediaPath,
+        contentType: attachment.mimeType || 'application/octet-stream',
+      });
+    } catch (err) {
+      throw new AttachmentUploadError(toUserFacingAttachmentError(err), mediaPath);
+    } finally {
+      if (progressHandle) {
+        await progressHandle.remove().catch(() => undefined);
+      }
+    }
+  } else {
+    let uploadProgress = 12;
+    const ticker =
+      typeof setInterval === 'function'
+        ? setInterval(() => {
+            uploadProgress = Math.min(82, uploadProgress + 8);
+            onProgress?.(uploadProgress);
+          }, 180)
+        : null;
+
+    let uploadRes;
+    try {
+      uploadRes = await client.storage
+        .from(ATTACHMENT_STORAGE_BUCKET)
+        .upload(mediaPath, attachment.file!, {
+          contentType: attachment.mimeType || 'application/octet-stream',
+          cacheControl: '3600',
+          upsert: false,
+        });
+    } finally {
+      if (ticker !== null) {
+        clearInterval(ticker);
+      }
+    }
+
+    if (uploadRes.error && !isStorageDuplicateError(uploadRes.error)) {
+      throw new AttachmentUploadError(toUserFacingAttachmentError(uploadRes.error), mediaPath);
+    }
   }
 
   onProgress?.(88);
@@ -156,19 +268,37 @@ export async function uploadAndSendAttachmentMessage({
     );
   }
 
-  // Persist sender's own copy in app-private storage so offline reopen & Save to device work immediately.
-  await savePrivateAttachmentCopy({
-    messageId: row.id,
-    mediaPath: row.media_path ?? mediaPath,
-    fileName: row.file_name ?? safeName,
-    mimeType: row.media_mime_type ?? attachment.mimeType,
-    blob: attachment.file,
-  }).catch(() => undefined);
+  let localRecord: LocalAttachmentRecord | undefined;
+  if (useAndroidTempUpload && attachment.nativeTempFileId) {
+    localRecord = await promoteTempAttachmentToPrivate(
+      {
+        tempFileId: attachment.nativeTempFileId,
+        messageId: row.id,
+        mediaPath: row.media_path ?? mediaPath,
+        fileName: row.file_name ?? safeName,
+        mimeType: row.media_mime_type ?? attachment.mimeType,
+        sizeBytes: row.file_size_bytes ?? attachment.sizeBytes,
+      },
+      {
+        nativePlugin,
+        isAndroidNative: true,
+      }
+    ).catch(() => undefined);
+  } else if (attachment.file) {
+    localRecord = await savePrivateAttachmentCopy({
+      messageId: row.id,
+      mediaPath: row.media_path ?? mediaPath,
+      fileName: row.file_name ?? safeName,
+      mimeType: row.media_mime_type ?? attachment.mimeType,
+      blob: attachment.file,
+    }).catch(() => undefined);
+  }
 
   onProgress?.(100);
 
   return {
     mediaPath,
+    localRecord,
     message: {
       id: row.id,
       conversationId: row.conversation_id,
@@ -244,25 +374,73 @@ export interface EnsureLocalAttachmentResult {
   cloudExpiresAt?: string | null;
 }
 
-export async function confirmAttachmentDownload(
+export async function createAttachmentDownloadReceipt(
   client: SupabaseClient<Database>,
   messageId: string
-): Promise<{
-  downloadedAt: string | null;
-  cloudExpiresAt: string | null;
-  cloudDeletedAt: string | null;
-} | null> {
-  const { data, error } = await client.rpc('confirm_attachment_download', {
+): Promise<DownloadReceiptRecord> {
+  const { data, error } = await client.rpc('create_attachment_download_receipt', {
     p_message_id: messageId,
   });
-  if (error) return null;
+  if (error) {
+    throw new Error(toUserFacingAttachmentError(error));
+  }
   const row = Array.isArray(data) ? data[0] : null;
-  if (!row) return null;
+  if (!row || !row.receipt_token || !row.expires_at) {
+    throw new Error('Could not authorize attachment download.');
+  }
   return {
-    downloadedAt: row.downloaded_at ?? null,
-    cloudExpiresAt: row.cloud_expires_at ?? null,
-    cloudDeletedAt: row.cloud_deleted_at ?? null,
+    receiptToken: row.receipt_token,
+    messageId: row.message_id,
+    expiresAt: row.expires_at,
   };
+}
+
+export async function confirmAttachmentDownload(
+  client: SupabaseClient<Database>,
+  messageId: string,
+  receiptToken: string
+): Promise<ConfirmDownloadOutcome> {
+  if (!messageId || !receiptToken) {
+    return {
+      ok: false,
+      permanent: true,
+      message: 'Download receipt token is missing.',
+    };
+  }
+  try {
+    const { data, error } = await client.rpc('confirm_attachment_download', {
+      p_message_id: messageId,
+      p_receipt_token: receiptToken,
+    });
+    if (error) {
+      const msg = error.message ?? 'Download confirmation failed.';
+      return {
+        ok: false,
+        permanent: isPermanentReceiptFailureMessage(msg),
+        message: msg,
+      };
+    }
+    const row = Array.isArray(data) ? data[0] : null;
+    if (!row) {
+      return {
+        ok: false,
+        permanent: false,
+        message: 'Download confirmation returned no data.',
+      };
+    }
+    return {
+      ok: true,
+      downloadedAt: row.downloaded_at ?? null,
+      cloudExpiresAt: row.cloud_expires_at ?? null,
+      cloudDeletedAt: row.cloud_deleted_at ?? null,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      permanent: false,
+      message: err instanceof Error ? err.message : 'Download confirmation failed.',
+    };
+  }
 }
 
 export async function ensureAttachmentLocalCopy(params: {
@@ -271,15 +449,50 @@ export async function ensureAttachmentLocalCopy(params: {
   currentUserId: string | null;
   cache?: AttachmentSignedUrlCache;
   fetcher?: typeof fetch;
+  nativePlugin?: WaylineAttachmentPlugin;
+  isAndroidNative?: boolean;
 }): Promise<EnsureLocalAttachmentResult> {
-  const { client, message, currentUserId, cache, fetcher = fetch } = params;
-  const existing = await getPrivateAttachmentCopy(message.id, message.fileName);
+  const {
+    client,
+    message,
+    currentUserId,
+    cache,
+    fetcher = fetch,
+    nativePlugin = WaylineAttachment,
+    isAndroidNative,
+  } = params;
+
+  const useAndroidNative = resolveIsAndroidNative({ isAndroidNative });
+  const storeDeps: AttachmentLocalStoreDeps = {
+    nativePlugin,
+    isAndroidNative: useAndroidNative,
+  };
+  const isReceiver = Boolean(currentUserId && message.senderId !== currentUserId);
+
+  const existing = await getPrivateAttachmentCopy(message.id, message.fileName, storeDeps);
   if (existing) {
+    let downloadedAt = message.downloadedAt ?? null;
+    let cloudExpiresAt = message.cloudExpiresAt ?? null;
+
+    if (isReceiver) {
+      const pending = await getPendingAttachmentConfirmation(message.id).catch(() => null);
+      if (pending) {
+        const confirmed = await confirmAttachmentDownload(client, message.id, pending.receiptToken);
+        if (confirmed.ok) {
+          await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+          downloadedAt = confirmed.downloadedAt;
+          cloudExpiresAt = confirmed.cloudExpiresAt;
+        } else if (confirmed.permanent) {
+          await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
+        }
+      }
+    }
+
     return {
       record: existing,
       fromCache: true,
-      downloadedAt: message.downloadedAt ?? null,
-      cloudExpiresAt: message.cloudExpiresAt ?? null,
+      downloadedAt,
+      cloudExpiresAt,
     };
   }
 
@@ -291,42 +504,86 @@ export async function ensureAttachmentLocalCopy(params: {
     throw new Error('Attachment path is unavailable.');
   }
 
+  // Request a short-lived single-use receipt BEFORE downloading when the receiver downloads.
+  const receipt = isReceiver
+    ? await createAttachmentDownloadReceipt(client, message.id)
+    : null;
+
   const signedUrl = await resolveAttachmentSignedUrl({
     client,
     mediaPath: message.mediaPath,
     cache,
   });
 
-  const response = await fetcher(signedUrl);
-  if (!response.ok) {
-    if (response.status === 404 || response.status === 400) {
-      throw new Error('This file is no longer available in cloud storage.');
-    }
-    throw new Error('Could not download attachment. Please try again.');
-  }
-
-  const blob = await response.blob();
-  if (!blob || blob.size === 0) {
-    throw new Error('Downloaded attachment was empty.');
-  }
-
   const fileName = message.fileName || message.body || 'attachment.bin';
-  const mimeType = message.mediaMimeType || blob.type || 'application/octet-stream';
-  const record = await savePrivateAttachmentCopy({
-    messageId: message.id,
-    mediaPath: message.mediaPath,
-    fileName,
-    mimeType,
-    blob,
-  });
+  const expectedSizeBytes = message.fileSizeBytes ?? message.mediaSizeBytes ?? null;
+
+  let record: LocalAttachmentRecord;
+  if (useAndroidNative) {
+    try {
+      record = await downloadAndSaveNativePrivateAttachment(
+        {
+          messageId: message.id,
+          mediaPath: message.mediaPath,
+          signedUrl,
+          fileName,
+          mimeType: message.mediaMimeType || 'application/octet-stream',
+          expectedSizeBytes,
+        },
+        storeDeps
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (/HTTP 404|HTTP 400|no longer available/i.test(msg)) {
+        throw new Error('This file is no longer available in cloud storage.');
+      }
+      throw new Error(msg || 'Could not download attachment. Please try again.');
+    }
+  } else {
+    const response = await fetcher(signedUrl);
+    if (!response.ok) {
+      if (response.status === 404 || response.status === 400) {
+        throw new Error('This file is no longer available in cloud storage.');
+      }
+      throw new Error('Could not download attachment. Please try again.');
+    }
+
+    const blob = await response.blob();
+    if (!blob || blob.size === 0) {
+      throw new Error('Downloaded attachment was empty.');
+    }
+    if (expectedSizeBytes && expectedSizeBytes > 0 && blob.size !== expectedSizeBytes) {
+      throw new Error('Downloaded attachment was incomplete. Please try again.');
+    }
+
+    const mimeType = message.mediaMimeType || blob.type || 'application/octet-stream';
+    record = await savePrivateAttachmentCopy({
+      messageId: message.id,
+      mediaPath: message.mediaPath,
+      fileName,
+      mimeType,
+      blob,
+    });
+  }
 
   let downloadedAt = message.downloadedAt ?? null;
   let cloudExpiresAt = message.cloudExpiresAt ?? null;
-  if (currentUserId && message.senderId !== currentUserId) {
-    const confirmed = await confirmAttachmentDownload(client, message.id).catch(() => null);
-    if (confirmed) {
+
+  if (isReceiver && receipt) {
+    await savePendingAttachmentConfirmation({
+      messageId: message.id,
+      receiptToken: receipt.receiptToken,
+      expiresAt: receipt.expiresAt,
+      createdAt: new Date().toISOString(),
+    }).catch(() => undefined);
+
+    const confirmed = await confirmAttachmentDownload(client, message.id, receipt.receiptToken);
+    if (confirmed.ok) {
+      await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
       downloadedAt = confirmed.downloadedAt;
       cloudExpiresAt = confirmed.cloudExpiresAt;
+    } else if (confirmed.permanent) {
+      await deletePendingAttachmentConfirmation(message.id).catch(() => undefined);
     }
   }
 
@@ -344,14 +601,22 @@ export async function saveAttachmentMessageToDevice(params: {
   currentUserId: string | null;
   cache?: AttachmentSignedUrlCache;
   fetcher?: typeof fetch;
+  nativePlugin?: WaylineAttachmentPlugin;
+  isAndroidNative?: boolean;
 }): Promise<SaveToDeviceResult & { downloadedAt?: string | null; cloudExpiresAt?: string | null }> {
   const ensured = await ensureAttachmentLocalCopy(params);
-  const saved = await saveBlobToDeviceStorage({
-    messageId: params.message.id,
-    fileName: ensured.record.fileName,
-    mimeType: ensured.record.mimeType,
-    blob: ensured.record.blob,
-  });
+  const saved = await saveBlobToDeviceStorage(
+    {
+      messageId: params.message.id,
+      fileName: ensured.record.fileName,
+      mimeType: ensured.record.mimeType,
+      blob: ensured.record.blob,
+    },
+    {
+      nativePlugin: params.nativePlugin,
+      isAndroidNative: params.isAndroidNative,
+    }
+  );
   return {
     ...saved,
     downloadedAt: ensured.downloadedAt,

@@ -133,11 +133,21 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
 
       if (localRecord) {
         setHasLocalCopy(true);
-        if (category === 'image' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-          const objUrl = URL.createObjectURL(localRecord.blob);
-          revokeUrl(thumbnailObjectUrlRef.current);
-          thumbnailObjectUrlRef.current = objUrl;
-          setThumbnailUrl(objUrl);
+        if (category === 'image') {
+          if (localRecord.localUri) {
+            revokeUrl(thumbnailObjectUrlRef.current);
+            thumbnailObjectUrlRef.current = null;
+            setThumbnailUrl(localRecord.localUri);
+          } else if (
+            localRecord.blob &&
+            typeof URL !== 'undefined' &&
+            typeof URL.createObjectURL === 'function'
+          ) {
+            const objUrl = URL.createObjectURL(localRecord.blob);
+            revokeUrl(thumbnailObjectUrlRef.current);
+            thumbnailObjectUrlRef.current = objUrl;
+            setThumbnailUrl(objUrl);
+          }
         }
         return;
       }
@@ -208,20 +218,31 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
       const res = await onOpenLocalCopy(message);
       setHasLocalCopy(true);
 
-      let objectUrl = res.objectUrl;
-      if (!objectUrl && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-        objectUrl = URL.createObjectURL(res.record.blob);
-      }
-
+      let objectUrl = res.objectUrl || res.record.localUri || '';
       if (
-        category === 'image' &&
+        !objectUrl &&
+        res.record.blob &&
         typeof URL !== 'undefined' &&
         typeof URL.createObjectURL === 'function'
       ) {
-        const thumbObjUrl = URL.createObjectURL(res.record.blob);
-        revokeUrl(thumbnailObjectUrlRef.current);
-        thumbnailObjectUrlRef.current = thumbObjUrl;
-        setThumbnailUrl(thumbObjUrl);
+        objectUrl = URL.createObjectURL(res.record.blob);
+      }
+
+      if (category === 'image') {
+        if (res.record.localUri) {
+          revokeUrl(thumbnailObjectUrlRef.current);
+          thumbnailObjectUrlRef.current = null;
+          setThumbnailUrl(res.record.localUri);
+        } else if (
+          res.record.blob &&
+          typeof URL !== 'undefined' &&
+          typeof URL.createObjectURL === 'function'
+        ) {
+          const thumbObjUrl = URL.createObjectURL(res.record.blob);
+          revokeUrl(thumbnailObjectUrlRef.current);
+          thumbnailObjectUrlRef.current = thumbObjUrl;
+          setThumbnailUrl(thumbObjUrl);
+        }
       }
 
       let textPreview: string | null = null;
@@ -229,10 +250,15 @@ export const AttachmentMessageBubble: React.FC<AttachmentMessageBubbleProps> = (
         (res.record.mimeType.startsWith('text/') ||
           res.record.mimeType === 'application/json' ||
           res.record.mimeType === 'application/xml') &&
-        res.record.sizeBytes <= 250_000 &&
-        typeof res.record.blob.text === 'function'
+        res.record.sizeBytes <= 250_000
       ) {
-        textPreview = await res.record.blob.text().catch(() => null);
+        if (res.record.blob && typeof res.record.blob.text === 'function') {
+          textPreview = await res.record.blob.text().catch(() => null);
+        } else if (objectUrl && typeof fetch === 'function') {
+          textPreview = await fetch(objectUrl)
+            .then((response) => (response.ok ? response.text() : null))
+            .catch(() => null);
+        }
       }
 
       revokeUrl(viewerObjectUrlRef.current);

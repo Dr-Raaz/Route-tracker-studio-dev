@@ -137,7 +137,8 @@ test('AttachmentPreviewModal renders image, video, document cards, remove contro
     },
     {
       id: 'c-doc',
-      file: new Blob([new Uint8Array([5, 6])], { type: 'application/pdf' }),
+      file: null,
+      nativeTempFileId: 'temp-doc-1',
       fileName: 'route-map.pdf',
       mimeType: 'application/pdf',
       sizeBytes: 327_680,

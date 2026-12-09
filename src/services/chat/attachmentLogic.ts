@@ -117,7 +117,8 @@ const EXTENSION_TO_MIME: Record<string, string> = {
 
 export interface AttachmentCandidate {
   id: string;
-  file: Blob;
+  file?: Blob | null;
+  nativeTempFileId?: string | null;
   fileName: string;
   mimeType: string;
   sizeBytes: number;
