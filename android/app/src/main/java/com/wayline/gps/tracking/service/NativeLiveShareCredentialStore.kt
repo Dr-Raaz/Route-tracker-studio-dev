@@ -4,8 +4,6 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import org.json.JSONArray
-import org.json.JSONObject
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -13,40 +11,268 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
+ * Pure JVM JSON codec for [NativeLiveShareCredentialStore.Credentials], keeping credential
+ * serialization & backward-compatible migrations testable without Android framework stubs.
+ */
+internal object LiveShareCredentialCodec {
+    fun encode(credentials: NativeLiveShareCredentialStore.Credentials): String {
+        val sb = StringBuilder()
+        sb.append('{')
+        sb.append("\"url\":").append(quoteString(credentials.supabaseUrl)).append(',')
+        sb.append("\"key\":").append(quoteString(credentials.publishableKey)).append(',')
+        sb.append("\"access\":").append(quoteString(credentials.accessToken)).append(',')
+        sb.append("\"refresh\":").append(quoteString(credentials.refreshToken)).append(',')
+        sb.append("\"sessions\":[")
+        val cleaned = credentials.sessionIds.map(String::trim).filter(String::isNotEmpty)
+        cleaned.forEachIndexed { index, id ->
+            if (index > 0) sb.append(',')
+            sb.append(quoteString(id))
+        }
+        sb.append("],")
+        sb.append("\"familyEnabled\":").append(if (credentials.familyEnabled) "true" else "false")
+        sb.append('}')
+        return sb.toString()
+    }
+
+    fun decode(rawJson: String): NativeLiveShareCredentialStore.Credentials? {
+        return runCatching {
+            val map = parseObject(rawJson) ?: return null
+            val url = (map["url"] as? String)?.trim().orEmpty()
+            val key = (map["key"] as? String)?.trim().orEmpty()
+            val access = (map["access"] as? String)?.trim().orEmpty()
+            val refresh = (map["refresh"] as? String)?.trim().orEmpty()
+            if (url.isBlank() || key.isBlank() || access.isBlank() || refresh.isBlank()) {
+                return null
+            }
+            @Suppress("UNCHECKED_CAST")
+            val rawSessions = (map["sessions"] as? List<Any?>).orEmpty()
+            val sessionIds = rawSessions.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }.toSet()
+            val familyEnabled = (map["familyEnabled"] as? Boolean) ?: false
+            if (sessionIds.isEmpty() && !familyEnabled) {
+                return null
+            }
+            NativeLiveShareCredentialStore.Credentials(
+                supabaseUrl = url,
+                publishableKey = key,
+                accessToken = access,
+                refreshToken = refresh,
+                sessionIds = sessionIds,
+                familyEnabled = familyEnabled
+            )
+        }.getOrNull()
+    }
+
+    private fun quoteString(value: String): String {
+        val sb = StringBuilder(value.length + 2)
+        sb.append('"')
+        for (ch in value) {
+            when (ch) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                '\b' -> sb.append("\\b")
+                else -> {
+                    if (ch.code < 0x20) {
+                        sb.append("\\u").append(ch.code.toString(16).padStart(4, '0'))
+                    } else {
+                        sb.append(ch)
+                    }
+                }
+            }
+        }
+        sb.append('"')
+        return sb.toString()
+    }
+
+    private class Cursor(val text: String) {
+        var pos = 0
+
+        fun skipWs() {
+            while (pos < text.length && text[pos].isWhitespace()) pos++
+        }
+
+        fun peek(): Char? = if (pos < text.length) text[pos] else null
+
+        fun consume(expected: Char): Boolean {
+            skipWs()
+            if (pos < text.length && text[pos] == expected) {
+                pos++
+                return true
+            }
+            return false
+        }
+
+        fun readString(): String {
+            skipWs()
+            require(pos < text.length && text[pos] == '"') { "Expected string" }
+            pos++
+            val sb = StringBuilder()
+            while (pos < text.length) {
+                val ch = text[pos++]
+                if (ch == '"') return sb.toString()
+                if (ch == '\\') {
+                    require(pos < text.length) { "Unterminated escape" }
+                    when (val esc = text[pos++]) {
+                        '"' -> sb.append('"')
+                        '\\' -> sb.append('\\')
+                        '/' -> sb.append('/')
+                        'n' -> sb.append('\n')
+                        'r' -> sb.append('\r')
+                        't' -> sb.append('\t')
+                        'b' -> sb.append('\b')
+                        'f' -> sb.append('\u000c')
+                        'u' -> {
+                            require(pos + 4 <= text.length) { "Invalid unicode escape" }
+                            val hex = text.substring(pos, pos + 4)
+                            pos += 4
+                            sb.append(hex.toInt(16).toChar())
+                        }
+                        else -> sb.append(esc)
+                    }
+                } else {
+                    sb.append(ch)
+                }
+            }
+            error("Unterminated string")
+        }
+
+        fun readValue(): Any? {
+            skipWs()
+            return when (val ch = peek()) {
+                '"' -> readString()
+                '{' -> readObject()
+                '[' -> readArray()
+                't' -> {
+                    require(text.startsWith("true", pos))
+                    pos += 4
+                    true
+                }
+                'f' -> {
+                    require(text.startsWith("false", pos))
+                    pos += 5
+                    false
+                }
+                'n' -> {
+                    require(text.startsWith("null", pos))
+                    pos += 4
+                    null
+                }
+                else -> {
+                    if (ch != null && (ch == '-' || ch.isDigit())) {
+                        val start = pos
+                        while (pos < text.length && text[pos] !in charArrayOf(',', '}', ']', ' ', '\t', '\n', '\r')) {
+                            pos++
+                        }
+                        text.substring(start, pos).toLongOrNull() ?: text.substring(start, pos).toDouble()
+                    } else {
+                        error("Unexpected JSON token at $pos")
+                    }
+                }
+            }
+        }
+
+        fun readArray(): List<Any?> {
+            require(consume('['))
+            val list = ArrayList<Any?>()
+            skipWs()
+            if (peek() == ']') {
+                pos++
+                return list
+            }
+            while (true) {
+                list.add(readValue())
+                skipWs()
+                if (consume(']')) break
+                require(consume(','))
+            }
+            return list
+        }
+
+        fun readObject(): Map<String, Any?> {
+            require(consume('{'))
+            val map = LinkedHashMap<String, Any?>()
+            skipWs()
+            if (peek() == '}') {
+                pos++
+                return map
+            }
+            while (true) {
+                val key = readString()
+                require(consume(':'))
+                map[key] = readValue()
+                skipWs()
+                if (consume('}')) break
+                require(consume(','))
+            }
+            return map
+        }
+    }
+
+    internal fun parseJsonObject(rawJson: String): Map<String, Any?>? {
+        return runCatching {
+            val cursor = Cursor(rawJson.trim())
+            cursor.readObject()
+        }.getOrNull()
+    }
+
+    private fun parseObject(rawJson: String): Map<String, Any?>? = parseJsonObject(rawJson)
+}
+
+/**
  * Stores live-sharing credentials encrypted with an Android Keystore AES-GCM key.
- * The Supabase publishable key is public configuration; access and refresh tokens are secrets.
+ * All writes use synchronous `.commit()` so credentials survive immediate service kill/restart,
+ * and Chat vs Family sharing flags can be updated or cleared independently without clobbering each other.
  */
 internal object NativeLiveShareCredentialStore {
     private const val PREFS = "wayline_live_share_secure"
     private const val ENTRY = "encrypted_payload"
     private const val KEY_ALIAS = "wayline_live_share_credentials_v1"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val SEP = ":"
 
     data class Credentials(
         val supabaseUrl: String,
         val publishableKey: String,
         val accessToken: String,
         val refreshToken: String,
-        val sessionIds: Set<String>
-    )
+        val sessionIds: Set<String> = emptySet(),
+        val familyEnabled: Boolean = false
+    ) {
+        val hasAnyTarget: Boolean
+            get() = sessionIds.isNotEmpty() || familyEnabled
+    }
 
     @Synchronized
     fun save(context: Context, credentials: Credentials) {
-        val json = JSONObject()
-            .put("url", credentials.supabaseUrl)
-            .put("key", credentials.publishableKey)
-            .put("access", credentials.accessToken)
-            .put("refresh", credentials.refreshToken)
-            .put("sessions", JSONArray(credentials.sessionIds.toList()))
+        val cleaned = credentials.copy(
+            supabaseUrl = credentials.supabaseUrl.trim(),
+            publishableKey = credentials.publishableKey.trim(),
+            accessToken = credentials.accessToken.trim(),
+            refreshToken = credentials.refreshToken.trim(),
+            sessionIds = credentials.sessionIds.map(String::trim).filter(String::isNotEmpty).toSet()
+        )
+        if (!cleaned.hasAnyTarget ||
+            cleaned.supabaseUrl.isBlank() ||
+            cleaned.publishableKey.isBlank() ||
+            cleaned.accessToken.isBlank() ||
+            cleaned.refreshToken.isBlank()
+        ) {
+            clearAll(context)
+            return
+        }
+        val plaintext = LiveShareCredentialCodec.encode(cleaned)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val encrypted = cipher.doFinal(json.toString().toByteArray(Charsets.UTF_8))
-        val encoded = JSONObject()
-            .put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .put("data", Base64.encodeToString(encrypted, Base64.NO_WRAP))
-            .toString()
+        val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val encoded = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) +
+            SEP +
+            Base64.encodeToString(encrypted, Base64.NO_WRAP)
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(ENTRY, encoded).apply()
+            .edit()
+            .putString(ENTRY, encoded)
+            .commit()
     }
 
     @Synchronized
@@ -54,21 +280,103 @@ internal object NativeLiveShareCredentialStore {
         val encoded = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(ENTRY, null) ?: return null
         return runCatching {
-            val wrapper = JSONObject(encoded)
-            val iv = Base64.decode(wrapper.getString("iv"), Base64.NO_WRAP)
-            val encrypted = Base64.decode(wrapper.getString("data"), Base64.NO_WRAP)
+            val (iv, encrypted) = if (encoded.startsWith("{")) {
+                // Backward-compatible wrapper from earlier JSON envelope
+                val wrapper = org.json.JSONObject(encoded)
+                Base64.decode(wrapper.getString("iv"), Base64.NO_WRAP) to
+                    Base64.decode(wrapper.getString("data"), Base64.NO_WRAP)
+            } else {
+                val splitIdx = encoded.indexOf(SEP)
+                if (splitIdx <= 0) return null
+                Base64.decode(encoded.substring(0, splitIdx), Base64.NO_WRAP) to
+                    Base64.decode(encoded.substring(splitIdx + 1), Base64.NO_WRAP)
+            }
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-            val json = JSONObject(String(cipher.doFinal(encrypted), Charsets.UTF_8))
-            val sessions = json.getJSONArray("sessions")
-            Credentials(
-                supabaseUrl = json.getString("url"),
-                publishableKey = json.getString("key"),
-                accessToken = json.getString("access"),
-                refreshToken = json.getString("refresh"),
-                sessionIds = buildSet { for (index in 0 until sessions.length()) add(sessions.getString(index)) }
-            )
+            val plaintext = String(cipher.doFinal(encrypted), Charsets.UTF_8)
+            LiveShareCredentialCodec.decode(plaintext)
         }.getOrNull()
+    }
+
+    @Synchronized
+    fun saveChatSharing(
+        context: Context,
+        supabaseUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        refreshToken: String,
+        sessionIds: Set<String>
+    ): Credentials {
+        val current = load(context)
+        val useIncomingTokens = current == null ||
+            LiveLocationSampleValidator.shouldAcceptTokenUpdate(current.accessToken, accessToken)
+        val resolvedAccess = if (useIncomingTokens) accessToken else current!!.accessToken
+        val resolvedRefresh = if (useIncomingTokens) refreshToken else current!!.refreshToken
+        val updated = Credentials(
+            supabaseUrl = supabaseUrl,
+            publishableKey = publishableKey,
+            accessToken = resolvedAccess,
+            refreshToken = resolvedRefresh,
+            sessionIds = sessionIds.map(String::trim).filter(String::isNotEmpty).toSet(),
+            familyEnabled = current?.familyEnabled ?: false
+        )
+        save(context, updated)
+        return updated
+    }
+
+    @Synchronized
+    fun removeChatSessionId(context: Context, sessionId: String): Credentials? {
+        val cleanedId = sessionId.trim()
+        if (cleanedId.isEmpty()) return load(context)
+        val current = load(context) ?: return null
+        val nextSessions = current.sessionIds.filterNot { it == cleanedId }.toSet()
+        if (nextSessions.size == current.sessionIds.size) {
+            return current.takeIf { it.hasAnyTarget }
+        }
+        val updated = current.copy(sessionIds = nextSessions)
+        save(context, updated)
+        return updated.takeIf { it.hasAnyTarget }
+    }
+
+    @Synchronized
+    fun clearChatSharing(context: Context): Credentials? {
+        val current = load(context) ?: return null
+        val updated = current.copy(sessionIds = emptySet())
+        save(context, updated)
+        return updated.takeIf { it.hasAnyTarget }
+    }
+
+    @Synchronized
+    fun saveFamilySharing(
+        context: Context,
+        supabaseUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        refreshToken: String
+    ): Credentials {
+        val current = load(context)
+        val useIncomingTokens = current == null ||
+            LiveLocationSampleValidator.shouldAcceptTokenUpdate(current.accessToken, accessToken)
+        val resolvedAccess = if (useIncomingTokens) accessToken else current!!.accessToken
+        val resolvedRefresh = if (useIncomingTokens) refreshToken else current!!.refreshToken
+        val updated = Credentials(
+            supabaseUrl = supabaseUrl,
+            publishableKey = publishableKey,
+            accessToken = resolvedAccess,
+            refreshToken = resolvedRefresh,
+            sessionIds = current?.sessionIds ?: emptySet(),
+            familyEnabled = true
+        )
+        save(context, updated)
+        return updated
+    }
+
+    @Synchronized
+    fun clearFamilySharing(context: Context): Credentials? {
+        val current = load(context) ?: return null
+        val updated = current.copy(familyEnabled = false)
+        save(context, updated)
+        return updated.takeIf { it.hasAnyTarget }
     }
 
     @Synchronized
@@ -77,23 +385,55 @@ internal object NativeLiveShareCredentialStore {
     @Synchronized
     fun updateSessionIds(context: Context, sessionIds: Set<String>) {
         val current = load(context) ?: return
-        if (sessionIds.isEmpty()) {
-            clear(context)
-        } else {
-            save(context, current.copy(sessionIds = sessionIds))
-        }
+        save(context, current.copy(sessionIds = sessionIds))
     }
 
     @Synchronized
     fun updateTokens(context: Context, accessToken: String, refreshToken: String) {
         val current = load(context) ?: return
+        if (!LiveLocationSampleValidator.shouldAcceptTokenUpdate(current.accessToken, accessToken)) {
+            return
+        }
         save(context, current.copy(accessToken = accessToken, refreshToken = refreshToken))
     }
 
     @Synchronized
+    fun updateAuthEnvelope(
+        context: Context,
+        supabaseUrl: String?,
+        publishableKey: String?,
+        accessToken: String,
+        refreshToken: String
+    ): Credentials? {
+        val current = load(context) ?: return null
+        if (!current.hasAnyTarget) {
+            clearAll(context)
+            return null
+        }
+        if (!LiveLocationSampleValidator.shouldAcceptTokenUpdate(current.accessToken, accessToken)) {
+            return current
+        }
+        val updated = current.copy(
+            supabaseUrl = supabaseUrl?.trim()?.takeIf { it.isNotBlank() } ?: current.supabaseUrl,
+            publishableKey = publishableKey?.trim()?.takeIf { it.isNotBlank() } ?: current.publishableKey,
+            accessToken = accessToken.trim(),
+            refreshToken = refreshToken.trim()
+        )
+        save(context, updated)
+        return updated
+    }
+
+    @Synchronized
     fun clear(context: Context) {
+        clearAll(context)
+    }
+
+    @Synchronized
+    fun clearAll(context: Context) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().remove(ENTRY).apply()
+            .edit()
+            .remove(ENTRY)
+            .commit()
     }
 
     private fun getOrCreateKey(): SecretKey {

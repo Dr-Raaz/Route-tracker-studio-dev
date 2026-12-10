@@ -11,8 +11,17 @@ import {
 } from '../services/locationSharing/locationSharingService';
 import { supabaseClient } from '../services/supabase/client';
 import { platformSharedLocationProvider } from '../services/gps/GpsProvider';
-import { WaylineTracking } from '../services/gps/WaylineTrackingPlugin';
+import {
+  createWaylineListenerRegistry,
+  WaylineTracking,
+} from '../services/gps/WaylineTrackingPlugin';
 import type { GpsError, GpsPermissionStatus } from '../types/gps';
+import {
+  createSerializedAsyncQueue,
+  ensureNativeShareLocationPermission,
+  mapNativeStatusToChatDiagnostics,
+  resolveNativeSupabaseCredentials,
+} from './nativeLiveShareLogic';
 import {
   composeSharedLocationErrorMessages,
   computeMaxAcceptedAtMs,
@@ -96,6 +105,8 @@ export function useSharedLocation(
   const viewerRefreshRef = useRef<(() => void) | null>(null);
   const permissionStatusRef = useRef<GpsPermissionStatus>('unknown');
   permissionStatusRef.current = permissionStatus;
+  const nativeChatQueueRef = useRef(createSerializedAsyncQueue());
+  const nativeChatGenRef = useRef(0);
 
   const publishableSessions = activeSessions.filter((item) => item.isActive && item.status === 'active');
   const publishableSessionIds = publishableSessions.map((item) => item.sessionId).sort().join('|');
@@ -149,73 +160,118 @@ export function useSharedLocation(
     return () => { active = false; };
   }, [currentUserId, publishableSessionIds, isPageVisible]);
 
+  const unpausedSessionCount = publishableSessions.filter(
+    (item) => !pauseStates[`${item.sessionId}:${currentUserId}`]
+  ).length;
+  const hasActiveChatSessionsRef = useRef(false);
+  hasActiveChatSessionsRef.current = Boolean(currentUserId) && publishableSessions.length > 0;
+  const hasUnpausedChatSessionsRef = useRef(false);
+  hasUnpausedChatSessionsRef.current = Boolean(currentUserId) && unpausedSessionCount > 0;
+
+  // Observe real native GPS/HTTP live-share stages.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return;
+    let active = true;
+    const listeners = createWaylineListenerRegistry();
+
+    void listeners.register('liveShareStatusChanged', () =>
+      WaylineTracking.addListener('liveShareStatusChanged', (snapshot) => {
+        if (!active || !hasUnpausedChatSessionsRef.current) return;
+        const mapped = mapNativeStatusToChatDiagnostics({
+          snapshot,
+          hasActiveSessions: hasActiveChatSessionsRef.current,
+          hasUnpausedSessions: hasUnpausedChatSessionsRef.current,
+        });
+        setGpsStage(mapped.gpsStage);
+        setGpsError(mapped.gpsError);
+        setPublishStage(mapped.publishStage);
+        setPublishError(mapped.publishError);
+      })
+    );
+
+    return () => {
+      active = false;
+      void listeners.removeAll();
+    };
+  }, []);
+
   // Android publishes from the native foreground service so WebView suspension
   // cannot stop GPS collection or Supabase RPC updates.
   useEffect(() => {
     if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return;
     let active = true;
+    const gen = ++nativeChatGenRef.current;
     const sessionIds = publishableSessions
       .filter((item) => !pauseStates[`${item.sessionId}:${currentUserId}`])
       .map((item) => item.sessionId);
+
     if (!currentUserId || sessionIds.length === 0 || !supabaseClient) {
       setIsPublishing(false);
       setGpsStage('idle');
+      setGpsError(null);
       setPublishStage(publishableSessions.length > 0 ? 'paused' : 'idle');
-      void WaylineTracking.stopLiveSharing().catch(() => {});
+      setPublishError(null);
+      void nativeChatQueueRef.current.enqueue(async () => {
+        if (gen !== nativeChatGenRef.current) return;
+        await WaylineTracking.stopLiveSharing().catch(() => undefined);
+      });
       return () => { active = false; };
     }
 
     setIsPublishing(true);
     setGpsStage('acquiring');
+    setGpsError(null);
     setPublishStage('waiting_for_gps');
-    void (async () => {
+    setPublishError(null);
+
+    void nativeChatQueueRef.current.enqueue(async () => {
       try {
-        const [{ data: initialAuth }, permission] = await Promise.all([
-          supabaseClient!.auth.getSession(),
-          platformSharedLocationProvider.checkPermission(),
-        ]);
-        if (!active) return;
-        setPermissionStatus(permission);
-        let auth = initialAuth.session;
-        const nativeCredentials = await WaylineTracking.getLiveSharingCredentials().catch(
-          (): Awaited<ReturnType<typeof WaylineTracking.getLiveSharingCredentials>> => ({ available: false })
-        );
-        if (
-          nativeCredentials.available &&
-          nativeCredentials.accessToken &&
-          nativeCredentials.refreshToken &&
-          auth?.access_token !== nativeCredentials.accessToken
-        ) {
-          const restored = await supabaseClient!.auth.setSession({
-            access_token: nativeCredentials.accessToken,
-            refresh_token: nativeCredentials.refreshToken,
+        if (!active || gen !== nativeChatGenRef.current) return;
+
+        const perm = await ensureNativeShareLocationPermission(WaylineTracking);
+        if (!active || gen !== nativeChatGenRef.current) return;
+        setPermissionStatus(perm.status);
+        if (!perm.granted) {
+          await WaylineTracking.stopLiveSharing().catch(() => undefined);
+          if (!active || gen !== nativeChatGenRef.current) return;
+          setIsPublishing(false);
+          setGpsStage('permission_denied');
+          setGpsError({
+            message: 'Location permission is blocked. Allow precise location access in Android settings to share your position.',
+            diagnosticTag: 'gps · PERMISSION_DENIED',
           });
-          if (restored.error) throw restored.error;
-          auth = restored.data.session;
+          setPublishStage('failed');
+          return;
         }
-        if (!auth?.access_token || !auth.refresh_token) {
-          throw new Error('Sign in again to continue background location sharing.');
-        }
-        const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim();
-        const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim();
-        if (!supabaseUrl || !publishableKey) {
-          throw new Error('Supabase configuration is unavailable for background location sharing.');
-        }
+
+        const authBundle = await resolveNativeSupabaseCredentials({
+          client: supabaseClient!,
+          plugin: WaylineTracking,
+          supabaseUrl: import.meta.env.VITE_SUPABASE_URL,
+          publishableKey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+        });
+        if (!active || gen !== nativeChatGenRef.current) return;
+
         await WaylineTracking.startLiveSharing({
-          supabaseUrl,
-          publishableKey,
-          accessToken: auth.access_token,
-          refreshToken: auth.refresh_token,
+          ...authBundle,
           sessionIds,
         });
-        if (active) {
-          setGpsStage('active');
-          setPublishStage('succeeded');
-          setGpsError(null);
-          setPublishError(null);
-        }
+        if (!active || gen !== nativeChatGenRef.current) return;
+
+        const statusSnapshot = await WaylineTracking.getLiveSharingStatus().catch(() => null);
+        if (!active || gen !== nativeChatGenRef.current || !statusSnapshot) return;
+
+        const mapped = mapNativeStatusToChatDiagnostics({
+          snapshot: statusSnapshot,
+          hasActiveSessions: true,
+          hasUnpausedSessions: true,
+        });
+        setGpsStage(mapped.gpsStage);
+        setGpsError(mapped.gpsError);
+        setPublishStage(mapped.publishStage);
+        setPublishError(mapped.publishError);
       } catch (error) {
-        if (!active) return;
+        if (!active || gen !== nativeChatGenRef.current) return;
         setIsPublishing(false);
         setGpsStage('signal_unavailable');
         setPublishStage('failed');
@@ -224,7 +280,7 @@ export function useSharedLocation(
           diagnosticTag: 'native · start',
         });
       }
-    })();
+    });
     return () => { active = false; };
   }, [currentUserId, publishableSessionIds, ownPausedSessionIds, pauseRevision]);
 

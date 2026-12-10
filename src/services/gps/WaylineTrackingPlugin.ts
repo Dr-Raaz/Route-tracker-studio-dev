@@ -218,17 +218,69 @@ export interface WaylineLiveSharingOptions {
   sessionIds: string[];
 }
 
+export interface WaylineFamilyLiveSharingOptions {
+  supabaseUrl: string;
+  publishableKey: string;
+  accessToken: string;
+  refreshToken: string;
+}
+
+export interface WaylineLiveSharingAuthOptions {
+  accessToken: string;
+  refreshToken: string;
+  supabaseUrl?: string;
+  publishableKey?: string;
+}
+
 export interface WaylineLiveSharingResult {
   started?: boolean;
   stopped?: boolean;
   sessionCount?: number;
 }
 
+export type WaylineLiveShareGpsStage =
+  | 'idle'
+  | 'acquiring'
+  | 'active'
+  | 'permission_denied'
+  | 'signal_unavailable';
+
+export type WaylineLiveSharePublishStage =
+  | 'idle'
+  | 'waiting_for_gps'
+  | 'publishing'
+  | 'succeeded'
+  | 'failed';
+
+export interface WaylineLiveShareStatusSnapshot {
+  gpsStage: WaylineLiveShareGpsStage;
+  gpsError: string | null;
+  locationAvailable: boolean;
+  chatSessionCount: number;
+  chatPublishStage: WaylineLiveSharePublishStage;
+  chatLastPublishedAt: string | null;
+  chatError: string | null;
+  familyEnabled: boolean;
+  familyPublishStage: WaylineLiveSharePublishStage;
+  familyLastPublishedAt: string | null;
+  familyError: string | null;
+}
+
+export interface WaylineLiveShareRotatedCredentials {
+  accessToken: string;
+  refreshToken: string;
+}
+
 export interface WaylineTrackingPluginInterface {
   checkPermissions(): Promise<WaylinePermissionStatus>;
   startLiveSharing(options: WaylineLiveSharingOptions): Promise<WaylineLiveSharingResult>;
   stopLiveSharing(): Promise<WaylineLiveSharingResult>;
+  startFamilyLiveSharing(options: WaylineFamilyLiveSharingOptions): Promise<WaylineLiveSharingResult>;
+  stopFamilyLiveSharing(): Promise<WaylineLiveSharingResult>;
+  updateLiveSharingAuth(options: WaylineLiveSharingAuthOptions): Promise<{ updated: boolean }>;
+  clearLiveSharingAuth(): Promise<{ cleared: boolean }>;
   getLiveSharingCredentials(): Promise<{ available: boolean; accessToken?: string; refreshToken?: string }>;
+  getLiveSharingStatus(): Promise<WaylineLiveShareStatusSnapshot>;
   requestPermissions(options?: {
     permissions?: WaylinePermissionAlias[];
   }): Promise<WaylinePermissionStatus>;
@@ -245,6 +297,14 @@ export interface WaylineTrackingPluginInterface {
   addListener(
     eventName: 'trackingError',
     listenerFunc: (error: WaylineTrackingErrorEvent) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'liveShareStatusChanged',
+    listenerFunc: (status: WaylineLiveShareStatusSnapshot) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'liveShareCredentialsRotated',
+    listenerFunc: (credentials: WaylineLiveShareRotatedCredentials) => void
   ): Promise<PluginListenerHandle>;
   removeAllListeners?(): Promise<void>;
 }

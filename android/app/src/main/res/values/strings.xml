@@ -16,4 +16,5 @@
     <string name="wayline_tracking_notification_text_recording">Recording active route (%1$d samples)</string>
     <string name="wayline_tracking_notification_text_paused">Location services unavailable</string>
     <string name="wayline_tracking_notification_action_stop">Stop</string>
+    <string name="wayline_tracking_notification_action_stop_sharing">Stop Sharing</string>
 </resources>

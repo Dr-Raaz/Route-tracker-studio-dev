@@ -24,10 +24,13 @@ import com.wayline.gps.tracking.location.FusedLocationEngine
 import com.wayline.gps.tracking.location.LocationClientGateway
 import com.wayline.gps.tracking.location.LocationClientSubscription
 import com.wayline.gps.tracking.location.LocationEngineConfig
+import com.wayline.gps.tracking.location.LocationEngineListener
+import com.wayline.gps.tracking.location.LocationEngineStartResult
 import com.wayline.gps.tracking.location.LocationPermissionChecker
 import com.wayline.gps.tracking.location.LocationSettingsInspector
 import com.wayline.gps.tracking.location.LocationSampleMapper
 import com.wayline.gps.tracking.location.NativeLocationMeasurement
+import com.wayline.gps.tracking.location.TrackingConsumerId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -2526,6 +2529,93 @@ class TrackingServiceControllerTest {
         override fun hasLocationPermission(): Boolean = granted
     }
 
+    @Test
+    fun unifiedEngineSupportsRouteChatAndFamilyCombinationsWithIsolatedRoomPersistence() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val engine = FusedLocationEngine(gateway, FakePermissions(true), FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = FakePermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now }
+        )
+
+        val sharedFixes = mutableListOf<NativeLocationMeasurement>()
+        val sharedObserver = object : LocationEngineListener {
+            override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {
+                sharedFixes.add(measurement)
+            }
+        }
+
+        // Start Chat & Family sharing before any route recording
+        assertTrue(controller.startLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE, sharedObserver) is LocationEngineStartResult.Started)
+        assertTrue(controller.startLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE, sharedObserver) is LocationEngineStartResult.Started)
+        assertEquals(1, gateway.registerCount)
+        assertEquals(1, gateway.updateConfigCount)
+        assertTrue(controller.hasLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE))
+        assertTrue(controller.hasLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE))
+        assertFalse(controller.isRouteRecordingActive())
+        assertTrue(controller.hasAnyLocationOwner())
+
+        now += 4_000L
+        gateway.emitSample(37.8049, -122.4440, now)
+        advanceUntilIdle()
+        assertEquals(1, sharedFixes.size)
+        assertEquals(0, store.createSessionCount)
+
+        // Start local-only Route while Chat & Family are running -> single Fused subscription persists
+        assertTrue(controller.startSession(TrackingStartRequest("jrn-combo-1", "Combo Route")) is SessionStartOutcome.Started)
+        assertEquals(1, gateway.registerCount)
+        assertEquals(1, store.createSessionCount)
+        assertTrue(controller.isRouteRecordingActive())
+
+        now += 4_000L
+        gateway.emitSample(37.8054, -122.4435, now)
+        advanceUntilIdle()
+        assertEquals(2, sharedFixes.size)
+        assertEquals(1, repository.getSampleCount("jrn-combo-1"))
+
+        // Stop Route -> Chat & Family must remain alive and unregisterCount stays 0
+        val stopRoute = controller.stopSession(TrackingSessionStatus.COMPLETED)
+        assertTrue(stopRoute is SessionStopOutcome.Stopped)
+        assertEquals(0, gateway.unregisterCount)
+        assertFalse(controller.isRouteRecordingActive())
+        assertTrue(controller.hasLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE))
+        assertTrue(controller.hasLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE))
+        assertTrue(controller.hasAnyLocationOwner())
+
+        now += 4_000L
+        gateway.emitSample(37.8060, -122.4430, now)
+        advanceUntilIdle()
+        assertEquals(3, sharedFixes.size)
+        assertEquals(1, repository.getSampleCount("jrn-combo-1"))
+
+        // Stop Chat -> Family STILL runs without unregistering underlying GPS callback
+        controller.stopLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
+        assertEquals(0, gateway.unregisterCount)
+        assertFalse(controller.hasLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE))
+        assertTrue(controller.hasLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE))
+        assertEquals(8_000L, gateway.lastConfig?.intervalMillis)
+
+        now += 8_000L
+        gateway.emitSample(37.8065, -122.4425, now)
+        advanceUntilIdle()
+        assertEquals(4, sharedFixes.size)
+
+        // Stop Family -> engine finally unregisters
+        controller.stopLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE)
+        assertEquals(1, gateway.unregisterCount)
+        assertFalse(controller.hasAnyLocationOwner())
+
+        controllerScope.cancel()
+    }
+
     private class FakeSettings(var enabled: Boolean) : LocationSettingsInspector {
         override fun isLocationEnabled(): Boolean = enabled
     }
@@ -2536,6 +2626,7 @@ class TrackingServiceControllerTest {
     ) : LocationClientGateway {
         var registerCount = 0
         var unregisterCount = 0
+        var updateConfigCount = 0
         var lastConfig: LocationEngineConfig? = null
         private var onLocationsCb: ((List<NativeLocationMeasurement>) -> Unit)? = null
         private var onAvailabilityCb: ((Boolean) -> Unit)? = null
@@ -2558,6 +2649,12 @@ class TrackingServiceControllerTest {
             onFailureCb = onFailure
             return Result.success(
                 object : LocationClientSubscription {
+                    override suspend fun updateConfig(config: LocationEngineConfig): Result<Unit> {
+                        updateConfigCount += 1
+                        lastConfig = config
+                        return Result.success(Unit)
+                    }
+
                     override fun unregister() {
                         unregisterCount += 1
                     }

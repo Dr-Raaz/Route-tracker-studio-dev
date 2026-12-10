@@ -66,6 +66,7 @@ class SharedPreferencesTrackingConfigStore(
             put(KEY_MIN_UPDATE_DISTANCE_METERS, valid.minUpdateDistanceMeters.toDouble())
             put(KEY_PRIORITY, valid.priority)
             put(KEY_WAIT_FOR_ACCURATE_LOCATION, valid.waitForAccurateLocation)
+            put(KEY_GRANULARITY, valid.granularity)
         }
         prefs.edit()
             .putString(prefKey(normalizedId), json.toString())
@@ -84,13 +85,18 @@ class SharedPreferencesTrackingConfigStore(
             val minDistance = json.getDouble(KEY_MIN_UPDATE_DISTANCE_METERS).toFloat()
             val priority = json.getInt(KEY_PRIORITY)
             val waitForAccurate = json.optBoolean(KEY_WAIT_FOR_ACCURATE_LOCATION, false)
+            val granularity = json.optInt(
+                KEY_GRANULARITY,
+                LocationEngineConfig.defaultGranularityForPriority(priority)
+            )
             LocationEngineConfig(
                 intervalMillis = interval,
                 minUpdateIntervalMillis = minUpdateInterval,
                 maxUpdateDelayMillis = maxUpdateDelay,
                 minUpdateDistanceMeters = minDistance,
                 priority = priority,
-                waitForAccurateLocation = waitForAccurate
+                waitForAccurateLocation = waitForAccurate,
+                granularity = granularity
             ).validate()
         }.getOrNull()
     }
@@ -118,5 +124,6 @@ class SharedPreferencesTrackingConfigStore(
         private const val KEY_MIN_UPDATE_DISTANCE_METERS = "minUpdateDistanceMeters"
         private const val KEY_PRIORITY = "priority"
         private const val KEY_WAIT_FOR_ACCURATE_LOCATION = "waitForAccurateLocation"
+        private const val KEY_GRANULARITY = "granularity"
     }
 }

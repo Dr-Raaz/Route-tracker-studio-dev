@@ -1,10 +1,12 @@
 package com.wayline.gps.tracking.service
 
+import android.os.SystemClock
 import android.util.Log
 import com.wayline.gps.tracking.location.LocationAvailabilityStatus
 import com.wayline.gps.tracking.location.LocationEngineError
 import com.wayline.gps.tracking.location.LocationEngineListener
 import com.wayline.gps.tracking.location.NativeLocationMeasurement
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,219 +17,1062 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
+
+internal data class LiveSharePayload(
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyMeters: Double?,
+    val headingDegrees: Double?,
+    val speedMps: Double?,
+    val capturedAtIso: String
+)
+
+internal data class LiveLocationPublishOutcome(
+    val httpStatus: Int,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+    val failureKind: String? = null
+) {
+    val isSuccess: Boolean get() = httpStatus in 200..299
+    val isUnauthorized: Boolean get() = httpStatus == 401
+    val isTransient: Boolean
+        get() = httpStatus == 0 || httpStatus == 408 || httpStatus == 429 || httpStatus >= 500
+}
+
+internal sealed class TokenRefreshOutcome {
+    data class Success(
+        val accessToken: String,
+        val refreshToken: String
+    ) : TokenRefreshOutcome()
+
+    data class InvalidGrant(
+        val httpStatus: Int,
+        val errorMessage: String? = null
+    ) : TokenRefreshOutcome()
+
+    data class TransientError(
+        val httpStatus: Int,
+        val errorMessage: String? = null
+    ) : TokenRefreshOutcome()
+}
+
+internal interface LiveLocationTransport {
+    fun publishChatLocation(
+        supabaseUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        sessionId: String,
+        payload: LiveSharePayload
+    ): LiveLocationPublishOutcome
+
+    fun publishFamilyLocation(
+        supabaseUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        payload: LiveSharePayload
+    ): LiveLocationPublishOutcome
+
+    fun refreshSessionTokens(
+        supabaseUrl: String,
+        publishableKey: String,
+        refreshToken: String
+    ): TokenRefreshOutcome
+}
+
+internal class HttpUrlConnectionLiveLocationTransport : LiveLocationTransport {
+    override fun publishChatLocation(
+        supabaseUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        sessionId: String,
+        payload: LiveSharePayload
+    ): LiveLocationPublishOutcome {
+        val body = JSONObject()
+            .put("session_id", sessionId)
+            .put("latitude", payload.latitude)
+            .put("longitude", payload.longitude)
+            .put("accuracy_m", payload.accuracyMeters?.takeIf { it.isFinite() } ?: JSONObject.NULL)
+            .put("heading", payload.headingDegrees?.takeIf { it.isFinite() } ?: JSONObject.NULL)
+            .put("speed", payload.speedMps?.takeIf { it.isFinite() } ?: JSONObject.NULL)
+            .put("captured_at", payload.capturedAtIso)
+        return postRpc(
+            endpoint = "${supabaseUrl.trimEnd('/')}/rest/v1/rpc/publish_live_location",
+            publishableKey = publishableKey,
+            accessToken = accessToken,
+            bodyJson = body.toString()
+        )
+    }
+
+    override fun publishFamilyLocation(
+        supabaseUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        payload: LiveSharePayload
+    ): LiveLocationPublishOutcome {
+        val body = JSONObject()
+            .put("latitude", payload.latitude)
+            .put("longitude", payload.longitude)
+            .put("accuracy_m", payload.accuracyMeters?.takeIf { it.isFinite() } ?: JSONObject.NULL)
+            .put("heading", payload.headingDegrees?.takeIf { it.isFinite() } ?: JSONObject.NULL)
+            .put("speed", payload.speedMps?.takeIf { it.isFinite() } ?: JSONObject.NULL)
+            .put("captured_at", payload.capturedAtIso)
+        return postRpc(
+            endpoint = "${supabaseUrl.trimEnd('/')}/rest/v1/rpc/publish_family_live_location",
+            publishableKey = publishableKey,
+            accessToken = accessToken,
+            bodyJson = body.toString()
+        )
+    }
+
+    override fun refreshSessionTokens(
+        supabaseUrl: String,
+        publishableKey: String,
+        refreshToken: String
+    ): TokenRefreshOutcome {
+        val endpoint = "${supabaseUrl.trimEnd('/')}/auth/v1/token?grant_type=refresh_token"
+        val body = JSONObject().put("refresh_token", refreshToken)
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("apikey", publishableKey)
+            }
+            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val responseText = (if (status in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader()
+                ?.use { it.readText() }
+                .orEmpty()
+            if (status in 200..299) {
+                val json = JSONObject(responseText)
+                val newAccess = json.optString("access_token").trim()
+                val newRefresh = json.optString("refresh_token").trim()
+                if (newAccess.isBlank() || newRefresh.isBlank()) {
+                    TokenRefreshOutcome.TransientError(status, "Token refresh returned blank credentials.")
+                } else {
+                    TokenRefreshOutcome.Success(newAccess, newRefresh)
+                }
+            } else {
+                val parsedMessage = parseErrorMessage(responseText)
+                if (status in 400..499 && status != 408 && status != 429) {
+                    TokenRefreshOutcome.InvalidGrant(status, parsedMessage)
+                } else {
+                    TokenRefreshOutcome.TransientError(status, parsedMessage)
+                }
+            }
+        } catch (failure: Exception) {
+            TokenRefreshOutcome.TransientError(0, failure.message)
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun parseErrorMessage(responseText: String): String? {
+        if (responseText.isBlank()) return null
+        return runCatching {
+            val json = JSONObject(responseText)
+            listOf("msg", "message", "error_description", "error")
+                .firstNotNullOfOrNull { key -> json.optString(key).takeIf { it.isNotBlank() } }
+        }.getOrNull()
+    }
+
+    private fun postRpc(
+        endpoint: String,
+        publishableKey: String,
+        accessToken: String,
+        bodyJson: String
+    ): LiveLocationPublishOutcome {
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("apikey", publishableKey)
+                setRequestProperty("Authorization", "Bearer $accessToken")
+            }
+            connection.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val responseText = (if (status in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader()
+                ?.use { it.readText() }
+                .orEmpty()
+            if (status in 200..299) {
+                LiveLocationPublishOutcome(httpStatus = status)
+            } else {
+                var parsedCode: String? = null
+                var parsedMessage: String? = null
+                if (responseText.isNotBlank()) {
+                    runCatching {
+                        val json = JSONObject(responseText)
+                        parsedCode = json.optString("code").takeIf { it.isNotBlank() }
+                        parsedMessage = json.optString("message").takeIf { it.isNotBlank() }
+                    }
+                }
+                LiveLocationPublishOutcome(
+                    httpStatus = status,
+                    errorCode = parsedCode,
+                    errorMessage = parsedMessage
+                )
+            }
+        } catch (failure: Exception) {
+            LiveLocationPublishOutcome(
+                httpStatus = 0,
+                errorMessage = failure.message,
+                failureKind = failure.javaClass.simpleName
+            )
+        } finally {
+            connection?.disconnect()
+        }
+    }
+}
 
 /**
- * Publishes the newest fused GPS fix for active share sessions from the foreground service.
- * It deliberately retains only the latest fix: failed requests never create a stale backlog.
+ * Unified foreground-service publisher receiving measurements from the single [FusedLocationEngine]
+ * and dispatching validated updates independently to active Chat (`publish_live_location`) and
+ * Family (`publish_family_live_location`) targets.
  *
- * Tokens are held in memory only. Supabase refresh-token rotation is handled here while the
- * service process remains alive; process-death recovery is a separate lifecycle concern.
+ * Only retains the latest validated GPS fix (no stale backlog), prevents multi-target starvation,
+ * enforces monotonic timestamps and accuracy caps, serializes 401 refresh-token rotation across
+ * targets, and emits real publishing/GPS stage snapshots.
  */
 internal class NativeLiveLocationPublisher(
-    private val supabaseUrl: String,
-    private val publishableKey: String,
+    supabaseUrl: String,
+    publishableKey: String,
     accessToken: String,
     refreshToken: String,
-    sessionIds: Set<String>,
+    initialChatSessionIds: Set<String> = emptySet(),
+    initialFamilyEnabled: Boolean = false,
     private val scope: CoroutineScope,
-    private val onTokensRotated: (String, String) -> Unit = { _, _ -> }
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val elapsedNanosClock: () -> Long = { SystemClock.elapsedRealtimeNanos() },
+    private val transport: LiveLocationTransport = HttpUrlConnectionLiveLocationTransport(),
+    private val logger: (String, Throwable?) -> Unit = { message, error ->
+        if (error != null) Log.w(TAG, message, error) else Log.w(TAG, message)
+    },
+    private val onStatusChanged: (LiveShareStatusSnapshot) -> Unit = { snapshot ->
+        NativeLiveShareStatusRegistry.update { snapshot }
+    },
+    private val onTokensRotated: (String, String) -> Unit = { _, _ -> },
+    private val onChatSessionRevoked: (String) -> Unit = {},
+    private val onFamilyAuthorizationRevoked: () -> Unit = {},
+    private val onSessionAuthRevoked: () -> Unit = {}
 ) : LocationEngineListener, AutoCloseable {
 
     private val lock = Any()
     private val publishMutex = Mutex()
-    private var accessTokenValue = accessToken
-    private var refreshTokenValue = refreshToken
-    private var sessionIdsValue = sessionIds.filter(String::isNotBlank).toSet()
-    private var latestMeasurement: NativeLocationMeasurement? = null
-    private var latestSequence = 0L
+    private val refreshMutex = Mutex()
+
+    private var supabaseUrlValue = supabaseUrl.trim()
+    private var publishableKeyValue = publishableKey.trim()
+    private var accessTokenValue = accessToken.trim()
+    private var refreshTokenValue = refreshToken.trim()
+
+    private var chatSessionIdsValue: Set<String> = initialChatSessionIds.map(String::trim).filter(String::isNotEmpty).toSet()
+    private var familyEnabledValue: Boolean = initialFamilyEnabled
+
+    private val chatTrackers = LinkedHashMap<String, LiveLocationSampleValidator.TargetPublishTracker>()
+    private val familyTracker = LiveLocationSampleValidator.TargetPublishTracker()
+    private val revokedChatSessionIds = HashSet<String>()
+    private var familyRevoked: Boolean = false
+    private var authRevoked: Boolean = false
+
+    private var latestValidatedSample: LiveLocationSampleValidator.ValidatedLiveSample? = null
+    private var latestFixSequence: Long = 0L
+    private var targetVersion: Long = 0L
+
+    private var gpsStage: String = if (chatSessionIdsValue.isNotEmpty() || familyEnabledValue) {
+        LiveShareStatusSnapshot.GPS_STAGE_ACQUIRING
+    } else {
+        LiveShareStatusSnapshot.GPS_STAGE_IDLE
+    }
+    private var gpsError: String? = null
+    private var locationAvailable: Boolean = true
+
+    private var chatPublishStage: String = if (chatSessionIdsValue.isNotEmpty()) {
+        LiveShareStatusSnapshot.PUBLISH_STAGE_WAITING_FOR_GPS
+    } else {
+        LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
+    }
+    private var chatLastPublishedAt: String? = null
+    private var chatError: String? = null
+
+    private var familyPublishStage: String = if (familyEnabledValue) {
+        LiveShareStatusSnapshot.PUBLISH_STAGE_WAITING_FOR_GPS
+    } else {
+        LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
+    }
+    private var familyLastPublishedAt: String? = null
+    private var familyError: String? = null
+
+    private var lastEmittedSnapshot: LiveShareStatusSnapshot? = null
     private var worker: Job? = null
-    @Volatile private var closed = false
+    private var wakeupJob: Job? = null
+    @Volatile
+    private var closed = false
+
+    init {
+        chatSessionIdsValue.forEach { sessionId ->
+            chatTrackers[sessionId] = LiveLocationSampleValidator.TargetPublishTracker()
+        }
+        emitStatusLockedSnapshot()
+    }
+
+    fun updateTargets(
+        chatSessionIds: Set<String>,
+        familyEnabled: Boolean
+    ) {
+        val cleanedSessions = chatSessionIds.map(String::trim).filter(String::isNotEmpty).toSet()
+        synchronized(lock) {
+            if (closed) return
+            val prevSessions = chatSessionIdsValue
+            val prevFamily = familyEnabledValue
+            chatSessionIdsValue = cleanedSessions
+            familyEnabledValue = familyEnabled
+
+            chatTrackers.keys.retainAll(cleanedSessions)
+            revokedChatSessionIds.retainAll(cleanedSessions)
+            for (sessionId in cleanedSessions) {
+                val tracker = chatTrackers[sessionId]
+                if (tracker == null) {
+                    chatTrackers[sessionId] = LiveLocationSampleValidator.TargetPublishTracker()
+                } else if (sessionId !in prevSessions) {
+                    revokedChatSessionIds.remove(sessionId)
+                    tracker.resetTimingForResume()
+                }
+            }
+            if (cleanedSessions != prevSessions) {
+                chatTrackers.values.forEach { it.clearBackoff() }
+            }
+
+            if (!prevFamily && familyEnabled) {
+                familyRevoked = false
+                familyTracker.resetTimingForResume()
+            } else if (familyEnabled) {
+                familyTracker.clearBackoff()
+            } else {
+                familyRevoked = false
+            }
+
+            if (cleanedSessions.isEmpty()) {
+                chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
+                chatError = null
+            } else if (prevSessions.isEmpty() || chatPublishStage == LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE) {
+                chatPublishStage = if (latestValidatedSample != null) {
+                    LiveShareStatusSnapshot.PUBLISH_STAGE_PUBLISHING
+                } else {
+                    LiveShareStatusSnapshot.PUBLISH_STAGE_WAITING_FOR_GPS
+                }
+                chatError = null
+            }
+
+            if (!familyEnabled) {
+                familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
+                familyError = null
+            } else if (!prevFamily || familyPublishStage == LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE) {
+                familyPublishStage = if (latestValidatedSample != null) {
+                    LiveShareStatusSnapshot.PUBLISH_STAGE_PUBLISHING
+                } else {
+                    LiveShareStatusSnapshot.PUBLISH_STAGE_WAITING_FOR_GPS
+                }
+                familyError = null
+            }
+
+            if (cleanedSessions.isEmpty() && !familyEnabled) {
+                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
+                gpsError = null
+            } else if (gpsStage == LiveShareStatusSnapshot.GPS_STAGE_IDLE) {
+                gpsStage = if (latestValidatedSample != null) {
+                    LiveShareStatusSnapshot.GPS_STAGE_ACTIVE
+                } else {
+                    LiveShareStatusSnapshot.GPS_STAGE_ACQUIRING
+                }
+            }
+
+            targetVersion += 1L
+            kickWorkerIfNeededLocked()
+        }
+        emitStatus()
+    }
 
     fun updateSessions(sessionIds: Set<String>) {
+        val currentFamily = synchronized(lock) { familyEnabledValue }
+        updateTargets(chatSessionIds = sessionIds, familyEnabled = currentFamily)
+    }
+
+    fun updateAuth(
+        supabaseUrl: String? = null,
+        publishableKey: String? = null,
+        accessToken: String,
+        refreshToken: String
+    ) {
+        val nextAccess = accessToken.trim()
+        val nextRefresh = refreshToken.trim()
+        if (nextAccess.isBlank() || nextRefresh.isBlank()) return
         synchronized(lock) {
-            sessionIdsValue = sessionIds.filter(String::isNotBlank).toSet()
-            latestSequence += 1L
+            if (closed) return
+            if (!LiveLocationSampleValidator.shouldAcceptTokenUpdate(accessTokenValue, nextAccess)) {
+                return
+            }
+            val credentialsChanged = nextAccess != accessTokenValue || nextRefresh != refreshTokenValue
+            if (!supabaseUrl.isNullOrBlank()) supabaseUrlValue = supabaseUrl.trim()
+            if (!publishableKey.isNullOrBlank()) publishableKeyValue = publishableKey.trim()
+            accessTokenValue = nextAccess
+            refreshTokenValue = nextRefresh
+            if (credentialsChanged) {
+                authRevoked = false
+                revokedChatSessionIds.clear()
+                familyRevoked = false
+            }
+            targetVersion += 1L
+            chatTrackers.values.forEach { it.clearBackoff() }
+            familyTracker.clearBackoff()
+            kickWorkerIfNeededLocked()
         }
     }
 
-    override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {
-        val ageMs = System.currentTimeMillis() - measurement.capturedAtMs
-        if (closed || measurement.isMock ||
-            !measurement.accuracyMeters.isFinite() || measurement.accuracyMeters < 0.0 ||
-            ageMs > MAX_SAMPLE_AGE_MS || ageMs < -MAX_FUTURE_TOLERANCE_MS ||
-            !measurement.latitude.isFinite() || !measurement.longitude.isFinite() ||
-            measurement.latitude !in -90.0..90.0 || measurement.longitude !in -180.0..180.0 ||
-            measurement.timestampMs <= 0L
-        ) return
-
+    fun triggerRetry() {
         synchronized(lock) {
-            latestMeasurement = measurement
-            latestSequence += 1L
-            if (worker?.isActive == true) return
-            worker = scope.launch(Dispatchers.IO) { drainLatestFixes() }
+            if (closed || authRevoked) return
+            targetVersion += 1L
+            chatTrackers.values.forEach { it.clearBackoff() }
+            familyTracker.clearBackoff()
+            kickWorkerIfNeededLocked()
+        }
+    }
+
+    fun currentStatus(): LiveShareStatusSnapshot = synchronized(lock) {
+        buildStatusLocked()
+    }
+
+    override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {
+        if (closed) return
+        val nowWall = clockMs()
+        val nowElapsed = elapsedNanosClock()
+        when (val validation = LiveLocationSampleValidator.validateMeasurement(measurement, nowWall, nowElapsed)) {
+            is LiveLocationSampleValidator.ValidationResult.Invalid -> {
+                synchronized(lock) {
+                    if (closed) return
+                    gpsStage = LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
+                    gpsError = validation.message
+                }
+                emitStatus()
+                return
+            }
+
+            is LiveLocationSampleValidator.ValidationResult.Valid -> {
+                synchronized(lock) {
+                    if (closed) return
+                    latestValidatedSample = validation.sample
+                    latestFixSequence += 1L
+                    gpsStage = LiveShareStatusSnapshot.GPS_STAGE_ACTIVE
+                    gpsError = null
+                    locationAvailable = true
+                    if (chatSessionIdsValue.isNotEmpty() && chatPublishStage == LiveShareStatusSnapshot.PUBLISH_STAGE_WAITING_FOR_GPS) {
+                        chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_PUBLISHING
+                    }
+                    if (familyEnabledValue && familyPublishStage == LiveShareStatusSnapshot.PUBLISH_STAGE_WAITING_FOR_GPS) {
+                        familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_PUBLISHING
+                    }
+                    kickWorkerIfNeededLocked()
+                }
+                emitStatus()
+            }
+        }
+    }
+
+    override fun onAvailabilityChanged(status: LocationAvailabilityStatus) {
+        synchronized(lock) {
+            if (closed) return
+            locationAvailable = status.isLocationAvailable
+            if (!status.isLocationAvailable && gpsStage != LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED) {
+                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
+                if (gpsError == null) {
+                    gpsError = "Waiting for GPS signal."
+                }
+            }
+        }
+        emitStatus()
+    }
+
+    override fun onError(error: LocationEngineError) {
+        logger("Fused location observer error: ${error.message}", error.cause)
+        synchronized(lock) {
+            if (closed) return
+            locationAvailable = false
+            gpsStage = if (error is LocationEngineError.PermissionDenied) {
+                LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
+            } else {
+                LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
+            }
+            gpsError = error.message
+        }
+        emitStatus()
+    }
+
+    private fun kickWorkerIfNeededLocked() {
+        if (closed || authRevoked) return
+        val hasSample = latestValidatedSample != null
+        val hasTargets = chatSessionIdsValue.any { it !in revokedChatSessionIds } ||
+            (familyEnabledValue && !familyRevoked)
+        if (!hasSample || !hasTargets) return
+        wakeupJob?.cancel()
+        wakeupJob = null
+        if (worker?.isActive == true) return
+        worker = scope.launch(ioDispatcher) { drainLatestFixes() }
+    }
+
+    private fun dropExpiredSampleIfMatching(sample: LiveLocationSampleValidator.ValidatedLiveSample): Boolean {
+        synchronized(lock) {
+            if (closed || latestValidatedSample !== sample) {
+                return false
+            }
+            latestValidatedSample = null
+            gpsStage = LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
+            gpsError = "GPS signal lost. Waiting for a fresh location."
+            if (chatSessionIdsValue.isNotEmpty()) {
+                chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_WAITING_FOR_GPS
+            }
+            if (familyEnabledValue) {
+                familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_WAITING_FOR_GPS
+            }
+            return true
         }
     }
 
     private suspend fun drainLatestFixes() {
+        var earliestWakeupMs: Long = Long.MAX_VALUE
         var processedSequence = -1L
+        var processedTargetVersion = -1L
         try {
             publishMutex.withLock {
-                while (!closed) {
+                while (!closed && !authRevoked) {
                     val snapshot = synchronized(lock) {
-                        Triple(latestSequence, latestMeasurement, sessionIdsValue)
+                        DrainInput(
+                            sequence = latestFixSequence,
+                            targetVersion = targetVersion,
+                            sample = latestValidatedSample,
+                            chatSessions = chatSessionIdsValue.filter { it !in revokedChatSessionIds },
+                            familyEnabled = familyEnabledValue && !familyRevoked
+                        )
                     }
-                    val (sequence, measurement, sessions) = snapshot
-                    if (sequence == processedSequence || measurement == null || sessions.isEmpty()) break
-                    processedSequence = sequence
+                    if (snapshot.sample == null || (snapshot.chatSessions.isEmpty() && !snapshot.familyEnabled)) {
+                        break
+                    }
+                    if (snapshot.sequence == processedSequence && snapshot.targetVersion == processedTargetVersion) {
+                        break
+                    }
+                    processedSequence = snapshot.sequence
+                    processedTargetVersion = snapshot.targetVersion
 
-                    for (sessionId in sessions) {
-                        if (closed || !isSequenceCurrent(sequence)) break
-                        publishWithRetry(sessionId, measurement, sequence)
+                    earliestWakeupMs = Long.MAX_VALUE
+                    var sampleExpiredDuringPass = false
+
+                    for (sessionId in snapshot.chatSessions) {
+                        if (closed || authRevoked) break
+                        val stillEnabled = synchronized(lock) {
+                            !closed && !authRevoked && sessionId in chatSessionIdsValue && sessionId !in revokedChatSessionIds
+                        }
+                        if (!stillEnabled) continue
+
+                        // Pick the freshest validated fix right before each target so a newer fix never starves Session #2 or Family.
+                        var currentSample = synchronized(lock) { latestValidatedSample } ?: snapshot.sample
+                        var nowElapsed = elapsedNanosClock()
+                        var nowWall = clockMs()
+                        if (!LiveLocationSampleValidator.isSampleFreshForPublish(currentSample, nowWall, nowElapsed)) {
+                            if (dropExpiredSampleIfMatching(currentSample)) {
+                                earliestWakeupMs = Long.MAX_VALUE
+                                sampleExpiredDuringPass = true
+                                emitStatus()
+                                break
+                            }
+                            currentSample = synchronized(lock) { latestValidatedSample } ?: break
+                            nowElapsed = elapsedNanosClock()
+                            nowWall = clockMs()
+                            if (!LiveLocationSampleValidator.isSampleFreshForPublish(currentSample, nowWall, nowElapsed)) {
+                                if (dropExpiredSampleIfMatching(currentSample)) {
+                                    earliestWakeupMs = Long.MAX_VALUE
+                                    sampleExpiredDuringPass = true
+                                    emitStatus()
+                                }
+                                break
+                            }
+                        }
+
+                        val tracker = synchronized(lock) { chatTrackers[sessionId] } ?: continue
+                        val nowMono = toMonotonicMs(nowElapsed, nowWall)
+
+                        when (val decision = tracker.evaluate(currentSample, nowMono, nowWall, CHAT_PUBLISH_INTERVAL_MS)) {
+                            is LiveLocationSampleValidator.TargetPublishDecision.Publish -> {
+                                val nextWait = executeChatPublish(sessionId, currentSample, decision.publishTimestampMs, tracker)
+                                if (nextWait != null) {
+                                    earliestWakeupMs = minOf(earliestWakeupMs, nextWait)
+                                }
+                            }
+                            is LiveLocationSampleValidator.TargetPublishDecision.Drop -> {
+                                if (
+                                    (decision.reason == LiveLocationSampleValidator.DropReason.THROTTLED ||
+                                        decision.reason == LiveLocationSampleValidator.DropReason.BACKOFF) &&
+                                    decision.retryAfterMs > 0L
+                                ) {
+                                    earliestWakeupMs = minOf(earliestWakeupMs, decision.retryAfterMs)
+                                }
+                            }
+                        }
                     }
+
+                    if (sampleExpiredDuringPass) {
+                        break
+                    }
+
+                    val shouldPublishFamily = synchronized(lock) { !closed && !authRevoked && familyEnabledValue && !familyRevoked }
+                    if (shouldPublishFamily) {
+                        var currentSample = synchronized(lock) { latestValidatedSample } ?: snapshot.sample
+                        var nowElapsed = elapsedNanosClock()
+                        var nowWall = clockMs()
+                        var freshSampleAvailable = LiveLocationSampleValidator.isSampleFreshForPublish(currentSample, nowWall, nowElapsed)
+                        if (!freshSampleAvailable) {
+                            if (dropExpiredSampleIfMatching(currentSample)) {
+                                earliestWakeupMs = Long.MAX_VALUE
+                                emitStatus()
+                                break
+                            }
+                            val replacement = synchronized(lock) { latestValidatedSample }
+                            if (replacement == null) {
+                                break
+                            }
+                            currentSample = replacement
+                            nowElapsed = elapsedNanosClock()
+                            nowWall = clockMs()
+                            freshSampleAvailable = LiveLocationSampleValidator.isSampleFreshForPublish(currentSample, nowWall, nowElapsed)
+                            if (!freshSampleAvailable) {
+                                if (dropExpiredSampleIfMatching(currentSample)) {
+                                    earliestWakeupMs = Long.MAX_VALUE
+                                    emitStatus()
+                                }
+                                break
+                            }
+                        }
+
+                        val nowMono = toMonotonicMs(nowElapsed, nowWall)
+
+                        when (val decision = familyTracker.evaluate(currentSample, nowMono, nowWall, FAMILY_PUBLISH_INTERVAL_MS)) {
+                            is LiveLocationSampleValidator.TargetPublishDecision.Publish -> {
+                                val nextWait = executeFamilyPublish(currentSample, decision.publishTimestampMs)
+                                if (nextWait != null) {
+                                    earliestWakeupMs = minOf(earliestWakeupMs, nextWait)
+                                }
+                            }
+                            is LiveLocationSampleValidator.TargetPublishDecision.Drop -> {
+                                if (
+                                    (decision.reason == LiveLocationSampleValidator.DropReason.THROTTLED ||
+                                        decision.reason == LiveLocationSampleValidator.DropReason.BACKOFF) &&
+                                    decision.retryAfterMs > 0L
+                                ) {
+                                    earliestWakeupMs = minOf(earliestWakeupMs, decision.retryAfterMs)
+                                }
+                            }
+                        }
+                    }
+
+                    emitStatus()
                 }
             }
         } finally {
+            var scheduleDelayMs: Long? = null
             synchronized(lock) {
                 worker = null
-                if (!closed && latestSequence != processedSequence && latestMeasurement != null && sessionIdsValue.isNotEmpty()) {
-                    worker = scope.launch(Dispatchers.IO) { drainLatestFixes() }
+                val hasTargets = chatSessionIdsValue.any { it !in revokedChatSessionIds } ||
+                    (familyEnabledValue && !familyRevoked)
+                if (!closed && !authRevoked && hasTargets && latestValidatedSample != null) {
+                    if (latestFixSequence != processedSequence || targetVersion != processedTargetVersion) {
+                        worker = scope.launch(ioDispatcher) { drainLatestFixes() }
+                    } else if (earliestWakeupMs in 1L until Long.MAX_VALUE) {
+                        scheduleDelayMs = earliestWakeupMs.coerceIn(250L, LiveLocationSampleValidator.MAX_RETRY_BACKOFF_MS)
+                    }
+                }
+            }
+            scheduleDelayMs?.let { waitMs ->
+                scheduleDelayedRetry(waitMs)
+            }
+        }
+    }
+
+    private fun scheduleDelayedRetry(waitMs: Long) {
+        synchronized(lock) {
+            if (closed || authRevoked) return
+            wakeupJob?.cancel()
+            wakeupJob = scope.launch(ioDispatcher) {
+                delay(waitMs)
+                synchronized(lock) {
+                    if (closed || authRevoked) return@launch
+                    kickWorkerIfNeededLocked()
                 }
             }
         }
     }
 
-    private fun isSequenceCurrent(sequence: Long): Boolean =
-        synchronized(lock) { !closed && latestSequence == sequence }
-
-    private suspend fun publishWithRetry(
+    private suspend fun executeChatPublish(
         sessionId: String,
-        measurement: NativeLocationMeasurement,
-        sequence: Long
-    ) {
-        val delays = longArrayOf(0L, 1_000L, 2_000L)
-        for (attempt in delays.indices) {
-            if (!isSequenceCurrent(sequence)) return
-            if (delays[attempt] > 0L) delay(delays[attempt])
-            if (!isSequenceCurrent(sequence)) return
-            try {
-                val response = publishOnce(sessionId, measurement)
-                if (response == 401 && refreshAccessToken()) {
-                    val retryStatus = publishHttp(sessionId, measurement, currentAccessToken())
-                    if (retryStatus in 200..299) return
-                    Log.w(TAG, "Live-share RPC retry returned HTTP $retryStatus.")
-                } else if (response in 200..299) {
-                    return
-                } else {
-                    Log.w(TAG, "Live-share RPC returned HTTP $response.")
-                    if (response in 400..499 && response != 408 && response != 429) return
-                }
-            } catch (failure: Exception) {
-                Log.w(TAG, "Live-share publish attempt failed: ${failure.javaClass.simpleName}")
-            }
+        sample: LiveLocationSampleValidator.ValidatedLiveSample,
+        publishTimestampMs: Long,
+        tracker: LiveLocationSampleValidator.TargetPublishTracker
+    ): Long? {
+        val capturedAtIso = LiveLocationSampleValidator.formatIsoTimestamp(publishTimestampMs)
+        val payload = sample.toLiveSharePayload(capturedAtIso)
+        val (url, key, initialAccessToken) = synchronized(lock) {
+            Triple(supabaseUrlValue, publishableKeyValue, accessTokenValue)
         }
-    }
-
-    private fun publishOnce(sessionId: String, measurement: NativeLocationMeasurement): Int =
-        publishHttp(sessionId, measurement, currentAccessToken())
-
-    private fun publishHttp(
-        sessionId: String,
-        measurement: NativeLocationMeasurement,
-        token: String
-    ): Int {
-        val endpoint = "${supabaseUrl.trimEnd('/')}/rest/v1/rpc/publish_live_location"
-        val body = JSONObject()
-            .put("session_id", sessionId)
-            .put("latitude", measurement.latitude)
-            .put("longitude", measurement.longitude)
-            .put("accuracy_m", measurement.accuracyMeters.takeIf { it.isFinite() } ?: JSONObject.NULL)
-            .put("heading", measurement.bearingDegrees?.takeIf { it.isFinite() } ?: JSONObject.NULL)
-            .put("speed", measurement.speedMps?.takeIf { it.isFinite() } ?: JSONObject.NULL)
-            .put("captured_at", formatCapturedAt(measurement.capturedAtMs))
-        val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 10_000
-            readTimeout = 10_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("apikey", publishableKey)
-            setRequestProperty("Authorization", "Bearer $token")
-        }
-        return try {
-            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            val status = connection.responseCode
-            (if (status in 200..299) connection.inputStream else connection.errorStream)?.use {
-                while (it.read() != -1) Unit
-            }
-            status
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private fun refreshAccessToken(): Boolean {
-        val currentRefreshToken = synchronized(lock) { refreshTokenValue }
-        if (currentRefreshToken.isBlank()) return false
-        val endpoint = "${supabaseUrl.trimEnd('/')}/auth/v1/token?grant_type=refresh_token"
-        val body = JSONObject().put("refresh_token", currentRefreshToken)
-        val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 10_000
-            readTimeout = 10_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("apikey", publishableKey)
-        }
-        return try {
-            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            if (connection.responseCode !in 200..299) return false
-            val response = connection.inputStream.bufferedReader().use { it.readText() }
-            val json = JSONObject(response)
-            val newAccessToken = json.optString("access_token")
-            val newRefreshToken = json.optString("refresh_token")
-            if (newAccessToken.isBlank() || newRefreshToken.isBlank()) return false
+        if (url.isBlank() || key.isBlank() || initialAccessToken.isBlank()) {
             synchronized(lock) {
-                accessTokenValue = newAccessToken
-                refreshTokenValue = newRefreshToken
+                if (sessionId in chatSessionIdsValue) {
+                    chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                    chatError = "Sign in again to continue sharing your location."
+                }
             }
-            onTokensRotated(newAccessToken, newRefreshToken)
-            true
-        } catch (failure: Exception) {
-            Log.w(TAG, "Supabase token refresh failed: ${failure.javaClass.simpleName}")
-            false
-        } finally {
-            connection.disconnect()
+            return null
+        }
+
+        var outcome = transport.publishChatLocation(url, key, initialAccessToken, sessionId, payload)
+        if (outcome.isUnauthorized) {
+            when (val refresh = refreshAccessTokenIfNeeded(initialAccessToken)) {
+                is RefreshAttemptResult.Refreshed -> {
+                    outcome = transport.publishChatLocation(url, key, refresh.accessToken, sessionId, payload)
+                }
+                RefreshAttemptResult.InvalidGrant -> {
+                    synchronized(lock) {
+                        if (sessionId in chatSessionIdsValue) {
+                            chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                            chatError = formatUserFacingPublishError(outcome, isFamily = false)
+                        }
+                    }
+                    return null
+                }
+                RefreshAttemptResult.TransientFailure -> Unit
+            }
+        }
+
+        val afterMono = toMonotonicMs(elapsedNanosClock(), clockMs())
+        return if (outcome.isSuccess) {
+            synchronized(lock) {
+                tracker.recordSuccess(sample, publishTimestampMs, afterMono)
+                if (sessionId in chatSessionIdsValue) {
+                    chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_SUCCEEDED
+                    chatLastPublishedAt = capturedAtIso
+                    chatError = null
+                }
+            }
+            null
+        } else {
+            val terminalRevocation = isTerminalChatRevocation(outcome)
+            logger(
+                "Chat live-share RPC failed for session '$sessionId': status=${outcome.httpStatus}, code=${outcome.errorCode}, kind=${outcome.failureKind}, terminal=$terminalRevocation",
+                null
+            )
+            synchronized(lock) {
+                if (terminalRevocation) {
+                    revokedChatSessionIds.add(sessionId)
+                }
+                if (sessionId in chatSessionIdsValue) {
+                    chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                    chatError = formatUserFacingPublishError(outcome, isFamily = false)
+                }
+            }
+            if (terminalRevocation) {
+                onChatSessionRevoked(sessionId)
+                null
+            } else {
+                val backoffMs = if (outcome.isTransient || outcome.isUnauthorized) {
+                    tracker.recordTransientFailure(afterMono)
+                } else {
+                    tracker.recordTransientFailure(afterMono).coerceAtLeast(15_000L)
+                }
+                backoffMs
+            }
         }
     }
 
-    private fun formatCapturedAt(timestampMs: Long): String =
-        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }.format(Date(timestampMs))
+    private suspend fun executeFamilyPublish(
+        sample: LiveLocationSampleValidator.ValidatedLiveSample,
+        publishTimestampMs: Long
+    ): Long? {
+        val capturedAtIso = LiveLocationSampleValidator.formatIsoTimestamp(publishTimestampMs)
+        val payload = sample.toLiveSharePayload(capturedAtIso)
+        val (url, key, initialAccessToken) = synchronized(lock) {
+            Triple(supabaseUrlValue, publishableKeyValue, accessTokenValue)
+        }
+        if (url.isBlank() || key.isBlank() || initialAccessToken.isBlank()) {
+            synchronized(lock) {
+                if (familyEnabledValue) {
+                    familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                    familyError = "Sign in again to continue updating your Family location."
+                }
+            }
+            return null
+        }
 
-    private fun currentAccessToken(): String = synchronized(lock) { accessTokenValue }
+        var outcome = transport.publishFamilyLocation(url, key, initialAccessToken, payload)
+        if (outcome.isUnauthorized) {
+            when (val refresh = refreshAccessTokenIfNeeded(initialAccessToken)) {
+                is RefreshAttemptResult.Refreshed -> {
+                    outcome = transport.publishFamilyLocation(url, key, refresh.accessToken, payload)
+                }
+                RefreshAttemptResult.InvalidGrant -> {
+                    synchronized(lock) {
+                        if (familyEnabledValue) {
+                            familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                            familyError = formatUserFacingPublishError(outcome, isFamily = true)
+                        }
+                    }
+                    return null
+                }
+                RefreshAttemptResult.TransientFailure -> Unit
+            }
+        }
 
-    override fun onAvailabilityChanged(status: LocationAvailabilityStatus) = Unit
-    override fun onError(error: LocationEngineError) {
-        Log.w(TAG, "Fused location observer error: ${error.message}")
+        val afterMono = toMonotonicMs(elapsedNanosClock(), clockMs())
+        return if (outcome.isSuccess) {
+            synchronized(lock) {
+                familyTracker.recordSuccess(sample, publishTimestampMs, afterMono)
+                if (familyEnabledValue) {
+                    familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_SUCCEEDED
+                    familyLastPublishedAt = capturedAtIso
+                    familyError = null
+                }
+            }
+            null
+        } else {
+            val terminalRevocation = isTerminalFamilyRevocation(outcome)
+            logger(
+                "Family live-share RPC failed: status=${outcome.httpStatus}, code=${outcome.errorCode}, kind=${outcome.failureKind}, terminal=$terminalRevocation",
+                null
+            )
+            synchronized(lock) {
+                if (terminalRevocation) {
+                    familyRevoked = true
+                }
+                if (familyEnabledValue) {
+                    familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                    familyError = formatUserFacingPublishError(outcome, isFamily = true)
+                }
+            }
+            if (terminalRevocation) {
+                onFamilyAuthorizationRevoked()
+                null
+            } else {
+                val backoffMs = if (outcome.isTransient || outcome.isUnauthorized) {
+                    familyTracker.recordTransientFailure(afterMono)
+                } else {
+                    familyTracker.recordTransientFailure(afterMono).coerceAtLeast(15_000L)
+                }
+                backoffMs
+            }
+        }
+    }
+
+    private suspend fun refreshAccessTokenIfNeeded(failedToken: String): RefreshAttemptResult {
+        var notifySessionRevoked = false
+        val result = refreshMutex.withLock {
+            val isAlreadyRevoked = synchronized(lock) { authRevoked }
+            if (isAlreadyRevoked) {
+                return@withLock RefreshAttemptResult.InvalidGrant
+            }
+            val latestToken = synchronized(lock) { accessTokenValue }
+            if (latestToken != failedToken && latestToken.isNotBlank()) {
+                return@withLock RefreshAttemptResult.Refreshed(latestToken)
+            }
+            val (url, key, currentRefresh) = synchronized(lock) {
+                Triple(supabaseUrlValue, publishableKeyValue, refreshTokenValue)
+            }
+            if (url.isBlank() || key.isBlank() || currentRefresh.isBlank()) {
+                return@withLock RefreshAttemptResult.TransientFailure
+            }
+            when (val refreshed = transport.refreshSessionTokens(url, key, currentRefresh)) {
+                is TokenRefreshOutcome.Success -> {
+                    synchronized(lock) {
+                        accessTokenValue = refreshed.accessToken
+                        refreshTokenValue = refreshed.refreshToken
+                        authRevoked = false
+                    }
+                    onTokensRotated(refreshed.accessToken, refreshed.refreshToken)
+                    NativeLiveShareStatusRegistry.emitRotatedCredentials(
+                        accessToken = refreshed.accessToken,
+                        refreshToken = refreshed.refreshToken
+                    )
+                    RefreshAttemptResult.Refreshed(refreshed.accessToken)
+                }
+                is TokenRefreshOutcome.InvalidGrant -> {
+                    logger(
+                        "Supabase refresh token permanently rejected during background live sharing: status=${refreshed.httpStatus}",
+                        null
+                    )
+                    synchronized(lock) {
+                        if (!authRevoked) {
+                            authRevoked = true
+                            notifySessionRevoked = true
+                        }
+                    }
+                    RefreshAttemptResult.InvalidGrant
+                }
+                is TokenRefreshOutcome.TransientError -> {
+                    logger(
+                        "Supabase token refresh failed transiently during background live sharing: status=${refreshed.httpStatus}",
+                        null
+                    )
+                    RefreshAttemptResult.TransientFailure
+                }
+            }
+        }
+        if (notifySessionRevoked) {
+            onSessionAuthRevoked()
+        }
+        return result
+    }
+
+    private fun emitStatus() {
+        val snapshot = synchronized(lock) {
+            val next = buildStatusLocked()
+            if (next == lastEmittedSnapshot) return
+            lastEmittedSnapshot = next
+            next
+        }
+        onStatusChanged(snapshot)
+    }
+
+    private fun emitStatusLockedSnapshot() {
+        val snapshot = synchronized(lock) {
+            buildStatusLocked().also { lastEmittedSnapshot = it }
+        }
+        onStatusChanged(snapshot)
+    }
+
+    private fun buildStatusLocked(): LiveShareStatusSnapshot {
+        return LiveShareStatusSnapshot(
+            gpsStage = gpsStage,
+            gpsError = gpsError,
+            locationAvailable = locationAvailable,
+            chatSessionCount = chatSessionIdsValue.size,
+            chatPublishStage = chatPublishStage,
+            chatLastPublishedAt = chatLastPublishedAt,
+            chatError = chatError,
+            familyEnabled = familyEnabledValue,
+            familyPublishStage = familyPublishStage,
+            familyLastPublishedAt = familyLastPublishedAt,
+            familyError = familyError
+        )
     }
 
     override fun close() {
-        closed = true
+        val resetSnapshot: LiveShareStatusSnapshot
         synchronized(lock) {
-            latestMeasurement = null
-            sessionIdsValue = emptySet()
+            if (closed) return
+            closed = true
+            latestValidatedSample = null
+            chatSessionIdsValue = emptySet()
+            familyEnabledValue = false
+            chatTrackers.clear()
+            gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
+            gpsError = null
+            chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
+            chatError = null
+            familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
+            familyError = null
+            worker?.cancel()
+            worker = null
+            wakeupJob?.cancel()
+            wakeupJob = null
+            resetSnapshot = buildStatusLocked()
+            lastEmittedSnapshot = resetSnapshot
         }
-        worker?.cancel()
+        onStatusChanged(resetSnapshot)
     }
+
+    private sealed class RefreshAttemptResult {
+        data class Refreshed(val accessToken: String) : RefreshAttemptResult()
+        object InvalidGrant : RefreshAttemptResult()
+        object TransientFailure : RefreshAttemptResult()
+    }
+
+    private data class DrainInput(
+        val sequence: Long,
+        val targetVersion: Long,
+        val sample: LiveLocationSampleValidator.ValidatedLiveSample?,
+        val chatSessions: List<String>,
+        val familyEnabled: Boolean
+    )
 
     companion object {
         private const val TAG = "WaylineLiveShare"
-        private const val MAX_SAMPLE_AGE_MS = 120_000L
-        private const val MAX_FUTURE_TOLERANCE_MS = 30_000L
+        const val CHAT_PUBLISH_INTERVAL_MS = 5_000L
+        const val FAMILY_PUBLISH_INTERVAL_MS = 8_000L
+
+        internal fun isTerminalChatRevocation(outcome: LiveLocationPublishOutcome): Boolean {
+            if (outcome.httpStatus == 404 || outcome.errorCode == "P0002" || outcome.errorCode == "P0001") {
+                return true
+            }
+            if (outcome.httpStatus == 403 || outcome.errorCode == "42501") {
+                val msg = outcome.errorMessage.orEmpty()
+                return !msg.contains("captured before", ignoreCase = true)
+            }
+            return false
+        }
+
+        internal fun isTerminalFamilyRevocation(outcome: LiveLocationPublishOutcome): Boolean {
+            return outcome.httpStatus == 403 || outcome.errorCode == "42501"
+        }
+
+        private fun toMonotonicMs(elapsedNanos: Long, fallbackWallMs: Long): Long {
+            return if (elapsedNanos > 0L) elapsedNanos / 1_000_000L else fallbackWallMs
+        }
+
+        private fun LiveLocationSampleValidator.ValidatedLiveSample.toLiveSharePayload(
+            capturedAtIso: String
+        ): LiveSharePayload {
+            return LiveSharePayload(
+                latitude = measurement.latitude,
+                longitude = measurement.longitude,
+                accuracyMeters = measurement.accuracyMeters.takeIf { it.isFinite() },
+                headingDegrees = measurement.bearingDegrees?.takeIf { it.isFinite() },
+                speedMps = measurement.speedMps?.takeIf { it.isFinite() },
+                capturedAtIso = capturedAtIso
+            )
+        }
+
+        private fun formatUserFacingPublishError(
+            outcome: LiveLocationPublishOutcome,
+            isFamily: Boolean
+        ): String {
+            if (outcome.isUnauthorized) {
+                return if (isFamily) {
+                    "Session expired. Reopen ChaTrack to resume Family location updates."
+                } else {
+                    "Session expired. Reopen ChaTrack to resume live location sharing."
+                }
+            }
+            if (outcome.httpStatus == 403 || outcome.httpStatus == 404) {
+                return outcome.errorMessage?.takeIf { it.isNotBlank() }
+                    ?: if (isFamily) {
+                        "Family location sharing is no longer active or authorized."
+                    } else {
+                        "This live location session is no longer active."
+                    }
+            }
+            if (outcome.httpStatus == 0) {
+                return if (isFamily) {
+                    "Offline — Family location updates will resume when connection returns."
+                } else {
+                    "Offline — live location updates will resume when connection returns."
+                }
+            }
+            return outcome.errorMessage?.takeIf { it.isNotBlank() }
+                ?: "Temporary server error (HTTP ${outcome.httpStatus}). Retrying automatically."
+        }
     }
 }

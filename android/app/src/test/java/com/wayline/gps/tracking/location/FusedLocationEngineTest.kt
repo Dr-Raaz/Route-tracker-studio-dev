@@ -1,5 +1,7 @@
 package com.wayline.gps.tracking.location
 
+import com.google.android.gms.location.Granularity
+import com.google.android.gms.location.Priority
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -320,6 +322,225 @@ class FusedLocationEngineTest {
         assertEquals(1, gateway.registerCount)
     }
 
+    @Test
+    fun multiConsumerAcquisitionReconcilesConfigInPlaceAndReleasesIncrementally() = runTest {
+        val gateway = FakeLocationClientGateway()
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = FixedPermissionChecker(granted = true),
+            settingsInspector = FixedSettingsInspector(enabled = true)
+        )
+
+        val familyConfig = LocationEngineConfig(
+            intervalMillis = 8_000L,
+            minUpdateIntervalMillis = 4_000L,
+            minUpdateDistanceMeters = 0f,
+            priority = Priority.PRIORITY_HIGH_ACCURACY,
+            granularity = Granularity.GRANULARITY_FINE
+        )
+        val chatConfig = LocationEngineConfig(
+            intervalMillis = 4_000L,
+            minUpdateIntervalMillis = 2_000L,
+            minUpdateDistanceMeters = 0f,
+            priority = Priority.PRIORITY_HIGH_ACCURACY,
+            granularity = Granularity.GRANULARITY_FINE
+        )
+        val routeConfig = LocationEngineConfig(
+            intervalMillis = 5_000L,
+            minUpdateIntervalMillis = 2_500L,
+            minUpdateDistanceMeters = 10f,
+            priority = Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+            granularity = Granularity.GRANULARITY_COARSE
+        )
+
+        // 1. Family acquires first -> registers single Fused callback
+        assertTrue(engine.acquireConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE, familyConfig) is LocationEngineStartResult.Started)
+        assertEquals(1, gateway.registerCount)
+        assertEquals(0, gateway.updateConfigCount)
+        assertEquals(8_000L, gateway.lastConfig?.intervalMillis)
+
+        // 2. Chat acquires tighter 4s config -> updates in-place without unregistering
+        assertTrue(engine.acquireConsumer(TrackingConsumerId.CHAT_LIVE_SHARE, chatConfig) is LocationEngineStartResult.Started)
+        assertEquals(1, gateway.registerCount)
+        assertEquals(1, gateway.updateConfigCount)
+        assertEquals(0, gateway.unregisterCount)
+        assertEquals(4_000L, gateway.lastConfig?.intervalMillis)
+        assertEquals(2_000L, gateway.lastConfig?.minUpdateIntervalMillis)
+
+        // 3. Route acquires looser config -> merged config stays strictest, no redundant updateConfig call
+        assertTrue(engine.acquireConsumer(TrackingConsumerId.ROUTE_RECORDING, routeConfig) is LocationEngineStartResult.Started)
+        assertEquals(1, gateway.registerCount)
+        assertEquals(1, gateway.updateConfigCount)
+        assertEquals(0f, gateway.lastConfig?.minUpdateDistanceMeters ?: -1f, 0.001f)
+        assertEquals(Priority.PRIORITY_HIGH_ACCURACY, gateway.lastConfig?.priority)
+        assertEquals(Granularity.GRANULARITY_FINE, gateway.lastConfig?.granularity)
+
+        // 4. Releasing Chat relaxes merged interval in-place to 5s (Route + Family strictest fields preserved)
+        engine.releaseConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
+        assertEquals(2, gateway.updateConfigCount)
+        assertEquals(0, gateway.unregisterCount)
+        assertEquals(5_000L, gateway.lastConfig?.intervalMillis)
+        assertEquals(0f, gateway.lastConfig?.minUpdateDistanceMeters ?: -1f, 0.001f)
+        assertEquals(Priority.PRIORITY_HIGH_ACCURACY, gateway.lastConfig?.priority)
+
+        // 5. Releasing Route relaxes merged interval in-place to 8s (Family)
+        engine.releaseConsumer(TrackingConsumerId.ROUTE_RECORDING)
+        assertEquals(3, gateway.updateConfigCount)
+        assertEquals(0, gateway.unregisterCount)
+        assertEquals(8_000L, gateway.lastConfig?.intervalMillis)
+
+        // 6. Releasing last consumer unregisters underlying subscription cleanly
+        engine.releaseConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE)
+        assertEquals(1, gateway.unregisterCount)
+        assertFalse(engine.isActive())
+        assertTrue(engine.getActiveConsumerIds().isEmpty())
+    }
+
+    @Test
+    fun runtimePermissionRevocationClearsAllAcquiredConsumers() = runTest {
+        val gateway = FakeLocationClientGateway()
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = FixedPermissionChecker(granted = true),
+            settingsInspector = FixedSettingsInspector(enabled = true)
+        )
+        val observerErrors = mutableListOf<LocationEngineError>()
+        engine.addListener(object : LocationEngineListener {
+            override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {}
+            override fun onError(error: LocationEngineError) {
+                observerErrors.add(error)
+            }
+        })
+
+        assertTrue(engine.acquireConsumer(TrackingConsumerId.CHAT_LIVE_SHARE, LocationEngineConfig()) is LocationEngineStartResult.Started)
+        assertTrue(engine.acquireConsumer(TrackingConsumerId.ROUTE_RECORDING, LocationEngineConfig()) is LocationEngineStartResult.Started)
+        assertEquals(setOf(TrackingConsumerId.CHAT_LIVE_SHARE, TrackingConsumerId.ROUTE_RECORDING), engine.getActiveConsumerIds())
+
+        gateway.emitFailure(SecurityException("Permission revoked"))
+
+        assertEquals(1, gateway.unregisterCount)
+        assertTrue(engine.getActiveConsumerIds().isEmpty())
+        assertEquals(LocationEngineState.ERROR, engine.getState())
+        assertTrue(observerErrors.single() is LocationEngineError.PermissionDenied)
+    }
+
+    @Test
+    fun playServicesPriorityAndGranularityConstantsOrderAndMergeSelectsStrictestAllFields() {
+        // Prove numeric ordering of Play Services Priority & Granularity constants used by LocationEngineConfig.merge()
+        assertTrue(Priority.PRIORITY_HIGH_ACCURACY < Priority.PRIORITY_BALANCED_POWER_ACCURACY)
+        assertTrue(Priority.PRIORITY_BALANCED_POWER_ACCURACY < Priority.PRIORITY_LOW_POWER)
+        assertTrue(Priority.PRIORITY_LOW_POWER < Priority.PRIORITY_PASSIVE)
+
+        assertTrue(Granularity.GRANULARITY_FINE > Granularity.GRANULARITY_COARSE)
+        assertTrue(Granularity.GRANULARITY_FINE > Granularity.GRANULARITY_PERMISSION_LEVEL)
+        assertTrue(Granularity.GRANULARITY_COARSE > Granularity.GRANULARITY_PERMISSION_LEVEL)
+
+        // Asymmetric configs: tight interval in one config forces minUpdateIntervalMillis clamping
+        val tightIntervalLooseAccuracy = LocationEngineConfig(
+            intervalMillis = 1_500L,
+            minUpdateIntervalMillis = 1_500L,
+            maxUpdateDelayMillis = 5_000L,
+            minUpdateDistanceMeters = 12f,
+            priority = Priority.PRIORITY_LOW_POWER,
+            waitForAccurateLocation = false,
+            granularity = Granularity.GRANULARITY_PERMISSION_LEVEL
+        )
+        val looseIntervalStrictAccuracy = LocationEngineConfig(
+            intervalMillis = 10_000L,
+            minUpdateIntervalMillis = 3_000L,
+            maxUpdateDelayMillis = 1_000L,
+            minUpdateDistanceMeters = 0f,
+            priority = Priority.PRIORITY_HIGH_ACCURACY,
+            waitForAccurateLocation = true,
+            granularity = Granularity.GRANULARITY_FINE
+        )
+        val passiveBackground = LocationEngineConfig(
+            intervalMillis = 20_000L,
+            minUpdateIntervalMillis = 2_000L,
+            maxUpdateDelayMillis = 0L,
+            minUpdateDistanceMeters = 25f,
+            priority = Priority.PRIORITY_PASSIVE,
+            waitForAccurateLocation = false,
+            granularity = Granularity.GRANULARITY_COARSE
+        )
+
+        val merged = LocationEngineConfig.merge(
+            listOf(tightIntervalLooseAccuracy, looseIntervalStrictAccuracy, passiveBackground)
+        )
+        assertEquals(1_500L, merged.intervalMillis)
+        assertEquals(1_500L, merged.minUpdateIntervalMillis)
+        assertEquals(0L, merged.maxUpdateDelayMillis)
+        assertEquals(0f, merged.minUpdateDistanceMeters, 0.001f)
+        assertEquals(Priority.PRIORITY_HIGH_ACCURACY, merged.priority)
+        assertTrue(merged.waitForAccurateLocation)
+        assertEquals(Granularity.GRANULARITY_FINE, merged.granularity)
+    }
+
+    @Test
+    fun reconcilesAllSevenNonEmptyConsumerCombinationsOfRouteChatAndFamily() = runTest {
+        val consumerConfigs = mapOf(
+            TrackingConsumerId.ROUTE_RECORDING to LocationEngineConfig(
+                intervalMillis = 5_000L,
+                minUpdateIntervalMillis = 2_500L,
+                maxUpdateDelayMillis = 2_000L,
+                minUpdateDistanceMeters = 10f,
+                priority = Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+                waitForAccurateLocation = false,
+                granularity = Granularity.GRANULARITY_COARSE
+            ),
+            TrackingConsumerId.CHAT_LIVE_SHARE to LocationEngineConfig(
+                intervalMillis = 4_000L,
+                minUpdateIntervalMillis = 2_000L,
+                maxUpdateDelayMillis = 0L,
+                minUpdateDistanceMeters = 0f,
+                priority = Priority.PRIORITY_HIGH_ACCURACY,
+                waitForAccurateLocation = true,
+                granularity = Granularity.GRANULARITY_FINE
+            ),
+            TrackingConsumerId.FAMILY_LIVE_SHARE to LocationEngineConfig(
+                intervalMillis = 8_000L,
+                minUpdateIntervalMillis = 4_000L,
+                maxUpdateDelayMillis = 4_000L,
+                minUpdateDistanceMeters = 5f,
+                priority = Priority.PRIORITY_HIGH_ACCURACY,
+                waitForAccurateLocation = false,
+                granularity = Granularity.GRANULARITY_FINE
+            )
+        )
+
+        val allIds = listOf(
+            TrackingConsumerId.ROUTE_RECORDING,
+            TrackingConsumerId.CHAT_LIVE_SHARE,
+            TrackingConsumerId.FAMILY_LIVE_SHARE
+        )
+
+        // Verify all 2^3 - 1 = 7 non-empty subsets of {Route, Chat, Family}
+        for (mask in 1..7) {
+            val gateway = FakeLocationClientGateway()
+            val engine = FusedLocationEngine(
+                clientGateway = gateway,
+                permissionChecker = FixedPermissionChecker(granted = true),
+                settingsInspector = FixedSettingsInspector(enabled = true)
+            )
+            val activeIds = allIds.filterIndexed { index, _ -> (mask and (1 shl index)) != 0 }
+            activeIds.forEach { consumerId ->
+                val result = engine.acquireConsumer(consumerId, consumerConfigs.getValue(consumerId))
+                assertTrue("Expected Started for mask=$mask, consumer=$consumerId", result is LocationEngineStartResult.Started)
+            }
+
+            val expectedMerged = LocationEngineConfig.merge(activeIds.map { consumerConfigs.getValue(it) })
+            assertEquals("Active set mismatch for mask=$mask", activeIds.toSet(), engine.getActiveConsumerIds())
+            assertEquals("Merged config mismatch for mask=$mask", expectedMerged, gateway.lastConfig)
+            assertEquals(1, gateway.registerCount)
+
+            activeIds.forEach { consumerId ->
+                engine.releaseConsumer(consumerId)
+            }
+            assertEquals(1, gateway.unregisterCount)
+            assertFalse(engine.isActive())
+        }
+    }
+
     private class FixedPermissionChecker(var granted: Boolean) : LocationPermissionChecker {
         override fun hasLocationPermission(): Boolean = granted
     }
@@ -334,6 +555,7 @@ class FusedLocationEngineTest {
     ) : LocationClientGateway {
         var registerCount = 0
         var unregisterCount = 0
+        var updateConfigCount = 0
         var lastConfig: LocationEngineConfig? = null
         private var onLocationsCb: ((List<NativeLocationMeasurement>) -> Unit)? = null
         private var onAvailabilityCb: ((Boolean) -> Unit)? = null
@@ -354,6 +576,12 @@ class FusedLocationEngineTest {
             onFailureCb = onFailure
             return Result.success(
                 object : LocationClientSubscription {
+                    override suspend fun updateConfig(config: LocationEngineConfig): Result<Unit> {
+                        updateConfigCount += 1
+                        lastConfig = config
+                        return Result.success(Unit)
+                    }
+
                     override fun unregister() {
                         unregisterCount += 1
                     }

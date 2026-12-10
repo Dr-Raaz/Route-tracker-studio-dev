@@ -18,19 +18,25 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.wayline.gps.tracking.db.TrackingRepository
+import com.wayline.gps.tracking.location.AndroidLocationPermissionChecker
 import com.wayline.gps.tracking.location.AndroidLocationSettingsInspector
+import com.wayline.gps.tracking.service.LiveShareStatusSnapshot
+import com.wayline.gps.tracking.service.NativeLiveShareCredentialStore
+import com.wayline.gps.tracking.service.NativeLiveShareStatusRegistry
 import com.wayline.gps.tracking.service.SharedPreferencesTrackingConfigStore
 import com.wayline.gps.tracking.service.TrackingConfigStore
 import com.wayline.gps.tracking.service.TrackingLifecycleCoordinator
 import com.wayline.gps.tracking.service.TrackingServiceLauncher
 import com.wayline.gps.tracking.service.TrackingServiceStateRegistry
-import com.wayline.gps.tracking.service.NativeLiveShareCredentialStore
+import com.wayline.gps.tracking.service.WaylineLocationForegroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONException
@@ -76,12 +82,16 @@ open class WaylineTrackingPlugin : Plugin() {
     @Volatile
     private var clockMsOverride: (() -> Long)? = null
     private var pluginIoScope: CoroutineScope? = null
+    private var liveShareStatusJob: Job? = null
+    private var liveShareTokenJob: Job? = null
     @Volatile
     private var isPluginDestroyed: Boolean = false
 
     override fun load() {
         super.load()
         isPluginDestroyed = false
+        liveShareStatusJob?.cancel()
+        liveShareTokenJob?.cancel()
         pluginIoScope?.cancel()
         pluginIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -92,6 +102,45 @@ open class WaylineTrackingPlugin : Plugin() {
         }
 
         initializeStateObserver(Dispatchers.Main.immediate)
+        startLiveShareObservers()
+    }
+
+    private fun startLiveShareObservers() {
+        val scope = pluginIoScope ?: return
+        liveShareStatusJob?.cancel()
+        liveShareStatusJob = scope.launch {
+            var lastEmitted: LiveShareStatusSnapshot? = null
+            NativeLiveShareStatusRegistry.status
+                .distinctUntilChanged()
+                .collect { snapshot ->
+                    if (lastEmitted == null) {
+                        lastEmitted = snapshot
+                        return@collect
+                    }
+                    lastEmitted = snapshot
+                    dispatchToPluginExecutor {
+                        if (!isPluginDestroyed && hasListeners(WaylineTrackingBridgeMapper.EVENT_LIVE_SHARE_STATUS_CHANGED)) {
+                            notifyListeners(
+                                WaylineTrackingBridgeMapper.EVENT_LIVE_SHARE_STATUS_CHANGED,
+                                WaylineTrackingJsonAdapter.mapToJSObject(snapshot.toWireMap())
+                            )
+                        }
+                    }
+                }
+        }
+        liveShareTokenJob?.cancel()
+        liveShareTokenJob = scope.launch {
+            NativeLiveShareStatusRegistry.rotatedCredentials.collect { rotated ->
+                dispatchToPluginExecutor {
+                    if (!isPluginDestroyed && hasListeners(WaylineTrackingBridgeMapper.EVENT_LIVE_SHARE_CREDENTIALS_ROTATED)) {
+                        notifyListeners(
+                            WaylineTrackingBridgeMapper.EVENT_LIVE_SHARE_CREDENTIALS_ROTATED,
+                            WaylineTrackingJsonAdapter.mapToJSObject(rotated.toWireMap())
+                        )
+                    }
+                }
+            }
+        }
     }
 
     protected open fun getTrackingRepository(): TrackingRepository {
@@ -295,28 +344,162 @@ open class WaylineTrackingPlugin : Plugin() {
             call.reject("Supabase session and at least one active share session are required.", "INVALID_LIVE_SHARE_REQUEST")
             return
         }
-        if (!AndroidLocationSettingsInspector(context.applicationContext).isLocationEnabled()) {
+        val appContext = context.applicationContext
+        if (!AndroidLocationSettingsInspector(appContext).isLocationEnabled()) {
             call.reject("Device location services are turned off. Enable Location in system settings.", "LOCATION_SERVICES_DISABLED")
             return
         }
-        val appContext = context.applicationContext
-        if (!com.wayline.gps.tracking.location.AndroidLocationPermissionChecker(appContext).hasLocationPermission()) {
+        if (!AndroidLocationPermissionChecker(appContext).hasLocationPermission()) {
             call.reject("Location permission is required for background sharing.", WaylineTrackingBridgeMapper.ERROR_PERMISSION_MISSING)
             return
         }
         try {
-            NativeLiveShareCredentialStore.save(
+            NativeLiveShareCredentialStore.saveChatSharing(
                 appContext,
-                NativeLiveShareCredentialStore.Credentials(url, key, accessToken, refreshToken, sessionIds)
+                url,
+                key,
+                accessToken,
+                refreshToken,
+                sessionIds
             )
-            val serviceIntent = android.content.Intent(appContext, com.wayline.gps.tracking.service.WaylineLocationForegroundService::class.java).apply {
-                action = com.wayline.gps.tracking.service.WaylineLocationForegroundService.ACTION_START_LIVE_SHARING
+            WaylineLocationForegroundService.markServiceStartDispatched(true)
+            val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                action = WaylineLocationForegroundService.ACTION_START_LIVE_SHARING
+                putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
             }
             ContextCompat.startForegroundService(appContext, serviceIntent)
             call.resolve(JSObject().put("started", true).put("sessionCount", sessionIds.size))
         } catch (failure: Throwable) {
-            NativeLiveShareCredentialStore.clear(appContext)
+            WaylineLocationForegroundService.markServiceStartDispatched(false)
+            NativeLiveShareCredentialStore.clearChatSharing(appContext)
             call.reject(failure.message ?: "Could not start native background location sharing.", "LIVE_SHARE_START_FAILED")
+        }
+    }
+
+    @PluginMethod
+    fun stopLiveSharing(call: PluginCall) {
+        val appContext = context.applicationContext
+        try {
+            NativeLiveShareCredentialStore.clearChatSharing(appContext)
+            if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
+                val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                    action = WaylineLocationForegroundService.ACTION_STOP_LIVE_SHARING
+                    putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+                }
+                runCatching { appContext.startService(serviceIntent) }
+            }
+            call.resolve(JSObject().put("stopped", true))
+        } catch (failure: Throwable) {
+            call.reject(failure.message ?: "Could not stop native background location sharing.", "LIVE_SHARE_STOP_FAILED")
+        }
+    }
+
+    @PluginMethod
+    fun startFamilyLiveSharing(call: PluginCall) {
+        if (isPluginDestroyed) {
+            call.reject("WaylineTracking plugin is no longer active.", WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE)
+            return
+        }
+        val url = call.getString("supabaseUrl")?.trim().orEmpty()
+        val key = call.getString("publishableKey")?.trim().orEmpty()
+        val accessToken = call.getString("accessToken")?.trim().orEmpty()
+        val refreshToken = call.getString("refreshToken")?.trim().orEmpty()
+        if (url.isBlank() || key.isBlank() || accessToken.isBlank() || refreshToken.isBlank()) {
+            call.reject("Supabase session credentials are required for Family location sharing.", "INVALID_LIVE_SHARE_REQUEST")
+            return
+        }
+        val appContext = context.applicationContext
+        if (!AndroidLocationSettingsInspector(appContext).isLocationEnabled()) {
+            call.reject("Device location services are turned off. Enable Location in system settings.", "LOCATION_SERVICES_DISABLED")
+            return
+        }
+        if (!AndroidLocationPermissionChecker(appContext).hasLocationPermission()) {
+            call.reject("Location permission is required for Family background sharing.", WaylineTrackingBridgeMapper.ERROR_PERMISSION_MISSING)
+            return
+        }
+        try {
+            NativeLiveShareCredentialStore.saveFamilySharing(
+                appContext,
+                url,
+                key,
+                accessToken,
+                refreshToken
+            )
+            WaylineLocationForegroundService.markServiceStartDispatched(true)
+            val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                action = WaylineLocationForegroundService.ACTION_START_FAMILY_SHARING
+                putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+            }
+            ContextCompat.startForegroundService(appContext, serviceIntent)
+            call.resolve(JSObject().put("started", true))
+        } catch (failure: Throwable) {
+            WaylineLocationForegroundService.markServiceStartDispatched(false)
+            NativeLiveShareCredentialStore.clearFamilySharing(appContext)
+            call.reject(failure.message ?: "Could not start native Family location sharing.", "LIVE_SHARE_START_FAILED")
+        }
+    }
+
+    @PluginMethod
+    fun stopFamilyLiveSharing(call: PluginCall) {
+        val appContext = context.applicationContext
+        try {
+            NativeLiveShareCredentialStore.clearFamilySharing(appContext)
+            if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
+                val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                    action = WaylineLocationForegroundService.ACTION_STOP_FAMILY_SHARING
+                    putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+                }
+                runCatching { appContext.startService(serviceIntent) }
+            }
+            call.resolve(JSObject().put("stopped", true))
+        } catch (failure: Throwable) {
+            call.reject(failure.message ?: "Could not stop native Family location sharing.", "LIVE_SHARE_STOP_FAILED")
+        }
+    }
+
+    @PluginMethod
+    fun updateLiveSharingAuth(call: PluginCall) {
+        val accessToken = call.getString("accessToken")?.trim().orEmpty()
+        val refreshToken = call.getString("refreshToken")?.trim().orEmpty()
+        val supabaseUrl = call.getString("supabaseUrl")?.trim()
+        val publishableKey = call.getString("publishableKey")?.trim()
+        if (accessToken.isBlank() || refreshToken.isBlank()) {
+            call.resolve(JSObject().put("updated", false))
+            return
+        }
+        val appContext = context.applicationContext
+        val updated = NativeLiveShareCredentialStore.updateAuthEnvelope(
+            appContext,
+            supabaseUrl,
+            publishableKey,
+            accessToken,
+            refreshToken
+        )
+        if (updated != null && WaylineLocationForegroundService.isServiceStartingOrRunning) {
+            val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                action = WaylineLocationForegroundService.ACTION_UPDATE_LIVE_SHARING_AUTH
+                putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+            }
+            runCatching { appContext.startService(serviceIntent) }
+        }
+        call.resolve(JSObject().put("updated", updated != null))
+    }
+
+    @PluginMethod
+    fun clearLiveSharingAuth(call: PluginCall) {
+        val appContext = context.applicationContext
+        try {
+            NativeLiveShareCredentialStore.clearAll(appContext)
+            if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
+                val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                    action = WaylineLocationForegroundService.ACTION_CLEAR_ALL_LIVE_SHARING
+                    putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+                }
+                runCatching { appContext.startService(serviceIntent) }
+            }
+            call.resolve(JSObject().put("cleared", true))
+        } catch (failure: Throwable) {
+            call.reject(failure.message ?: "Could not clear native live-sharing auth.", "LIVE_SHARE_STOP_FAILED")
         }
     }
 
@@ -336,17 +519,9 @@ open class WaylineTrackingPlugin : Plugin() {
     }
 
     @PluginMethod
-    fun stopLiveSharing(call: PluginCall) {
-        val appContext = context.applicationContext
-        try {
-            val serviceIntent = android.content.Intent(appContext, com.wayline.gps.tracking.service.WaylineLocationForegroundService::class.java).apply {
-                action = com.wayline.gps.tracking.service.WaylineLocationForegroundService.ACTION_STOP_LIVE_SHARING
-            }
-            appContext.startService(serviceIntent)
-            call.resolve(JSObject().put("stopped", true))
-        } catch (failure: Throwable) {
-            call.reject(failure.message ?: "Could not stop native background location sharing.", "LIVE_SHARE_STOP_FAILED")
-        }
+    fun getLiveSharingStatus(call: PluginCall) {
+        val snapshot = NativeLiveShareStatusRegistry.current()
+        call.resolve(WaylineTrackingJsonAdapter.mapToJSObject(snapshot.toWireMap()))
     }
 
     @PluginMethod
@@ -573,6 +748,10 @@ open class WaylineTrackingPlugin : Plugin() {
         }
         stateObserver?.destroy()
         stateObserver = null
+        liveShareStatusJob?.cancel()
+        liveShareStatusJob = null
+        liveShareTokenJob?.cancel()
+        liveShareTokenJob = null
         pluginIoScope?.cancel()
         pluginIoScope = null
         permissionLauncher = null

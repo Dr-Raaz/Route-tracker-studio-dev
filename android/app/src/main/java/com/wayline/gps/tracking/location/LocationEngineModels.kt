@@ -1,6 +1,17 @@
 package com.wayline.gps.tracking.location
 
+import com.google.android.gms.location.Granularity
 import com.google.android.gms.location.Priority
+
+/**
+ * Distinct, independent consumers that can share the single active FusedLocationProviderClient
+ * pipeline without merging their storage, authorization, or lifecycle semantics.
+ */
+enum class TrackingConsumerId {
+    ROUTE_RECORDING,
+    CHAT_LIVE_SHARE,
+    FAMILY_LIVE_SHARE
+}
 
 /**
  * Configuration for [FusedLocationEngine] requests.
@@ -13,7 +24,8 @@ data class LocationEngineConfig(
     val maxUpdateDelayMillis: Long = 0L,
     val minUpdateDistanceMeters: Float = DEFAULT_MIN_DISTANCE_METERS,
     val priority: Int = Priority.PRIORITY_HIGH_ACCURACY,
-    val waitForAccurateLocation: Boolean = false
+    val waitForAccurateLocation: Boolean = false,
+    val granularity: Int = defaultGranularityForPriority(priority)
 ) {
     fun validate(): LocationEngineConfig {
         require(intervalMillis > 0L) {
@@ -34,6 +46,9 @@ data class LocationEngineConfig(
         require(priority in SUPPORTED_PRIORITIES) {
             "Unsupported FusedLocation Priority value: $priority."
         }
+        require(granularity in SUPPORTED_GRANULARITIES) {
+            "Unsupported FusedLocation Granularity value: $granularity."
+        }
         return this
     }
 
@@ -48,6 +63,53 @@ data class LocationEngineConfig(
             Priority.PRIORITY_LOW_POWER,
             Priority.PRIORITY_PASSIVE
         )
+
+        val SUPPORTED_GRANULARITIES = setOf(
+            Granularity.GRANULARITY_PERMISSION_LEVEL,
+            Granularity.GRANULARITY_COARSE,
+            Granularity.GRANULARITY_FINE
+        )
+
+        fun defaultGranularityForPriority(priority: Int): Int {
+            return if (priority == Priority.PRIORITY_HIGH_ACCURACY) {
+                Granularity.GRANULARITY_FINE
+            } else {
+                Granularity.GRANULARITY_PERMISSION_LEVEL
+            }
+        }
+
+        /**
+         * Reconciles all active consumer configurations by choosing the strictest
+         * acquisition requirement across every dimension so no active feature is degraded.
+         */
+        fun merge(configs: Collection<LocationEngineConfig>): LocationEngineConfig {
+            require(configs.isNotEmpty()) {
+                "At least one LocationEngineConfig is required to merge."
+            }
+            val valid = configs.map { it.validate() }
+            val mergedInterval = valid.minOf { it.intervalMillis }
+            val mergedMinUpdateInterval = minOf(
+                valid.minOf { it.minUpdateIntervalMillis },
+                mergedInterval
+            )
+            val mergedMaxDelay = valid.minOf { it.maxUpdateDelayMillis }
+            val mergedMinDistance = valid.minOf { it.minUpdateDistanceMeters }
+            // Lower Play Services Priority constant = higher power/accuracy demand (100 < 102 < 104 < 105).
+            val mergedPriority = valid.minOf { it.priority }
+            val mergedWaitForAccurate = valid.any { it.waitForAccurateLocation }
+            // Higher Play Services Granularity constant = finer precision (2 FINE > 1 COARSE > 0 PERMISSION_LEVEL).
+            val mergedGranularity = valid.maxOf { it.granularity }
+
+            return LocationEngineConfig(
+                intervalMillis = mergedInterval,
+                minUpdateIntervalMillis = mergedMinUpdateInterval,
+                maxUpdateDelayMillis = mergedMaxDelay,
+                minUpdateDistanceMeters = mergedMinDistance,
+                priority = mergedPriority,
+                waitForAccurateLocation = mergedWaitForAccurate,
+                granularity = mergedGranularity
+            ).validate()
+        }
     }
 }
 

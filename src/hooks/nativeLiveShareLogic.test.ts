@@ -1,0 +1,378 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyNativeRotatedCredentialsToSupabase,
+  createSerializedAsyncQueue,
+  ensureNativeShareLocationPermission,
+  extractJwtClaims,
+  mapNativeStatusToChatDiagnostics,
+  mapNativeStatusToFamilyState,
+  resolveNativeSupabaseCredentials,
+  shouldAcceptIncomingJwt,
+  syncNativeCredentialsToSupabase,
+  syncSupabaseAuthEventToNative,
+} from './nativeLiveShareLogic';
+import type {
+  WaylineLiveShareStatusSnapshot,
+  WaylinePermissionStatus,
+} from '../services/gps/WaylineTrackingPlugin';
+
+function makeStatus(overrides: Partial<WaylineLiveShareStatusSnapshot> = {}): WaylineLiveShareStatusSnapshot {
+  return {
+    gpsStage: 'idle',
+    gpsError: null,
+    locationAvailable: true,
+    chatSessionCount: 0,
+    chatPublishStage: 'idle',
+    chatLastPublishedAt: null,
+    chatError: null,
+    familyEnabled: false,
+    familyPublishStage: 'idle',
+    familyLastPublishedAt: null,
+    familyError: null,
+    ...overrides,
+  };
+}
+
+function makePerm(overrides: Partial<WaylinePermissionStatus> = {}): WaylinePermissionStatus {
+  return {
+    fineLocation: 'granted',
+    coarseLocation: 'granted',
+    locationGranted: true,
+    notifications: 'granted',
+    notificationsRequiredByPlatform: true,
+    locationServicesEnabled: true,
+    ...overrides,
+  };
+}
+
+test('createSerializedAsyncQueue executes start/stop transitions strictly in FIFO order', async () => {
+  const queue = createSerializedAsyncQueue();
+  const trace: string[] = [];
+
+  const first = queue.enqueue(async () => {
+    trace.push('stop:begin');
+    await new Promise((r) => setTimeout(r, 25));
+    trace.push('stop:end');
+  });
+
+  const second = queue.enqueue(async () => {
+    trace.push('start:begin');
+    await new Promise((r) => setTimeout(r, 5));
+    trace.push('start:end');
+  });
+
+  await Promise.all([first, second]);
+  assert.deepEqual(trace, ['stop:begin', 'stop:end', 'start:begin', 'start:end']);
+});
+
+test('resolveNativeSupabaseCredentials restores rotated native tokens before falling back to WebView session', async () => {
+  const setSessionCalls: Array<{ access_token: string; refresh_token: string }> = [];
+  const client = {
+    auth: {
+      async getSession() {
+        return {
+          data: {
+            session: {
+              access_token: 'webview-old-access',
+              refresh_token: 'webview-old-refresh',
+            },
+          },
+        } as never;
+      },
+      async setSession(params: { access_token: string; refresh_token: string }) {
+        setSessionCalls.push(params);
+        return {
+          data: {
+            session: {
+              access_token: params.access_token,
+              refresh_token: params.refresh_token,
+            },
+          },
+          error: null,
+        } as never;
+      },
+    },
+  };
+
+  const resolved = await resolveNativeSupabaseCredentials({
+    client,
+    plugin: {
+      async getLiveSharingCredentials() {
+        return {
+          available: true,
+          accessToken: 'native-rotated-access',
+          refreshToken: 'native-rotated-refresh',
+        };
+      },
+    },
+    supabaseUrl: ' https://example.supabase.co ',
+    publishableKey: ' sb_publishable_test ',
+  });
+
+  assert.equal(setSessionCalls.length, 1);
+  assert.equal(setSessionCalls[0].access_token, 'native-rotated-access');
+  assert.equal(resolved.supabaseUrl, 'https://example.supabase.co');
+  assert.equal(resolved.publishableKey, 'sb_publishable_test');
+  assert.equal(resolved.accessToken, 'native-rotated-access');
+  assert.equal(resolved.refreshToken, 'native-rotated-refresh');
+});
+
+test('ensureNativeShareLocationPermission prompts only when promptable and does not prompt when denied', async () => {
+  const promptCalls: string[][] = [];
+  const grantedAfterPrompt = await ensureNativeShareLocationPermission({
+    async checkPermissions() {
+      return makePerm({
+        fineLocation: 'prompt',
+        coarseLocation: 'prompt',
+        locationGranted: false,
+      });
+    },
+    async requestPermissions(options) {
+      promptCalls.push([...(options?.permissions ?? [])]);
+      return makePerm({
+        fineLocation: 'granted',
+        coarseLocation: 'granted',
+        locationGranted: true,
+      });
+    },
+  });
+  assert.deepEqual(promptCalls, [['location', 'notifications']]);
+  assert.equal(grantedAfterPrompt.granted, true);
+  assert.equal(grantedAfterPrompt.status, 'granted');
+
+  let deniedPromptCalled = false;
+  const blocked = await ensureNativeShareLocationPermission({
+    async checkPermissions() {
+      return makePerm({
+        fineLocation: 'denied',
+        coarseLocation: 'denied',
+        locationGranted: false,
+      });
+    },
+    async requestPermissions() {
+      deniedPromptCalled = true;
+      return makePerm();
+    },
+  });
+  assert.equal(deniedPromptCalled, false);
+  assert.equal(blocked.granted, false);
+  assert.equal(blocked.status, 'denied');
+});
+
+test('mapNativeStatusToChatDiagnostics and mapNativeStatusToFamilyState surface real native stages without fake success', () => {
+  const waiting = mapNativeStatusToChatDiagnostics({
+    snapshot: makeStatus({
+      gpsStage: 'acquiring',
+      chatSessionCount: 1,
+      chatPublishStage: 'waiting_for_gps',
+    }),
+    hasActiveSessions: true,
+    hasUnpausedSessions: true,
+  });
+  assert.equal(waiting.gpsStage, 'acquiring');
+  assert.equal(waiting.publishStage, 'waiting_for_gps');
+
+  const succeededChatFailedFamily = makeStatus({
+    gpsStage: 'active',
+    chatSessionCount: 1,
+    chatPublishStage: 'succeeded',
+    chatLastPublishedAt: '2026-12-10T10:00:00.000Z',
+    familyEnabled: true,
+    familyPublishStage: 'failed',
+    familyError: 'Offline — Family location updates will resume when connection returns.',
+  });
+
+  const chatMapped = mapNativeStatusToChatDiagnostics({
+    snapshot: succeededChatFailedFamily,
+    hasActiveSessions: true,
+    hasUnpausedSessions: true,
+  });
+  assert.equal(chatMapped.gpsStage, 'active');
+  assert.equal(chatMapped.publishStage, 'succeeded');
+  assert.equal(chatMapped.publishError, null);
+
+  const familyMapped = mapNativeStatusToFamilyState({
+    snapshot: succeededChatFailedFamily,
+    hasActiveFamilyShare: true,
+  });
+  assert.equal(familyMapped.publisherGpsStage, 'active');
+  assert.match(familyMapped.publisherError ?? '', /Offline/);
+});
+
+test('applyNativeRotatedCredentialsToSupabase deduplicates identical tokens and syncSupabaseAuthEventToNative propagates refresh and sign-out', async () => {
+  let setCount = 0;
+  let currentToken = 'acc-1';
+  const client = {
+    auth: {
+      async getSession() {
+        return { data: { session: { access_token: currentToken } } } as never;
+      },
+      async setSession(params: { access_token: string; refresh_token: string }) {
+        setCount += 1;
+        currentToken = params.access_token;
+        return { error: null } as never;
+      },
+    },
+  };
+
+  assert.equal(
+    await applyNativeRotatedCredentialsToSupabase({
+      client,
+      credentials: { accessToken: 'acc-1', refreshToken: 'ref-1' },
+    }),
+    false
+  );
+  assert.equal(setCount, 0);
+
+  assert.equal(
+    await applyNativeRotatedCredentialsToSupabase({
+      client,
+      credentials: { accessToken: 'acc-2', refreshToken: 'ref-2' },
+    }),
+    true
+  );
+  assert.equal(setCount, 1);
+
+  const updatedCalls: Array<{ accessToken: string; refreshToken: string }> = [];
+  let clearedCount = 0;
+  const plugin = {
+    async updateLiveSharingAuth(opts: { accessToken: string; refreshToken: string }) {
+      updatedCalls.push({ accessToken: opts.accessToken, refreshToken: opts.refreshToken });
+      return { updated: true };
+    },
+    async clearLiveSharingAuth() {
+      clearedCount += 1;
+      return { cleared: true };
+    },
+  };
+
+  await syncSupabaseAuthEventToNative({
+    event: 'TOKEN_REFRESHED',
+    session: { access_token: 'acc-3', refresh_token: 'ref-3' } as never,
+    plugin,
+    supabaseUrl: 'https://example.supabase.co',
+    publishableKey: 'pk_test',
+  });
+  assert.deepEqual(updatedCalls, [{ accessToken: 'acc-3', refreshToken: 'ref-3' }]);
+
+  await syncSupabaseAuthEventToNative({
+    event: 'SIGNED_OUT',
+    session: null,
+    plugin,
+  });
+  assert.equal(clearedCount, 1);
+});
+
+function makeFakeJwt(claims: { sub?: string; exp?: number; iat?: number }): string {
+  const b64Url = (obj: unknown) =>
+    Buffer.from(JSON.stringify(obj), 'utf8').toString('base64url');
+  return `${b64Url({ alg: 'HS256', typ: 'JWT' })}.${b64Url(claims)}.sig`;
+}
+
+test('extractJwtClaims and shouldAcceptIncomingJwt prevent stale downgrades and cross-user overwrites', () => {
+  const userAOld = makeFakeJwt({ sub: 'user-a', exp: 2000, iat: 1000 });
+  const userAOlder = makeFakeJwt({ sub: 'user-a', exp: 1500, iat: 900 });
+  const userANewer = makeFakeJwt({ sub: 'user-a', exp: 3000, iat: 1500 });
+  const userBNewer = makeFakeJwt({ sub: 'user-b', exp: 5000, iat: 2000 });
+
+  assert.deepEqual(extractJwtClaims(userAOld), {
+    subject: 'user-a',
+    expiresAtMs: 2_000_000,
+    issuedAtMs: 1_000_000,
+  });
+  assert.equal(extractJwtClaims('not-a-jwt'), null);
+
+  assert.equal(shouldAcceptIncomingJwt(userAOld, userAOld), false);
+  assert.equal(shouldAcceptIncomingJwt(userAOld, userAOlder), false);
+  assert.equal(shouldAcceptIncomingJwt(userAOld, userANewer), true);
+  assert.equal(shouldAcceptIncomingJwt(userAOld, userBNewer, { rejectDifferentUser: true }), false);
+  assert.equal(shouldAcceptIncomingJwt(userAOld, userBNewer, { rejectDifferentUser: false }), true);
+  assert.equal(shouldAcceptIncomingJwt(undefined, userAOlder, { rejectDifferentUser: true }), true);
+});
+
+test('applyNativeRotatedCredentialsToSupabase and resolveNativeSupabaseCredentials guard active/newer/user-matched sessions and syncNativeCredentialsToSupabase pulls native tokens', async () => {
+  const userAOld = makeFakeJwt({ sub: 'user-a', exp: 2000, iat: 1000 });
+  const userANewer = makeFakeJwt({ sub: 'user-a', exp: 3000, iat: 1500 });
+  const userAOlder = makeFakeJwt({ sub: 'user-a', exp: 1500, iat: 900 });
+  const userBOther = makeFakeJwt({ sub: 'user-b', exp: 5000, iat: 2000 });
+
+  let setSessionCount = 0;
+  let currentSession: { access_token: string; refresh_token: string } | null = null;
+  const client = {
+    auth: {
+      async getSession() {
+        return { data: { session: currentSession } } as never;
+      },
+      async setSession(params: { access_token: string; refresh_token: string }) {
+        setSessionCount += 1;
+        currentSession = params;
+        return { data: { session: currentSession }, error: null } as never;
+      },
+    },
+  };
+
+  // Signed-out WebView must not silently adopt rotated native tokens on background resume/listener
+  assert.equal(
+    await applyNativeRotatedCredentialsToSupabase({
+      client,
+      credentials: { accessToken: userANewer, refreshToken: 'ref-new' },
+    }),
+    false
+  );
+  assert.equal(setSessionCount, 0);
+
+  // Active user-a session ignores older JWT and different user-b JWT
+  currentSession = { access_token: userAOld, refresh_token: 'ref-mid' };
+  assert.equal(
+    await applyNativeRotatedCredentialsToSupabase({
+      client,
+      credentials: { accessToken: userAOlder, refreshToken: 'ref-old' },
+    }),
+    false
+  );
+  assert.equal(
+    await applyNativeRotatedCredentialsToSupabase({
+      client,
+      credentials: { accessToken: userBOther, refreshToken: 'ref-b' },
+    }),
+    false
+  );
+  assert.equal(setSessionCount, 0);
+
+  // syncNativeCredentialsToSupabase ignores unavailable native creds, then applies newer user-a JWT
+  assert.equal(
+    await syncNativeCredentialsToSupabase({
+      client,
+      plugin: { async getLiveSharingCredentials() { return { available: false }; } },
+    }),
+    false
+  );
+  assert.equal(
+    await syncNativeCredentialsToSupabase({
+      client,
+      plugin: {
+        async getLiveSharingCredentials() {
+          return { available: true, accessToken: userANewer, refreshToken: 'ref-new' };
+        },
+      },
+    }),
+    true
+  );
+  assert.equal(setSessionCount, 1);
+  assert.equal(currentSession?.access_token, userANewer);
+
+  // resolveNativeSupabaseCredentials never overwrites newer user-a WebView token with older/other-user native creds
+  const resolved = await resolveNativeSupabaseCredentials({
+    client,
+    plugin: {
+      async getLiveSharingCredentials() {
+        return { available: true, accessToken: userBOther, refreshToken: 'ref-b' };
+      },
+    },
+    supabaseUrl: 'https://example.supabase.co',
+    publishableKey: 'pk_test',
+  });
+  assert.equal(resolved.accessToken, userANewer);
+  assert.equal(setSessionCount, 1);
+});

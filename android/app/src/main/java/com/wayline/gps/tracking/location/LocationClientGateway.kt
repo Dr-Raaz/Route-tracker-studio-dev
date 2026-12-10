@@ -40,6 +40,7 @@ interface LocationSettingsMonitor {
 
 interface LocationClientSubscription {
     fun unregister()
+    suspend fun updateConfig(config: LocationEngineConfig): Result<Unit> = Result.success(Unit)
 }
 
 interface LocationClientGateway {
@@ -140,6 +141,7 @@ object FusedLocationRequestFactory {
             .setMinUpdateDistanceMeters(valid.minUpdateDistanceMeters)
             .setMaxUpdateDelayMillis(valid.maxUpdateDelayMillis)
             .setWaitForAccurateLocation(valid.waitForAccurateLocation)
+            .setGranularity(valid.granularity)
             .build()
     }
 }
@@ -192,6 +194,27 @@ class PlayServicesLocationClientGateway(
                         if (cleanedUp.compareAndSet(false, true)) {
                             runCatching { fusedClient.removeLocationUpdates(callback) }
                             runCatching { settingsSubscription?.unregister() }
+                        }
+                    }
+
+                    @SuppressLint("MissingPermission")
+                    override suspend fun updateConfig(config: LocationEngineConfig): Result<Unit> {
+                        if (cleanedUp.get()) {
+                            return Result.failure(IllegalStateException("Location subscription is already closed."))
+                        }
+                        val updatedRequest = FusedLocationRequestFactory.build(config)
+                        return try {
+                            // Re-registering with the exact same LocationCallback updates Play Services
+                            // request parameters in place without stopping GPS hardware or dropping callbacks.
+                            fusedClient.requestLocationUpdates(updatedRequest, callback, looper).await()
+                            Result.success(Unit)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (security: SecurityException) {
+                            onFailure(security)
+                            Result.failure(security)
+                        } catch (failure: Throwable) {
+                            Result.failure(failure)
                         }
                     }
                 }

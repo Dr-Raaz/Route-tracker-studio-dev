@@ -9,6 +9,8 @@ import com.wayline.gps.tracking.db.TrackingSession
 import com.wayline.gps.tracking.db.TrackingSessionSource
 import com.wayline.gps.tracking.db.TrackingSessionStatus
 import com.wayline.gps.tracking.db.TrackingStorageException
+import com.google.android.gms.location.Granularity
+import com.google.android.gms.location.Priority
 import com.wayline.gps.tracking.location.FusedLocationEngine
 import com.wayline.gps.tracking.location.LocationAvailabilityStatus
 import com.wayline.gps.tracking.location.LocationEngineConfig
@@ -16,6 +18,7 @@ import com.wayline.gps.tracking.location.LocationEngineError
 import com.wayline.gps.tracking.location.LocationEngineListener
 import com.wayline.gps.tracking.location.LocationEngineStartResult
 import com.wayline.gps.tracking.location.LocationPermissionChecker
+import com.wayline.gps.tracking.location.TrackingConsumerId
 import kotlinx.coroutines.sync.withLock
 import com.wayline.gps.tracking.location.LocationSampleMapper
 import com.wayline.gps.tracking.location.NativeLocationMeasurement
@@ -93,9 +96,30 @@ class TrackingServiceController(
     @GuardedBy("stateLock")
     private var completedStopDuringStartOutcome: SessionStopOutcome? = null
 
-    // Live sharing is an independent owner of the same fused GPS engine.
+    // Independent live-sharing consumers sharing the single FusedLocationEngine.
     @GuardedBy("stateLock")
-    private var sharedLocationObserver: AutoCloseable? = null
+    private val liveShareConsumers = linkedMapOf<TrackingConsumerId, LocationEngineListener>()
+
+    @GuardedBy("stateLock")
+    private var sharedEngineObserverHandle: AutoCloseable? = null
+
+    private val sharedEngineForwarder = object : LocationEngineListener {
+        private fun targetsSnapshot(): List<LocationEngineListener> = synchronized(stateLock) {
+            liveShareConsumers.values.distinctBy { System.identityHashCode(it) }
+        }
+
+        override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {
+            targetsSnapshot().forEach { it.onLocationMeasurement(measurement) }
+        }
+
+        override fun onAvailabilityChanged(status: LocationAvailabilityStatus) {
+            targetsSnapshot().forEach { it.onAvailabilityChanged(status) }
+        }
+
+        override fun onError(error: LocationEngineError) {
+            targetsSnapshot().forEach { it.onError(error) }
+        }
+    }
 
     private val engineListener = object : LocationEngineListener {
         override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {
@@ -115,59 +139,78 @@ class TrackingServiceController(
         locationEngine.setListener(engineListener)
     }
 
-    /**
-     * Registers live-sharing as an independent owner of the fused engine.
-     * The caller supplies the native publisher observer; route recording continues
-     * to receive measurements through the primary listener.
-     */
     suspend fun startSharedLocation(observer: LocationEngineListener): LocationEngineStartResult =
-        lifecycleMutex.withLock {
-            synchronized(stateLock) {
-                sharedLocationObserver?.close()
-                sharedLocationObserver = locationEngine.addListener(observer)
-            }
-            if (locationEngine.isActive()) {
-                return@withLock LocationEngineStartResult.Started(
-                    config = LocationEngineConfig(
-                        intervalMillis = 4_000L,
-                        minUpdateIntervalMillis = 2_000L,
-                        minUpdateDistanceMeters = 0f
-                    ),
-                    locationServicesEnabled = locationEngine.areLocationServicesEnabled()
-                )
-            }
-            when (val result = locationEngine.start(
-                LocationEngineConfig(
-                    intervalMillis = 4_000L,
-                    minUpdateIntervalMillis = 2_000L,
-                    minUpdateDistanceMeters = 0f
-                )
-            )) {
-                is LocationEngineStartResult.Started -> result
-                is LocationEngineStartResult.Rejected -> {
-                    synchronized(stateLock) {
-                        sharedLocationObserver?.close()
-                        sharedLocationObserver = null
-                    }
-                    result
-                }
+        startLiveShareConsumer(
+            consumerId = TrackingConsumerId.CHAT_LIVE_SHARE,
+            observer = observer,
+            config = DEFAULT_CHAT_LIVE_SHARE_CONFIG
+        )
+
+    suspend fun stopSharedLocation() {
+        stopLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
+    }
+
+    /**
+     * Registers or updates an independent live-sharing consumer ([TrackingConsumerId.CHAT_LIVE_SHARE]
+     * or [TrackingConsumerId.FAMILY_LIVE_SHARE]) on the unified fused GPS engine without disturbing
+     * local-only route recording or any other consumer.
+     */
+    suspend fun startLiveShareConsumer(
+        consumerId: TrackingConsumerId,
+        observer: LocationEngineListener,
+        config: LocationEngineConfig = defaultConfigForConsumer(consumerId)
+    ): LocationEngineStartResult = lifecycleMutex.withLock {
+        require(consumerId == TrackingConsumerId.CHAT_LIVE_SHARE || consumerId == TrackingConsumerId.FAMILY_LIVE_SHARE) {
+            "Consumer $consumerId must not be registered via startLiveShareConsumer."
+        }
+        val previousConsumerListener: LocationEngineListener?
+        synchronized(stateLock) {
+            previousConsumerListener = liveShareConsumers[consumerId]
+            liveShareConsumers[consumerId] = observer
+            if (sharedEngineObserverHandle == null) {
+                sharedEngineObserverHandle = locationEngine.addListener(sharedEngineForwarder)
             }
         }
 
-    /** Stops only the live-sharing owner; route recording keeps the engine alive. */
-    suspend fun stopSharedLocation() = lifecycleMutex.withLock {
-        synchronized(stateLock) {
-            sharedLocationObserver?.close()
-            sharedLocationObserver = null
-            if (phase != TrackingServicePhase.RECORDING && phase != TrackingServicePhase.STARTING) {
-                stopEngineIfUnowned()
+        when (val result = locationEngine.acquireConsumer(consumerId, config)) {
+            is LocationEngineStartResult.Started -> result
+            is LocationEngineStartResult.Rejected -> {
+                synchronized(stateLock) {
+                    if (previousConsumerListener != null) {
+                        liveShareConsumers[consumerId] = previousConsumerListener
+                    } else {
+                        liveShareConsumers.remove(consumerId)
+                    }
+                    if (liveShareConsumers.isEmpty()) {
+                        sharedEngineObserverHandle?.close()
+                        sharedEngineObserverHandle = null
+                    }
+                }
+                result
             }
         }
     }
 
-    private fun stopEngineIfUnowned() {
+    /** Stops only the specified live-sharing consumer; other consumers keep the engine alive. */
+    suspend fun stopLiveShareConsumer(consumerId: TrackingConsumerId) {
+        lifecycleMutex.withLock {
+            val hadConsumer = synchronized(stateLock) {
+                val removed = liveShareConsumers.remove(consumerId) != null
+                if (liveShareConsumers.isEmpty()) {
+                    sharedEngineObserverHandle?.close()
+                    sharedEngineObserverHandle = null
+                }
+                removed
+            }
+            if (hadConsumer || consumerId in locationEngine.getActiveConsumerIds()) {
+                locationEngine.releaseConsumer(consumerId)
+            }
+        }
+    }
+
+    private fun stopEngineImmediatelyIfUnowned() {
         val shouldStop = synchronized(stateLock) {
-            sharedLocationObserver == null &&
+            liveShareConsumers.isEmpty() &&
                 phase != TrackingServicePhase.RECORDING &&
                 phase != TrackingServicePhase.STARTING
         }
@@ -175,11 +218,19 @@ class TrackingServiceController(
     }
 
     fun hasSharedLocationOwner(): Boolean = synchronized(stateLock) {
-        sharedLocationObserver != null
+        liveShareConsumers.isNotEmpty()
+    }
+
+    fun hasLiveShareConsumer(consumerId: TrackingConsumerId): Boolean = synchronized(stateLock) {
+        liveShareConsumers.containsKey(consumerId)
+    }
+
+    fun isRouteRecordingActive(): Boolean = synchronized(stateLock) {
+        phase == TrackingServicePhase.STARTING || phase == TrackingServicePhase.RECORDING
     }
 
     fun hasAnyLocationOwner(): Boolean = synchronized(stateLock) {
-        sharedLocationObserver != null ||
+        liveShareConsumers.isNotEmpty() ||
             phase == TrackingServicePhase.STARTING ||
             phase == TrackingServicePhase.RECORDING
     }
@@ -411,9 +462,10 @@ class TrackingServiceController(
             }
 
             // Keep phase == STARTING and acceptingSamplesForSessionId == null until engine confirms Started.
-            when (val engineResult = if (locationEngine.isActive()) {
-                LocationEngineStartResult.Started(validRequest.locationConfig, locationServicesEnabled = locationEngine.areLocationServicesEnabled())
-            } else locationEngine.start(validRequest.locationConfig)) {
+            when (val engineResult = locationEngine.acquireConsumer(
+                TrackingConsumerId.ROUTE_RECORDING,
+                validRequest.locationConfig
+            )) {
                 is LocationEngineStartResult.Rejected -> {
                     synchronized(stateLock) {
                         acceptingSamplesForSessionId = null
@@ -493,7 +545,7 @@ class TrackingServiceController(
                         }
                     }
                     if (cancelledAfterStart != null) {
-                        stopEngineIfUnowned()
+                        locationEngine.releaseConsumer(TrackingConsumerId.ROUTE_RECORDING)
                         val finalizeResult = finalizeSessionInRepository(
                             sessionId = session.id,
                             startedAtMs = session.startedAt,
@@ -731,9 +783,10 @@ class TrackingServiceController(
         }
 
         try {
-            stopEngineIfUnowned()
+            stopEngineImmediatelyIfUnowned()
 
             ownedStopOutcome = lifecycleMutex.withLock {
+                locationEngine.releaseConsumer(TrackingConsumerId.ROUTE_RECORDING)
                 val resolvedId = stoppingSessionId ?: synchronized(stateLock) { activeSessionId }
                 val preHandledOutcome = synchronized(stateLock) {
                     val recordedId = completedStopDuringStartSessionId
@@ -885,8 +938,49 @@ class TrackingServiceController(
                 else -> null
             }
         }
-        synchronized(stateLock) { sharedLocationObserver?.close(); sharedLocationObserver = null }
+        synchronized(stateLock) {
+            liveShareConsumers.clear()
+            sharedEngineObserverHandle?.close()
+            sharedEngineObserverHandle = null
+        }
         locationEngine.stop()
+        return interruptedId
+    }
+
+    private fun beginRouteOnlyTeardown(): String? {
+        val interruptedId: String?
+        val hasLiveConsumers: Boolean
+        synchronized(stateLock) {
+            stopRequestedBeforeStartFinished = true
+            if (pendingStopTargetStatus == null) {
+                pendingStopTargetStatus = TrackingSessionStatus.INTERRUPTED
+            }
+            acceptingSamplesForSessionId = null
+            interruptedId = when (phase) {
+                TrackingServicePhase.RECORDING,
+                TrackingServicePhase.STARTING -> {
+                    phase = TrackingServicePhase.STOPPING
+                    val stoppingSampleCount = persistedSampleCount
+                    val stoppingSessionId = activeSessionId
+                    if (stoppingSessionId != null) {
+                        stateRegistry.update { current ->
+                            current.copy(
+                                phase = TrackingServicePhase.STOPPING,
+                                activeSessionId = stoppingSessionId,
+                                sampleCount = maxOf(current.sampleCount, stoppingSampleCount)
+                            )
+                        }
+                    }
+                    stoppingSessionId
+                }
+                TrackingServicePhase.STOPPING -> activeSessionId
+                else -> null
+            }
+            hasLiveConsumers = liveShareConsumers.isNotEmpty()
+        }
+        if (!hasLiveConsumers) {
+            locationEngine.stop()
+        }
         return interruptedId
     }
 
@@ -1039,7 +1133,7 @@ class TrackingServiceController(
                         message = missing.message ?: "Active tracking session '$targetSessionId' was removed.",
                         cause = missing
                     )
-                    handleFatalRuntimeInterruption(error)
+                    handleFatalRuntimeInterruption(error, routeOnly = true)
                 } catch (storage: TrackingStorageException) {
                     recordNonInterruptingError(
                         TrackingServiceError.PersistenceFailure(
@@ -1136,10 +1230,17 @@ class TrackingServiceController(
         }
     }
 
-    private fun handleFatalRuntimeInterruption(error: TrackingServiceError) {
-        val sessionIdToInterrupt = beginImmediateTeardown() ?: return
+    private fun handleFatalRuntimeInterruption(
+        error: TrackingServiceError,
+        routeOnly: Boolean = false
+    ) {
+        val sessionIdToInterrupt = if (routeOnly) beginRouteOnlyTeardown() else beginImmediateTeardown()
+        if (sessionIdToInterrupt == null) return
         serviceScope.launch {
             lifecycleMutex.withLock {
+                if (routeOnly) {
+                    locationEngine.releaseConsumer(TrackingConsumerId.ROUTE_RECORDING)
+                }
                 val shouldDrain = synchronized(stateLock) {
                     phase == TrackingServicePhase.STOPPING &&
                         activeSessionId == sessionIdToInterrupt &&
@@ -1392,5 +1493,29 @@ class TrackingServiceController(
     companion object {
         const val NATIVE_PROVIDER_KIND = "android-fused-service"
         const val DEFAULT_DESTROY_FLUSH_TIMEOUT_MS = 1_500L
+
+        val DEFAULT_CHAT_LIVE_SHARE_CONFIG = LocationEngineConfig(
+            intervalMillis = 4_000L,
+            minUpdateIntervalMillis = 2_000L,
+            minUpdateDistanceMeters = 0f,
+            priority = Priority.PRIORITY_HIGH_ACCURACY,
+            waitForAccurateLocation = false,
+            granularity = Granularity.GRANULARITY_FINE
+        )
+
+        val DEFAULT_FAMILY_LIVE_SHARE_CONFIG = LocationEngineConfig(
+            intervalMillis = 8_000L,
+            minUpdateIntervalMillis = 4_000L,
+            minUpdateDistanceMeters = 0f,
+            priority = Priority.PRIORITY_HIGH_ACCURACY,
+            waitForAccurateLocation = false,
+            granularity = Granularity.GRANULARITY_FINE
+        )
+
+        fun defaultConfigForConsumer(consumerId: TrackingConsumerId): LocationEngineConfig = when (consumerId) {
+            TrackingConsumerId.ROUTE_RECORDING -> LocationEngineConfig()
+            TrackingConsumerId.CHAT_LIVE_SHARE -> DEFAULT_CHAT_LIVE_SHARE_CONFIG
+            TrackingConsumerId.FAMILY_LIVE_SHARE -> DEFAULT_FAMILY_LIVE_SHARE_CONFIG
+        }
     }
 }

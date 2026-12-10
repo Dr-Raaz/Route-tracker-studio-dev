@@ -16,10 +16,104 @@ import androidx.core.content.ContextCompat
 import com.wayline.gps.MainActivity
 import com.wayline.gps.R
 
+data class TrackingNotificationState(
+    val isRouteRecording: Boolean = false,
+    val routeSessionName: String? = null,
+    val routeSampleCount: Int = 0,
+    val isChatLiveSharing: Boolean = false,
+    val chatSessionCount: Int = 0,
+    val isFamilyLiveSharing: Boolean = false,
+    val isLocationAvailable: Boolean = true,
+    val locationServicesDisabled: Boolean = !isLocationAvailable
+)
+
+enum class TrackingNotificationStopTarget {
+    STOP_ROUTE_TRACKING,
+    STOP_CHAT_LIVE_SHARING,
+    NONE
+}
+
+data class TrackingNotificationSpec(
+    val title: String,
+    val body: String,
+    val stopTarget: TrackingNotificationStopTarget
+)
+
+/**
+ * Pure JVM formatter producing truthful notification title, body, and safe notification
+ * action across all Route + Chat + Family foreground-service combinations.
+ */
+object TrackingNotificationStateFormatter {
+    fun format(state: TrackingNotificationState): TrackingNotificationSpec {
+        val title = when {
+            state.isRouteRecording -> {
+                state.routeSessionName?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: "ChaTrack is recording"
+            }
+            state.isChatLiveSharing && state.isFamilyLiveSharing -> "ChaTrack is sharing location"
+            state.isChatLiveSharing -> "ChaTrack Live Location"
+            state.isFamilyLiveSharing -> "ChaTrack Family Location"
+            else -> "ChaTrack GPS Active"
+        }
+
+        val shareSuffix = when {
+            state.isChatLiveSharing && state.isFamilyLiveSharing -> " • Chat & Family live active"
+            state.isChatLiveSharing -> " • Live sharing active"
+            state.isFamilyLiveSharing -> " • Family sharing active"
+            else -> ""
+        }
+
+        val body = when {
+            !state.isLocationAvailable && state.locationServicesDisabled -> {
+                "Location services unavailable"
+            }
+            state.isRouteRecording -> {
+                val base = if (state.routeSampleCount > 0) {
+                    "Recording active route (${state.routeSampleCount} samples)"
+                } else {
+                    "Acquiring GPS location…"
+                }
+                base + shareSuffix
+            }
+            state.isChatLiveSharing && state.isFamilyLiveSharing -> {
+                val chatLabel = if (state.chatSessionCount == 1) {
+                    "1 chat"
+                } else {
+                    "${state.chatSessionCount} chats"
+                }
+                "Sharing live location ($chatLabel & Family)"
+            }
+            state.isChatLiveSharing -> {
+                if (state.chatSessionCount <= 1) {
+                    "Sharing live location in active chat"
+                } else {
+                    "Sharing live location in ${state.chatSessionCount} chats"
+                }
+            }
+            state.isFamilyLiveSharing -> {
+                "Sharing live location with Family organizer"
+            }
+            else -> "Acquiring GPS location…"
+        }
+
+        val stopTarget = when {
+            state.isRouteRecording -> TrackingNotificationStopTarget.STOP_ROUTE_TRACKING
+            state.isChatLiveSharing -> TrackingNotificationStopTarget.STOP_CHAT_LIVE_SHARING
+            else -> TrackingNotificationStopTarget.NONE
+        }
+
+        return TrackingNotificationSpec(
+            title = title,
+            body = body,
+            stopTarget = stopTarget
+        )
+    }
+}
+
 /**
  * Manages the Android notification channel and ongoing foreground service notification
- * for active native GPS tracking, while handling Android 13+ notification permission denial
- * without assuming foreground-service execution is impossible.
+ * for active native GPS tracking, chat live sharing, and Family location sharing, while
+ * handling Android 13+ notification permission denial without interrupting service execution.
  */
 class TrackingNotificationManager(
     context: Context
@@ -52,19 +146,21 @@ class TrackingNotificationManager(
         isLocationAvailable: Boolean = true,
         locationServicesDisabled: Boolean = !isLocationAvailable
     ): Notification {
+        return buildTrackingNotification(
+            TrackingNotificationState(
+                isRouteRecording = true,
+                routeSessionName = sessionName,
+                routeSampleCount = sampleCount,
+                isLocationAvailable = isLocationAvailable,
+                locationServicesDisabled = locationServicesDisabled
+            )
+        )
+    }
+
+    fun buildTrackingNotification(state: TrackingNotificationState): Notification {
         ensureChannelCreated()
 
-        val title = sessionName?.trim()?.takeIf { it.isNotEmpty() }
-            ?: appContext.getString(R.string.wayline_tracking_notification_title)
-        val contentText = when {
-            !isLocationAvailable && locationServicesDisabled ->
-                appContext.getString(R.string.wayline_tracking_notification_text_paused)
-            sampleCount > 0 -> appContext.getString(
-                R.string.wayline_tracking_notification_text_recording,
-                sampleCount
-            )
-            else -> appContext.getString(R.string.wayline_tracking_notification_text_waiting)
-        }
+        val spec = TrackingNotificationStateFormatter.format(state)
 
         val launchIntent = Intent(appContext, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
@@ -78,21 +174,11 @@ class TrackingNotificationManager(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val stopIntent = Intent(appContext, WaylineLocationForegroundService::class.java).apply {
-            action = WaylineLocationForegroundService.ACTION_STOP_TRACKING
-        }
-        val stopPendingIntent = PendingIntent.getService(
-            appContext,
-            REQUEST_CODE_STOP_TRACKING,
-            stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        return NotificationCompat.Builder(appContext, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_wayline_gps)
             .setColor(NOTIFICATION_ACCENT_COLOR)
-            .setContentTitle(title)
-            .setContentText(contentText)
+            .setContentTitle(spec.title)
+            .setContentText(spec.body)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -100,12 +186,44 @@ class TrackingNotificationManager(
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(contentPendingIntent)
-            .addAction(
-                0,
-                appContext.getString(R.string.wayline_tracking_notification_action_stop),
-                stopPendingIntent
-            )
-            .build()
+
+        when (spec.stopTarget) {
+            TrackingNotificationStopTarget.STOP_ROUTE_TRACKING -> {
+                val stopIntent = Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                    action = WaylineLocationForegroundService.ACTION_STOP_TRACKING
+                }
+                val stopPendingIntent = PendingIntent.getService(
+                    appContext,
+                    REQUEST_CODE_STOP_TRACKING,
+                    stopIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(
+                    0,
+                    appContext.getString(R.string.wayline_tracking_notification_action_stop),
+                    stopPendingIntent
+                )
+            }
+            TrackingNotificationStopTarget.STOP_CHAT_LIVE_SHARING -> {
+                val stopIntent = Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                    action = WaylineLocationForegroundService.ACTION_STOP_LIVE_SHARING
+                }
+                val stopPendingIntent = PendingIntent.getService(
+                    appContext,
+                    REQUEST_CODE_STOP_CHAT_LIVE_SHARING,
+                    stopIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(
+                    0,
+                    appContext.getString(R.string.wayline_tracking_notification_action_stop_sharing),
+                    stopPendingIntent
+                )
+            }
+            TrackingNotificationStopTarget.NONE -> Unit
+        }
+
+        return builder.build()
     }
 
     fun hasNotificationPermission(): Boolean {
@@ -124,18 +242,23 @@ class TrackingNotificationManager(
         isLocationAvailable: Boolean = true,
         locationServicesDisabled: Boolean = !isLocationAvailable
     ): Boolean {
-        if (!hasNotificationPermission()) {
-            // Android allows foreground service execution even if POST_NOTIFICATIONS is denied;
-            // skip secondary notify() updates cleanly without interrupting location collection.
-            return false
-        }
-        return try {
-            val notification = buildTrackingNotification(
-                sessionName = sessionName,
-                sampleCount = sampleCount,
+        return updateNotificationIfPermitted(
+            TrackingNotificationState(
+                isRouteRecording = true,
+                routeSessionName = sessionName,
+                routeSampleCount = sampleCount,
                 isLocationAvailable = isLocationAvailable,
                 locationServicesDisabled = locationServicesDisabled
             )
+        )
+    }
+
+    fun updateNotificationIfPermitted(state: TrackingNotificationState): Boolean {
+        if (!hasNotificationPermission()) {
+            return false
+        }
+        return try {
+            val notification = buildTrackingNotification(state)
             NotificationManagerCompat.from(appContext).notify(NOTIFICATION_ID, notification)
             true
         } catch (_: SecurityException) {
@@ -148,6 +271,7 @@ class TrackingNotificationManager(
         const val NOTIFICATION_ID = 2401
         private const val REQUEST_CODE_OPEN_APP = 24010
         private const val REQUEST_CODE_STOP_TRACKING = 24011
+        private const val REQUEST_CODE_STOP_CHAT_LIVE_SHARING = 24012
         private val NOTIFICATION_ACCENT_COLOR = Color.parseColor("#2563EB")
     }
 }

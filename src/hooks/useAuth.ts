@@ -15,6 +15,13 @@ import {
 import { createAuthSessionController, type AuthSessionController } from '../services/auth/authSession';
 import { authReducer, createInitialAuthState } from '../services/auth/authState';
 import { registerAndroidPushDevice } from '../services/notifications/androidPushRegistration';
+import { createWaylineListenerRegistry, WaylineTracking } from '../services/gps/WaylineTrackingPlugin';
+import { subscribeAppForegroundResume } from '../utils/platform';
+import {
+  applyNativeRotatedCredentialsToSupabase,
+  syncNativeCredentialsToSupabase,
+  syncSupabaseAuthEventToNative,
+} from './nativeLiveShareLogic';
 
 export function useAuth() {
   const [state, dispatch] = useReducer(
@@ -26,6 +33,7 @@ export function useAuth() {
   const actionInFlight = useRef(false);
   const sessionGeneration = useRef(0);
   const controllerRef = useRef<AuthSessionController | null>(null);
+  const signingOutRef = useRef(false);
 
   useEffect(() => {
     const client = supabaseClient;
@@ -43,6 +51,16 @@ export function useAuth() {
       // Defer Supabase data calls until after the Auth callback releases its internal lock.
       queueMicrotask(() => {
         void controller.handleAuthEvent(event, session);
+        if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+          const effectiveEvent = signingOutRef.current ? 'SIGNED_OUT' : event;
+          void syncSupabaseAuthEventToNative({
+            event: effectiveEvent,
+            session: effectiveEvent === 'SIGNED_OUT' ? null : session,
+            plugin: WaylineTracking,
+            supabaseUrl: import.meta.env.VITE_SUPABASE_URL,
+            publishableKey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+          });
+        }
       });
     });
 
@@ -69,6 +87,8 @@ export function useAuth() {
     }
 
     let active = true;
+    const listeners = createWaylineListenerRegistry();
+
     void registerAndroidPushDevice(supabaseClient, state.userId, () => active).catch((error) => {
       // Push registration is best-effort and must never block or invalidate sign-in.
       if (active) {
@@ -76,8 +96,32 @@ export function useAuth() {
       }
     });
 
+    const syncFromNative = () => {
+      if (!active || signingOutRef.current || !supabaseClient) return;
+      void syncNativeCredentialsToSupabase({
+        client: supabaseClient,
+        plugin: WaylineTracking,
+      }).catch(() => undefined);
+    };
+
+    syncFromNative();
+
+    const unsubscribeResume = subscribeAppForegroundResume(syncFromNative);
+
+    void listeners.register('liveShareCredentialsRotated', () =>
+      WaylineTracking.addListener('liveShareCredentialsRotated', (credentials) => {
+        if (!active || signingOutRef.current || !supabaseClient) return;
+        void applyNativeRotatedCredentialsToSupabase({
+          client: supabaseClient,
+          credentials,
+        }).catch(() => undefined);
+      })
+    );
+
     return () => {
       active = false;
+      unsubscribeResume();
+      void listeners.removeAll();
     };
   }, [state.phase, state.userId]);
 
@@ -110,10 +154,24 @@ export function useAuth() {
   }), [runAction]);
 
   const signOut = useCallback(() => runAction(async (client) => {
-    await signOutLocally(client);
-    sessionGeneration.current++;
-    controllerRef.current?.resetResolvedUser();
-    dispatch({ type: 'signed-out' });
+    const isAndroidNative =
+      Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+    signingOutRef.current = true;
+    try {
+      if (isAndroidNative) {
+        await WaylineTracking.clearLiveSharingAuth().catch(() => undefined);
+      }
+      await signOutLocally(client);
+      sessionGeneration.current++;
+      controllerRef.current?.resetResolvedUser();
+      dispatch({ type: 'signed-out' });
+      if (isAndroidNative) {
+        // Clear again after sign-out state settles so any in-flight start/refresh write loses.
+        await WaylineTracking.clearLiveSharingAuth().catch(() => undefined);
+      }
+    } finally {
+      signingOutRef.current = false;
+    }
   }), [runAction]);
 
   const checkUsernameAvailability = useCallback(async (username: string): Promise<UsernameAvailabilityResult> => {

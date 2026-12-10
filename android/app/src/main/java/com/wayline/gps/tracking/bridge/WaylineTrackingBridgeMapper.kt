@@ -35,6 +35,8 @@ object WaylineTrackingBridgeMapper {
 
     const val EVENT_TRACKING_STATE_CHANGED = "trackingStateChanged"
     const val EVENT_TRACKING_ERROR = "trackingError"
+    const val EVENT_LIVE_SHARE_STATUS_CHANGED = "liveShareStatusChanged"
+    const val EVENT_LIVE_SHARE_CREDENTIALS_ROTATED = "liveShareCredentialsRotated"
 
     const val PERMISSION_ALIAS_LOCATION = "location"
     const val PERMISSION_ALIAS_FINE_LOCATION = "fineLocation"

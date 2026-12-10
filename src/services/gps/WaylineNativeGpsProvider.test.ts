@@ -31,6 +31,8 @@ import {
   type WaylineGetSamplesResult,
   type WaylineGetSessionsOptions,
   type WaylineGetSessionsResult,
+  type WaylineLiveShareRotatedCredentials,
+  type WaylineLiveShareStatusSnapshot,
   type WaylinePermissionAlias,
   type WaylinePermissionStatus,
   type WaylinePersistedSample,
@@ -188,8 +190,40 @@ class FakeWaylineTrackingPlugin implements WaylineTrackingPluginInterface {
     return { stopped: true };
   }
 
+  async startFamilyLiveSharing() {
+    return { started: false };
+  }
+
+  async stopFamilyLiveSharing() {
+    return { stopped: true };
+  }
+
+  async updateLiveSharingAuth() {
+    return { updated: false };
+  }
+
+  async clearLiveSharingAuth() {
+    return { cleared: true };
+  }
+
   async getLiveSharingCredentials() {
     return { available: false };
+  }
+
+  async getLiveSharingStatus() {
+    return {
+      gpsStage: 'idle' as const,
+      gpsError: null,
+      locationAvailable: true,
+      chatSessionCount: 0,
+      chatPublishStage: 'idle' as const,
+      chatLastPublishedAt: null,
+      chatError: null,
+      familyEnabled: false,
+      familyPublishStage: 'idle' as const,
+      familyLastPublishedAt: null,
+      familyError: null,
+    };
   }
 
   async checkPermissions(): Promise<WaylinePermissionStatus> {
@@ -331,10 +365,24 @@ class FakeWaylineTrackingPlugin implements WaylineTrackingPluginInterface {
     listenerFunc: (error: WaylineTrackingErrorEvent) => void
   ): Promise<PluginListenerHandle>;
   async addListener(
-    eventName: 'trackingStateChanged' | 'trackingError',
+    eventName: 'liveShareStatusChanged',
+    listenerFunc: (status: WaylineLiveShareStatusSnapshot) => void
+  ): Promise<PluginListenerHandle>;
+  async addListener(
+    eventName: 'liveShareCredentialsRotated',
+    listenerFunc: (credentials: WaylineLiveShareRotatedCredentials) => void
+  ): Promise<PluginListenerHandle>;
+  async addListener(
+    eventName:
+      | 'trackingStateChanged'
+      | 'trackingError'
+      | 'liveShareStatusChanged'
+      | 'liveShareCredentialsRotated',
     listenerFunc:
       | ((state: WaylineTrackingStateSnapshot) => void)
       | ((error: WaylineTrackingErrorEvent) => void)
+      | ((status: WaylineLiveShareStatusSnapshot) => void)
+      | ((credentials: WaylineLiveShareRotatedCredentials) => void)
   ): Promise<PluginListenerHandle> {
     if (eventName === 'trackingStateChanged') {
       const fn = listenerFunc as (state: WaylineTrackingStateSnapshot) => void;
@@ -347,15 +395,18 @@ class FakeWaylineTrackingPlugin implements WaylineTrackingPluginInterface {
         },
       };
     }
-    const fn = listenerFunc as (error: WaylineTrackingErrorEvent) => void;
-    this.errorListeners.add(fn);
-    return {
-      remove: async () => {
-        if (this.errorListeners.delete(fn)) {
-          this.removedListenersCount++;
-        }
-      },
-    };
+    if (eventName === 'trackingError') {
+      const fn = listenerFunc as (error: WaylineTrackingErrorEvent) => void;
+      this.errorListeners.add(fn);
+      return {
+        remove: async () => {
+          if (this.errorListeners.delete(fn)) {
+            this.removedListenersCount++;
+          }
+        },
+      };
+    }
+    return { remove: async () => undefined };
   }
 
   async removeAllListeners(): Promise<void> {

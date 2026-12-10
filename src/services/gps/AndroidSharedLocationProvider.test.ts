@@ -43,8 +43,35 @@ function createPermissionOnlyPlugin(
     async stopLiveSharing() {
       return { stopped: true };
     },
+    async startFamilyLiveSharing() {
+      return { started: false };
+    },
+    async stopFamilyLiveSharing() {
+      return { stopped: true };
+    },
+    async updateLiveSharingAuth() {
+      return { updated: false };
+    },
+    async clearLiveSharingAuth() {
+      return { cleared: true };
+    },
     async getLiveSharingCredentials() {
       return { available: false };
+    },
+    async getLiveSharingStatus() {
+      return {
+        gpsStage: 'idle',
+        gpsError: null,
+        locationAvailable: true,
+        chatSessionCount: 0,
+        chatPublishStage: 'idle',
+        chatLastPublishedAt: null,
+        chatError: null,
+        familyEnabled: false,
+        familyPublishStage: 'idle',
+        familyLastPublishedAt: null,
+        familyError: null,
+      };
     },
     async checkPermissions() {
       return { ...currentStatus };

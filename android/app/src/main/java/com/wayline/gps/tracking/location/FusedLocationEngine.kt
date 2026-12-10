@@ -2,11 +2,14 @@ package com.wayline.gps.tracking.location
 
 import android.content.Context
 import androidx.annotation.GuardedBy
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Unified native Fused Location engine responsible for configuring high-accuracy updates,
- * guarding against duplicate subscriptions, forwarding raw measurements, handling
- * availability/permission errors, and unregistering callbacks cleanly on stop.
+ * reconciling multiple independent consumers onto one active location request, forwarding raw
+ * measurements, handling availability/permission errors, and unregistering callbacks on final stop.
  */
 class FusedLocationEngine(
     private val clientGateway: LocationClientGateway,
@@ -25,6 +28,7 @@ class FusedLocationEngine(
     )
 
     private val lock = Any()
+    private val consumerMutex = Mutex()
 
     @GuardedBy("lock")
     private var state: LocationEngineState = LocationEngineState.IDLE
@@ -40,6 +44,15 @@ class FusedLocationEngine(
 
     @GuardedBy("lock")
     private val additionalListeners = linkedSetOf<LocationEngineListener>()
+
+    @GuardedBy("lock")
+    private val consumerConfigs = linkedMapOf<TrackingConsumerId, LocationEngineConfig>()
+
+    @GuardedBy("lock")
+    private var legacyStartConfig: LocationEngineConfig? = null
+
+    @GuardedBy("lock")
+    private var activeMergedConfig: LocationEngineConfig? = null
 
     /** Replaces the legacy listener without affecting independently registered observers. */
     fun setListener(listener: LocationEngineListener?) {
@@ -77,7 +90,226 @@ class FusedLocationEngine(
         }
     }
 
+    fun getActiveMergedConfig(): LocationEngineConfig? {
+        synchronized(lock) {
+            return activeMergedConfig
+        }
+    }
+
+    fun getActiveConsumerIds(): Set<TrackingConsumerId> {
+        synchronized(lock) {
+            return consumerConfigs.keys.toSet()
+        }
+    }
+
     fun areLocationServicesEnabled(): Boolean = settingsInspector.isLocationEnabled()
+
+    /**
+     * Registers or updates an independent location consumer ([TrackingConsumerId]).
+     * Starts Play Services once when idle, or reconciles and updates the single active
+     * request in place when another consumer is already active.
+     */
+    suspend fun acquireConsumer(
+        consumerId: TrackingConsumerId,
+        config: LocationEngineConfig = LocationEngineConfig()
+    ): LocationEngineStartResult {
+        val validatedConfig = try {
+            config.validate()
+        } catch (invalid: IllegalArgumentException) {
+            val error = LocationEngineError.InvalidConfiguration(
+                message = invalid.message ?: "Invalid location engine configuration.",
+                cause = invalid
+            )
+            emitError(error)
+            return LocationEngineStartResult.Rejected(error)
+        }
+
+        return consumerMutex.withLock {
+            if (!permissionChecker.hasLocationPermission()) {
+                val error = LocationEngineError.PermissionDenied(
+                    "Location permission (ACCESS_FINE_LOCATION or ACCESS_COARSE_LOCATION) is not granted."
+                )
+                val shouldTransitionToError = synchronized(lock) {
+                    state != LocationEngineState.ACTIVE && state != LocationEngineState.STARTING
+                }
+                val listenerSnapshot = synchronized(lock) {
+                    if (shouldTransitionToError) {
+                        setStateLocked(LocationEngineState.ERROR)
+                    }
+                    listenersSnapshotLocked()
+                }
+                if (shouldTransitionToError) {
+                    listenerSnapshot.forEach { it.onStateChanged(LocationEngineState.ERROR) }
+                }
+                listenerSnapshot.forEach { it.onError(error) }
+                return@withLock LocationEngineStartResult.Rejected(error)
+            }
+
+            val existingSubscription: LocationClientSubscription?
+            val existingGeneration: Long
+            val prevConsumerConfig: LocationEngineConfig?
+            val mergedConfig: LocationEngineConfig
+            val alreadyMatches: Boolean
+            val isEngineRunning: Boolean
+
+            synchronized(lock) {
+                isEngineRunning = state == LocationEngineState.ACTIVE && activeSubscription != null
+                existingSubscription = activeSubscription
+                existingGeneration = generation
+                prevConsumerConfig = consumerConfigs[consumerId]
+                val candidate = LinkedHashMap(consumerConfigs).apply {
+                    put(consumerId, validatedConfig)
+                }
+                val allConfigs = buildList {
+                    addAll(candidate.values)
+                    legacyStartConfig?.let(::add)
+                }
+                mergedConfig = LocationEngineConfig.merge(allConfigs)
+                alreadyMatches = isEngineRunning && mergedConfig == activeMergedConfig
+                if (alreadyMatches) {
+                    consumerConfigs[consumerId] = validatedConfig
+                }
+            }
+
+            if (isEngineRunning && existingSubscription != null) {
+                if (alreadyMatches) {
+                    return@withLock LocationEngineStartResult.Started(
+                        config = mergedConfig,
+                        locationServicesEnabled = settingsInspector.isLocationEnabled()
+                    )
+                }
+                val updateResult = try {
+                    existingSubscription.updateConfig(mergedConfig)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
+
+                if (updateResult.isFailure) {
+                    val failure = updateResult.exceptionOrNull()
+                    val error = if (failure is SecurityException) {
+                        LocationEngineError.PermissionDenied(
+                            message = failure.message ?: "Location permission denied while updating location request.",
+                            cause = failure
+                        )
+                    } else {
+                        LocationEngineError.ProviderFailure(
+                            message = failure?.message ?: "Failed to update FusedLocationProviderClient request.",
+                            cause = failure
+                        )
+                    }
+                    emitError(error)
+                    return@withLock LocationEngineStartResult.Rejected(error)
+                }
+
+                var stoppedConcurrently = false
+                synchronized(lock) {
+                    if (generation != existingGeneration || state != LocationEngineState.ACTIVE) {
+                        stoppedConcurrently = true
+                    } else {
+                        consumerConfigs[consumerId] = validatedConfig
+                        activeMergedConfig = mergedConfig
+                    }
+                }
+                if (!stoppedConcurrently) {
+                    return@withLock LocationEngineStartResult.Started(
+                        config = mergedConfig,
+                        locationServicesEnabled = settingsInspector.isLocationEnabled()
+                    )
+                }
+                // Engine stopped while updating; fall through cleanly to fresh start.
+            }
+
+            synchronized(lock) {
+                consumerConfigs[consumerId] = validatedConfig
+            }
+            val startResult = startInternal(mergedConfig, isConsumerManaged = true)
+            if (startResult is LocationEngineStartResult.Rejected) {
+                synchronized(lock) {
+                    if (prevConsumerConfig != null) {
+                        consumerConfigs[consumerId] = prevConsumerConfig
+                    } else {
+                        consumerConfigs.remove(consumerId)
+                    }
+                }
+            }
+            startResult
+        }
+    }
+
+    /**
+     * Releases an active consumer. If other consumers remain, reconfigures Play Services in place
+     * to match the remaining consumers. Stops Play Services only when the last consumer exits.
+     */
+    suspend fun releaseConsumer(consumerId: TrackingConsumerId): LocationEngineConfig? {
+        return consumerMutex.withLock {
+            val remainingMerged: LocationEngineConfig?
+            val subscription: LocationClientSubscription?
+            val capturedGen: Long
+            val shouldReconfigure: Boolean
+
+            synchronized(lock) {
+                consumerConfigs.remove(consumerId)
+                val remaining = buildList {
+                    addAll(consumerConfigs.values)
+                    legacyStartConfig?.let(::add)
+                }
+                if (remaining.isEmpty()) {
+                    remainingMerged = null
+                    subscription = null
+                    capturedGen = generation
+                    shouldReconfigure = false
+                } else {
+                    remainingMerged = LocationEngineConfig.merge(remaining)
+                    subscription = activeSubscription
+                    capturedGen = generation
+                    shouldReconfigure = state == LocationEngineState.ACTIVE &&
+                        subscription != null &&
+                        remainingMerged != activeMergedConfig
+                }
+            }
+
+            if (remainingMerged == null) {
+                stop()
+                return@withLock null
+            }
+
+            if (shouldReconfigure && subscription != null) {
+                val res = try {
+                    subscription.updateConfig(remainingMerged)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
+                if (res.isSuccess) {
+                    synchronized(lock) {
+                        if (generation == capturedGen && state == LocationEngineState.ACTIVE) {
+                            activeMergedConfig = remainingMerged
+                        }
+                    }
+                } else {
+                    val failure = res.exceptionOrNull()
+                    if (failure !is SecurityException) {
+                        emitError(
+                            LocationEngineError.ProviderFailure(
+                                message = failure?.message ?: "Failed to shrink FusedLocationProviderClient request after consumer stop.",
+                                cause = failure
+                            )
+                        )
+                    }
+                }
+            } else {
+                synchronized(lock) {
+                    if (generation == capturedGen && state == LocationEngineState.ACTIVE) {
+                        activeMergedConfig = remainingMerged
+                    }
+                }
+            }
+            remainingMerged
+        }
+    }
 
     suspend fun start(config: LocationEngineConfig = LocationEngineConfig()): LocationEngineStartResult {
         val validatedConfig = try {
@@ -90,7 +322,13 @@ class FusedLocationEngine(
             emitError(error)
             return LocationEngineStartResult.Rejected(error)
         }
+        return startInternal(validatedConfig, isConsumerManaged = false)
+    }
 
+    private suspend fun startInternal(
+        validatedConfig: LocationEngineConfig,
+        isConsumerManaged: Boolean
+    ): LocationEngineStartResult {
         val currentGeneration: Long
         var earlyRejectionError: LocationEngineError? = null
         var transitionedToError = false
@@ -116,6 +354,10 @@ class FusedLocationEngine(
                 else -> {
                     generation += 1L
                     currentGeneration = generation
+                    if (!isConsumerManaged) {
+                        legacyStartConfig = validatedConfig
+                    }
+                    activeMergedConfig = validatedConfig
                     transitionedToStarting = setStateLocked(LocationEngineState.STARTING)
                 }
             }
@@ -168,7 +410,7 @@ class FusedLocationEngine(
                     handleAsyncFailure(currentGeneration, failure)
                 }
             )
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             stop()
             throw cancelled
         } catch (t: Throwable) {
@@ -194,6 +436,10 @@ class FusedLocationEngine(
             synchronized(lock) {
                 if (generation == currentGeneration) {
                     activeSubscription = null
+                    activeMergedConfig = null
+                    if (!isConsumerManaged) {
+                        legacyStartConfig = null
+                    }
                     errorStateChanged = setStateLocked(LocationEngineState.ERROR)
                     currentListeners = listenersSnapshotLocked()
                 }
@@ -213,6 +459,7 @@ class FusedLocationEngine(
                 stoppedDuringRegistration = true
             } else {
                 activeSubscription = subscription
+                activeMergedConfig = validatedConfig
                 activeStateChanged = setStateLocked(LocationEngineState.ACTIVE)
                 activeListeners = listenersSnapshotLocked()
             }
@@ -242,6 +489,9 @@ class FusedLocationEngine(
             generation += 1L
             subscriptionToRemove = activeSubscription
             activeSubscription = null
+            consumerConfigs.clear()
+            legacyStartConfig = null
+            activeMergedConfig = null
             stoppedStateChanged = if (state != LocationEngineState.IDLE) {
                 setStateLocked(LocationEngineState.STOPPED)
             } else {
@@ -318,6 +568,9 @@ class FusedLocationEngine(
             generation += 1L
             subscriptionToRemove = activeSubscription
             activeSubscription = null
+            consumerConfigs.clear()
+            legacyStartConfig = null
+            activeMergedConfig = null
             errorStateChanged = setStateLocked(LocationEngineState.ERROR)
             currentListeners = listenersSnapshotLocked()
         }
