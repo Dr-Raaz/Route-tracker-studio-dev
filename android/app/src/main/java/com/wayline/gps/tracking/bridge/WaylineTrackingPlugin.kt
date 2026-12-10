@@ -37,7 +37,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONException
@@ -112,7 +111,6 @@ open class WaylineTrackingPlugin : Plugin() {
         liveShareStatusJob = scope.launch {
             var lastEmitted: LiveShareStatusSnapshot? = null
             NativeLiveShareStatusRegistry.status
-                .distinctUntilChanged()
                 .collect { snapshot ->
                     if (lastEmitted == null) {
                         lastEmitted = snapshot
