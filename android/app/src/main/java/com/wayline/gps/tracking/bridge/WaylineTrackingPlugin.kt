@@ -20,6 +20,7 @@ import com.getcapacitor.annotation.Permission
 import com.wayline.gps.tracking.db.TrackingRepository
 import com.wayline.gps.tracking.location.AndroidLocationPermissionChecker
 import com.wayline.gps.tracking.location.AndroidLocationSettingsInspector
+import com.wayline.gps.tracking.service.LiveShareCredentialStateMachine
 import com.wayline.gps.tracking.service.LiveShareStatusSnapshot
 import com.wayline.gps.tracking.service.NativeLiveShareCredentialStore
 import com.wayline.gps.tracking.service.NativeLiveShareStatusRegistry
@@ -468,21 +469,39 @@ open class WaylineTrackingPlugin : Plugin() {
             return
         }
         val appContext = context.applicationContext
-        val updated = NativeLiveShareCredentialStore.updateAuthEnvelope(
+        val result = NativeLiveShareCredentialStore.updateAuthEnvelopeResult(
             appContext,
             supabaseUrl,
             publishableKey,
             accessToken,
             refreshToken
         )
-        if (updated != null && WaylineLocationForegroundService.isServiceStartingOrRunning) {
-            val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
-                action = WaylineLocationForegroundService.ACTION_UPDATE_LIVE_SHARING_AUTH
-                putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+        when (result.status) {
+            LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.UPDATED -> {
+                if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
+                    val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                        action = WaylineLocationForegroundService.ACTION_UPDATE_LIVE_SHARING_AUTH
+                        putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+                    }
+                    runCatching { appContext.startService(serviceIntent) }
+                }
+                call.resolve(JSObject().put("updated", true))
             }
-            runCatching { appContext.startService(serviceIntent) }
+            LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.CLEARED_IDENTITY_CHANGED -> {
+                if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
+                    val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                        action = WaylineLocationForegroundService.ACTION_CLEAR_ALL_LIVE_SHARING
+                        putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+                    }
+                    runCatching { appContext.startService(serviceIntent) }
+                }
+                call.resolve(JSObject().put("updated", false))
+            }
+            LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.IGNORED_STALE_TOKEN,
+            LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.IGNORED_NO_TARGETS -> {
+                call.resolve(JSObject().put("updated", false))
+            }
         }
-        call.resolve(JSObject().put("updated", updated != null))
     }
 
     @PluginMethod

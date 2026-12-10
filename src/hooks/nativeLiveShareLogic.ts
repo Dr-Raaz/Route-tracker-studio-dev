@@ -154,9 +154,11 @@ export function shouldAcceptIncomingJwt(
 
 export async function resolveNativeSupabaseCredentials(params: {
   client: NativeShareSupabaseClientLike;
-  plugin: Pick<WaylineTrackingPluginInterface, 'getLiveSharingCredentials'>;
+  plugin: Pick<WaylineTrackingPluginInterface, 'getLiveSharingCredentials'> &
+    Partial<Pick<WaylineTrackingPluginInterface, 'clearLiveSharingAuth'>>;
   supabaseUrl?: string | null;
   publishableKey?: string | null;
+  expectedUserId?: string | null;
 }): Promise<NativeLiveShareAuthBundle> {
   const supabaseUrl = params.supabaseUrl?.trim() ?? '';
   const publishableKey = params.publishableKey?.trim() ?? '';
@@ -174,7 +176,20 @@ export async function resolveNativeSupabaseCredentials(params: {
   ]);
 
   let session = initialAuth.session;
+  const nativeSubject = extractJwtClaims(nativeCredentials.accessToken)?.subject ?? null;
+  const expectedSubject =
+    params.expectedUserId?.trim() ||
+    extractJwtClaims(session?.access_token)?.subject ||
+    null;
+  const nativeBelongsToDifferentUser =
+    Boolean(expectedSubject && nativeSubject && expectedSubject !== nativeSubject);
+
+  if (nativeCredentials.available && nativeBelongsToDifferentUser) {
+    await params.plugin.clearLiveSharingAuth?.().catch(() => undefined);
+  }
+
   if (
+    !nativeBelongsToDifferentUser &&
     nativeCredentials.available &&
     nativeCredentials.accessToken &&
     nativeCredentials.refreshToken &&
@@ -310,13 +325,30 @@ export async function applyNativeRotatedCredentialsToSupabase(params: {
   client: NativeShareSupabaseClientLike;
   credentials: { accessToken: string; refreshToken: string };
   requireActiveSession?: boolean;
+  expectedUserId?: string | null;
+  plugin?: Partial<Pick<WaylineTrackingPluginInterface, 'clearLiveSharingAuth'>>;
 }): Promise<boolean> {
-  const { client, credentials, requireActiveSession = true } = params;
+  const {
+    client,
+    credentials,
+    requireActiveSession = true,
+    expectedUserId,
+    plugin,
+  } = params;
   if (!credentials.accessToken || !credentials.refreshToken) return false;
   const { data } = await client.auth.getSession();
   if (requireActiveSession && !data.session?.access_token) {
     return false;
   }
+
+  const incomingSub = extractJwtClaims(credentials.accessToken)?.subject ?? null;
+  const sessionSub = extractJwtClaims(data.session?.access_token)?.subject ?? null;
+  const activeSubject = expectedUserId?.trim() || sessionSub;
+  if (activeSubject && incomingSub && activeSubject !== incomingSub) {
+    await plugin?.clearLiveSharingAuth?.().catch(() => undefined);
+    return false;
+  }
+
   if (
     !shouldAcceptIncomingJwt(data.session?.access_token, credentials.accessToken, {
       rejectDifferentUser: true,
@@ -333,8 +365,10 @@ export async function applyNativeRotatedCredentialsToSupabase(params: {
 
 export async function syncNativeCredentialsToSupabase(params: {
   client: NativeShareSupabaseClientLike;
-  plugin: Pick<WaylineTrackingPluginInterface, 'getLiveSharingCredentials'>;
+  plugin: Pick<WaylineTrackingPluginInterface, 'getLiveSharingCredentials'> &
+    Partial<Pick<WaylineTrackingPluginInterface, 'clearLiveSharingAuth'>>;
   requireActiveSession?: boolean;
+  expectedUserId?: string | null;
 }): Promise<boolean> {
   const nativeCredentials = await params.plugin
     .getLiveSharingCredentials()
@@ -355,6 +389,8 @@ export async function syncNativeCredentialsToSupabase(params: {
       refreshToken: nativeCredentials.refreshToken,
     },
     requireActiveSession: params.requireActiveSession,
+    expectedUserId: params.expectedUserId,
+    plugin: params.plugin,
   });
 }
 
@@ -364,16 +400,43 @@ export async function syncSupabaseAuthEventToNative(params: {
   plugin: Pick<WaylineTrackingPluginInterface, 'updateLiveSharingAuth' | 'clearLiveSharingAuth'>;
   supabaseUrl?: string | null;
   publishableKey?: string | null;
+  previousUserId?: string | null;
+  expectedUserId?: string | null;
+  isSigningOut?: boolean;
 }): Promise<void> {
-  const { event, session, plugin, supabaseUrl, publishableKey } = params;
-  if (event === 'SIGNED_OUT') {
+  const {
+    event,
+    session,
+    plugin,
+    supabaseUrl,
+    publishableKey,
+    previousUserId,
+    expectedUserId,
+    isSigningOut = false,
+  } = params;
+
+  if (isSigningOut || event === 'SIGNED_OUT' || !session) {
+    await plugin.clearLiveSharingAuth().catch(() => undefined);
+    return;
+  }
+
+  const sessionUserId =
+    session.user?.id?.trim() || extractJwtClaims(session.access_token)?.subject || null;
+
+  // Reject delayed callbacks belonging to an earlier user when another account is active.
+  if (expectedUserId && sessionUserId && expectedUserId !== sessionUserId) {
+    return;
+  }
+
+  // Account switch in-place: immediately purge previous user's Keystore targets and stop service.
+  if (previousUserId && sessionUserId && previousUserId !== sessionUserId) {
     await plugin.clearLiveSharingAuth().catch(() => undefined);
     return;
   }
 
   if (
     (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') &&
-    session?.access_token &&
+    session.access_token &&
     session.refresh_token
   ) {
     await plugin

@@ -19,6 +19,8 @@ import { createWaylineListenerRegistry, WaylineTracking } from '../services/gps/
 import { subscribeAppForegroundResume } from '../utils/platform';
 import {
   applyNativeRotatedCredentialsToSupabase,
+  createSerializedAsyncQueue,
+  extractJwtClaims,
   syncNativeCredentialsToSupabase,
   syncSupabaseAuthEventToNative,
 } from './nativeLiveShareLogic';
@@ -34,6 +36,9 @@ export function useAuth() {
   const sessionGeneration = useRef(0);
   const controllerRef = useRef<AuthSessionController | null>(null);
   const signingOutRef = useRef(false);
+  const lastSyncedUserIdRef = useRef<string | null>(null);
+  const authSyncEpochRef = useRef(0);
+  const nativeAuthSyncQueueRef = useRef(createSerializedAsyncQueue());
 
   useEffect(() => {
     const client = supabaseClient;
@@ -48,18 +53,57 @@ export function useAuth() {
     controllerRef.current = controller;
 
     const { data: authListener } = client.auth.onAuthStateChange((event, session) => {
+      const capturedEpoch = authSyncEpochRef.current;
       // Defer Supabase data calls until after the Auth callback releases its internal lock.
       queueMicrotask(() => {
         void controller.handleAuthEvent(event, session);
         if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
-          const effectiveEvent = signingOutRef.current ? 'SIGNED_OUT' : event;
-          void syncSupabaseAuthEventToNative({
-            event: effectiveEvent,
-            session: effectiveEvent === 'SIGNED_OUT' ? null : session,
-            plugin: WaylineTracking,
-            supabaseUrl: import.meta.env.VITE_SUPABASE_URL,
-            publishableKey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-          });
+          const isSigningOut = signingOutRef.current || event === 'SIGNED_OUT' || !session;
+          if (!isSigningOut && capturedEpoch !== authSyncEpochRef.current) {
+            return;
+          }
+          const incomingUserId =
+            session?.user?.id?.trim() ||
+            extractJwtClaims(session?.access_token)?.subject ||
+            null;
+          const previousUserId = lastSyncedUserIdRef.current;
+
+          if (
+            !isSigningOut &&
+            event === 'TOKEN_REFRESHED' &&
+            previousUserId &&
+            incomingUserId &&
+            previousUserId !== incomingUserId
+          ) {
+            void nativeAuthSyncQueueRef.current.enqueue(() =>
+              syncSupabaseAuthEventToNative({
+                event,
+                session,
+                previousUserId,
+                expectedUserId: previousUserId,
+                isSigningOut: false,
+                plugin: WaylineTracking,
+                supabaseUrl: import.meta.env.VITE_SUPABASE_URL,
+                publishableKey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+              })
+            );
+            return;
+          }
+
+          const expectedUserId = isSigningOut ? null : incomingUserId;
+          lastSyncedUserIdRef.current = expectedUserId;
+          void nativeAuthSyncQueueRef.current.enqueue(() =>
+            syncSupabaseAuthEventToNative({
+              event: isSigningOut ? 'SIGNED_OUT' : event,
+              session: isSigningOut ? null : session,
+              previousUserId,
+              expectedUserId,
+              isSigningOut,
+              plugin: WaylineTracking,
+              supabaseUrl: import.meta.env.VITE_SUPABASE_URL,
+              publishableKey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+            })
+          );
         }
       });
     });
@@ -87,6 +131,8 @@ export function useAuth() {
     }
 
     let active = true;
+    const expectedUserId = state.userId;
+    lastSyncedUserIdRef.current = expectedUserId;
     const listeners = createWaylineListenerRegistry();
 
     void registerAndroidPushDevice(supabaseClient, state.userId, () => active).catch((error) => {
@@ -98,10 +144,13 @@ export function useAuth() {
 
     const syncFromNative = () => {
       if (!active || signingOutRef.current || !supabaseClient) return;
-      void syncNativeCredentialsToSupabase({
-        client: supabaseClient,
-        plugin: WaylineTracking,
-      }).catch(() => undefined);
+      void nativeAuthSyncQueueRef.current.enqueue(() =>
+        syncNativeCredentialsToSupabase({
+          client: supabaseClient!,
+          plugin: WaylineTracking,
+          expectedUserId,
+        }).catch(() => undefined)
+      );
     };
 
     syncFromNative();
@@ -111,10 +160,14 @@ export function useAuth() {
     void listeners.register('liveShareCredentialsRotated', () =>
       WaylineTracking.addListener('liveShareCredentialsRotated', (credentials) => {
         if (!active || signingOutRef.current || !supabaseClient) return;
-        void applyNativeRotatedCredentialsToSupabase({
-          client: supabaseClient,
-          credentials,
-        }).catch(() => undefined);
+        void nativeAuthSyncQueueRef.current.enqueue(() =>
+          applyNativeRotatedCredentialsToSupabase({
+            client: supabaseClient!,
+            credentials,
+            expectedUserId,
+            plugin: WaylineTracking,
+          }).catch(() => undefined)
+        );
       })
     );
 
@@ -157,9 +210,13 @@ export function useAuth() {
     const isAndroidNative =
       Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
     signingOutRef.current = true;
+    authSyncEpochRef.current += 1;
+    lastSyncedUserIdRef.current = null;
     try {
       if (isAndroidNative) {
-        await WaylineTracking.clearLiveSharingAuth().catch(() => undefined);
+        await nativeAuthSyncQueueRef.current.enqueue(() =>
+          WaylineTracking.clearLiveSharingAuth().catch(() => undefined)
+        );
       }
       await signOutLocally(client);
       sessionGeneration.current++;
@@ -167,7 +224,9 @@ export function useAuth() {
       dispatch({ type: 'signed-out' });
       if (isAndroidNative) {
         // Clear again after sign-out state settles so any in-flight start/refresh write loses.
-        await WaylineTracking.clearLiveSharingAuth().catch(() => undefined);
+        await nativeAuthSyncQueueRef.current.enqueue(() =>
+          WaylineTracking.clearLiveSharingAuth().catch(() => undefined)
+        );
       }
     } finally {
       signingOutRef.current = false;

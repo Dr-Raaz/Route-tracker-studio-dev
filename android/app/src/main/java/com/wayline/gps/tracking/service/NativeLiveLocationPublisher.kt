@@ -407,6 +407,8 @@ internal class NativeLiveLocationPublisher(
         updateTargets(chatSessionIds = sessionIds, familyEnabled = currentFamily)
     }
 
+    fun currentAccessToken(): String = synchronized(lock) { accessTokenValue }
+
     fun updateAuth(
         supabaseUrl: String? = null,
         publishableKey: String? = null,
@@ -416,25 +418,56 @@ internal class NativeLiveLocationPublisher(
         val nextAccess = accessToken.trim()
         val nextRefresh = refreshToken.trim()
         if (nextAccess.isBlank() || nextRefresh.isBlank()) return
+        var identityChanged = false
         synchronized(lock) {
             if (closed) return
-            if (!LiveLocationSampleValidator.shouldAcceptTokenUpdate(accessTokenValue, nextAccess)) {
-                return
+            when (LiveLocationSampleValidator.evaluateTokenUpdate(accessTokenValue, nextAccess)) {
+                LiveLocationSampleValidator.TokenUpdateDecision.REJECT_STALE_OR_INVALID -> return
+                LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_IDENTITY_CHANGED -> {
+                    identityChanged = true
+                    if (!supabaseUrl.isNullOrBlank()) supabaseUrlValue = supabaseUrl.trim()
+                    if (!publishableKey.isNullOrBlank()) publishableKeyValue = publishableKey.trim()
+                    accessTokenValue = nextAccess
+                    refreshTokenValue = nextRefresh
+                    chatSessionIdsValue = emptySet()
+                    familyEnabledValue = false
+                    chatTrackers.clear()
+                    revokedChatSessionIds.clear()
+                    familyRevoked = false
+                    authRevoked = false
+                    latestValidatedSample = null
+                    gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
+                    gpsError = null
+                    chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
+                    chatLastPublishedAt = null
+                    chatError = null
+                    familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
+                    familyLastPublishedAt = null
+                    familyError = null
+                    targetVersion += 1L
+                    wakeupJob?.cancel()
+                    wakeupJob = null
+                }
+                LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_SAME_IDENTITY -> {
+                    val credentialsChanged = nextAccess != accessTokenValue || nextRefresh != refreshTokenValue
+                    if (!supabaseUrl.isNullOrBlank()) supabaseUrlValue = supabaseUrl.trim()
+                    if (!publishableKey.isNullOrBlank()) publishableKeyValue = publishableKey.trim()
+                    accessTokenValue = nextAccess
+                    refreshTokenValue = nextRefresh
+                    if (credentialsChanged) {
+                        authRevoked = false
+                        revokedChatSessionIds.clear()
+                        familyRevoked = false
+                    }
+                    targetVersion += 1L
+                    chatTrackers.values.forEach { it.clearBackoff() }
+                    familyTracker.clearBackoff()
+                    kickWorkerIfNeededLocked()
+                }
             }
-            val credentialsChanged = nextAccess != accessTokenValue || nextRefresh != refreshTokenValue
-            if (!supabaseUrl.isNullOrBlank()) supabaseUrlValue = supabaseUrl.trim()
-            if (!publishableKey.isNullOrBlank()) publishableKeyValue = publishableKey.trim()
-            accessTokenValue = nextAccess
-            refreshTokenValue = nextRefresh
-            if (credentialsChanged) {
-                authRevoked = false
-                revokedChatSessionIds.clear()
-                familyRevoked = false
-            }
-            targetVersion += 1L
-            chatTrackers.values.forEach { it.clearBackoff() }
-            familyTracker.clearBackoff()
-            kickWorkerIfNeededLocked()
+        }
+        if (identityChanged) {
+            emitStatus()
         }
     }
 
@@ -896,17 +929,31 @@ internal class NativeLiveLocationPublisher(
             }
             when (val refreshed = transport.refreshSessionTokens(url, key, currentRefresh)) {
                 is TokenRefreshOutcome.Success -> {
-                    synchronized(lock) {
-                        accessTokenValue = refreshed.accessToken
-                        refreshTokenValue = refreshed.refreshToken
-                        authRevoked = false
+                    val outcome = synchronized(lock) {
+                        if (closed) {
+                            RefreshAttemptResult.TransientFailure
+                        } else if (
+                            LiveLocationSampleValidator.evaluateTokenUpdate(
+                                accessTokenValue,
+                                refreshed.accessToken
+                            ) != LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_SAME_IDENTITY
+                        ) {
+                            RefreshAttemptResult.TransientFailure
+                        } else {
+                            accessTokenValue = refreshed.accessToken
+                            refreshTokenValue = refreshed.refreshToken
+                            authRevoked = false
+                            RefreshAttemptResult.Refreshed(refreshed.accessToken)
+                        }
                     }
-                    onTokensRotated(refreshed.accessToken, refreshed.refreshToken)
-                    NativeLiveShareStatusRegistry.emitRotatedCredentials(
-                        accessToken = refreshed.accessToken,
-                        refreshToken = refreshed.refreshToken
-                    )
-                    RefreshAttemptResult.Refreshed(refreshed.accessToken)
+                    if (outcome is RefreshAttemptResult.Refreshed) {
+                        onTokensRotated(refreshed.accessToken, refreshed.refreshToken)
+                        NativeLiveShareStatusRegistry.emitRotatedCredentials(
+                            accessToken = refreshed.accessToken,
+                            refreshToken = refreshed.refreshToken
+                        )
+                    }
+                    outcome
                 }
                 is TokenRefreshOutcome.InvalidGrant -> {
                     logger(

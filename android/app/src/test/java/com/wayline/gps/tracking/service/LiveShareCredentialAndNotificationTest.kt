@@ -134,4 +134,165 @@ class LiveShareCredentialAndNotificationTest {
         assertEquals("Sharing live location in active chat", singleChatOnly.body)
         assertEquals(TrackingNotificationStopTarget.STOP_CHAT_LIVE_SHARING, singleChatOnly.stopTarget)
     }
+
+    @Test
+    fun credentialStateMachinePreservesSameUserRefreshAndIsolatesIdentityChangesAndSignOut() {
+        val userAOlder = fakeJwt(sub = "user-a", expSec = 1_500L, iatSec = 900L)
+        val userAMid = fakeJwt(sub = "user-a", expSec = 2_000L, iatSec = 1_000L)
+        val userANewer = fakeJwt(sub = "user-a", expSec = 3_000L, iatSec = 1_500L)
+        val userB = fakeJwt(sub = "user-b", expSec = 4_000L, iatSec = 2_000L)
+
+        val userAActive = NativeLiveShareCredentialStore.Credentials(
+            supabaseUrl = "https://example.supabase.co",
+            publishableKey = "pk_live_123",
+            accessToken = userAMid,
+            refreshToken = "ref-a-mid",
+            sessionIds = setOf("chat-a1"),
+            familyEnabled = true
+        )
+
+        // 1. Same-user newer token accepted and preserves both Chat and Family targets.
+        val sameUserUpdated = LiveShareCredentialStateMachine.applyAuthEnvelopeUpdate(
+            current = userAActive,
+            supabaseUrl = null,
+            publishableKey = null,
+            accessToken = userANewer,
+            refreshToken = "ref-a-new"
+        )
+        assertEquals(
+            LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.UPDATED,
+            sameUserUpdated.status
+        )
+        assertEquals(setOf("chat-a1"), sameUserUpdated.nextCredentials?.sessionIds)
+        assertTrue(sameUserUpdated.nextCredentials?.familyEnabled == true)
+        assertEquals(userANewer, sameUserUpdated.nextCredentials?.accessToken)
+
+        // 2. Same-user older token rejected without mutating stored token or targets.
+        val sameUserStale = LiveShareCredentialStateMachine.applyAuthEnvelopeUpdate(
+            current = sameUserUpdated.nextCredentials,
+            supabaseUrl = null,
+            publishableKey = null,
+            accessToken = userAOlder,
+            refreshToken = "ref-a-old"
+        )
+        assertEquals(
+            LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.IGNORED_STALE_TOKEN,
+            sameUserStale.status
+        )
+        assertEquals(userANewer, sameUserStale.nextCredentials?.accessToken)
+        assertEquals(
+            sameUserUpdated.nextCredentials,
+            LiveShareCredentialStateMachine.applyTokenRotation(
+                current = sameUserUpdated.nextCredentials,
+                accessToken = userAOlder,
+                refreshToken = "ref-a-old"
+            )
+        )
+
+        // 3. Different-user token never carries over User A's Chat sessions or Family flag.
+        val switchedEnvelope = LiveShareCredentialStateMachine.applyAuthEnvelopeUpdate(
+            current = sameUserUpdated.nextCredentials,
+            supabaseUrl = null,
+            publishableKey = null,
+            accessToken = userB,
+            refreshToken = "ref-b"
+        )
+        assertEquals(
+            LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.CLEARED_IDENTITY_CHANGED,
+            switchedEnvelope.status
+        )
+        assertNull(switchedEnvelope.nextCredentials)
+
+        // Cross-account applyFamilySharing clears previous user's Chat sessions.
+        val switchedToFamilyB = LiveShareCredentialStateMachine.applyFamilySharing(
+            current = sameUserUpdated.nextCredentials,
+            supabaseUrl = "https://example.supabase.co",
+            publishableKey = "pk_live_123",
+            accessToken = userB,
+            refreshToken = "ref-b"
+        )
+        assertEquals(emptySet<String>(), switchedToFamilyB.sessionIds)
+        assertTrue(switchedToFamilyB.familyEnabled)
+
+        // Cross-account applyChatSharing clears previous user's Family flag.
+        val switchedToChatB = LiveShareCredentialStateMachine.applyChatSharing(
+            current = sameUserUpdated.nextCredentials,
+            supabaseUrl = "https://example.supabase.co",
+            publishableKey = "pk_live_123",
+            accessToken = userB,
+            refreshToken = "ref-b",
+            sessionIds = setOf("chat-b1")
+        )
+        assertEquals(setOf("chat-b1"), switchedToChatB.sessionIds)
+        assertFalse(switchedToChatB.familyEnabled)
+
+        // Cross-account applyTokenRotation never replaces stored user token.
+        assertEquals(
+            sameUserUpdated.nextCredentials,
+            LiveShareCredentialStateMachine.applyTokenRotation(
+                current = sameUserUpdated.nextCredentials,
+                accessToken = userB,
+                refreshToken = "ref-b"
+            )
+        )
+
+        // 4. Delayed previous-user token update after sign-out (current == null) cannot restore targets.
+        val delayedAfterSignOut = LiveShareCredentialStateMachine.applyAuthEnvelopeUpdate(
+            current = null,
+            supabaseUrl = "https://example.supabase.co",
+            publishableKey = "pk_live_123",
+            accessToken = userANewer,
+            refreshToken = "ref-a-new"
+        )
+        assertEquals(
+            LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.IGNORED_NO_TARGETS,
+            delayedAfterSignOut.status
+        )
+        assertNull(delayedAfterSignOut.nextCredentials)
+        assertNull(
+            LiveShareCredentialStateMachine.applyTokenRotation(
+                current = null,
+                accessToken = userANewer,
+                refreshToken = "ref-a-new"
+            )
+        )
+
+        // 5. Sign-out followed by User B sign-in leaves targets empty until User B explicitly shares.
+        val userBAfterSignOut = LiveShareCredentialStateMachine.applyAuthEnvelopeUpdate(
+            current = null,
+            supabaseUrl = "https://example.supabase.co",
+            publishableKey = "pk_live_123",
+            accessToken = userB,
+            refreshToken = "ref-b"
+        )
+        assertEquals(
+            LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.IGNORED_NO_TARGETS,
+            userBAfterSignOut.status
+        )
+        assertNull(userBAfterSignOut.nextCredentials)
+    }
+
+    private fun fakeJwt(sub: String, expSec: Long, iatSec: Long): String {
+        val header = encodeBase64Url("""{"alg":"HS256","typ":"JWT"}""")
+        val payload = encodeBase64Url("""{"sub":"$sub","exp":$expSec,"iat":$iatSec}""")
+        return "$header.$payload.sig"
+    }
+
+    private fun encodeBase64Url(text: String): String {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val out = StringBuilder(((bytes.size + 2) / 3) * 4)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val b1 = if (i + 1 < bytes.size) bytes[i + 1].toInt() and 0xFF else 0
+            val b2 = if (i + 2 < bytes.size) bytes[i + 2].toInt() and 0xFF else 0
+            out.append(alphabet[(b0 ushr 2) and 0x3F])
+            out.append(alphabet[((b0 shl 4) or (b1 ushr 4)) and 0x3F])
+            if (i + 1 < bytes.size) out.append(alphabet[((b1 shl 2) or (b2 ushr 6)) and 0x3F])
+            if (i + 2 < bytes.size) out.append(alphabet[b2 and 0x3F])
+            i += 3
+        }
+        return out.toString()
+    }
 }

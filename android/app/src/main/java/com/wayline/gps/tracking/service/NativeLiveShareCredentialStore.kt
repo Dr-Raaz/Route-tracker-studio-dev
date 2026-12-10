@@ -221,9 +221,156 @@ internal object LiveShareCredentialCodec {
 }
 
 /**
+ * Pure JVM state-transition logic for credential & target isolation across token refreshes,
+ * stale delayed callbacks, and account switches.
+ */
+internal object LiveShareCredentialStateMachine {
+
+    enum class AuthEnvelopeUpdateStatus {
+        UPDATED,
+        CLEARED_IDENTITY_CHANGED,
+        IGNORED_STALE_TOKEN,
+        IGNORED_NO_TARGETS
+    }
+
+    data class AuthEnvelopeTransitionResult(
+        val status: AuthEnvelopeUpdateStatus,
+        val nextCredentials: NativeLiveShareCredentialStore.Credentials?
+    )
+
+    fun applyChatSharing(
+        current: NativeLiveShareCredentialStore.Credentials?,
+        supabaseUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        refreshToken: String,
+        sessionIds: Set<String>
+    ): NativeLiveShareCredentialStore.Credentials {
+        val decision = current?.let {
+            LiveLocationSampleValidator.evaluateTokenUpdate(it.accessToken, accessToken)
+        } ?: LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_SAME_IDENTITY
+
+        val sameUser = decision != LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_IDENTITY_CHANGED
+        val useIncomingTokens = current == null ||
+            decision != LiveLocationSampleValidator.TokenUpdateDecision.REJECT_STALE_OR_INVALID
+        val resolvedAccess = if (useIncomingTokens) accessToken else current!!.accessToken
+        val resolvedRefresh = if (useIncomingTokens) refreshToken else current!!.refreshToken
+        // Never retain a previous user's Family authorization when identity changes.
+        val preservedFamilyEnabled = if (sameUser) (current?.familyEnabled ?: false) else false
+
+        return NativeLiveShareCredentialStore.Credentials(
+            supabaseUrl = supabaseUrl.trim(),
+            publishableKey = publishableKey.trim(),
+            accessToken = resolvedAccess.trim(),
+            refreshToken = resolvedRefresh.trim(),
+            sessionIds = sessionIds.map(String::trim).filter(String::isNotEmpty).toSet(),
+            familyEnabled = preservedFamilyEnabled
+        )
+    }
+
+    fun applyFamilySharing(
+        current: NativeLiveShareCredentialStore.Credentials?,
+        supabaseUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        refreshToken: String
+    ): NativeLiveShareCredentialStore.Credentials {
+        val decision = current?.let {
+            LiveLocationSampleValidator.evaluateTokenUpdate(it.accessToken, accessToken)
+        } ?: LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_SAME_IDENTITY
+
+        val sameUser = decision != LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_IDENTITY_CHANGED
+        val useIncomingTokens = current == null ||
+            decision != LiveLocationSampleValidator.TokenUpdateDecision.REJECT_STALE_OR_INVALID
+        val resolvedAccess = if (useIncomingTokens) accessToken else current!!.accessToken
+        val resolvedRefresh = if (useIncomingTokens) refreshToken else current!!.refreshToken
+        // Never retain a previous user's Chat sessions when identity changes.
+        val preservedSessions = if (sameUser) (current?.sessionIds ?: emptySet()) else emptySet()
+
+        return NativeLiveShareCredentialStore.Credentials(
+            supabaseUrl = supabaseUrl.trim(),
+            publishableKey = publishableKey.trim(),
+            accessToken = resolvedAccess.trim(),
+            refreshToken = resolvedRefresh.trim(),
+            sessionIds = preservedSessions,
+            familyEnabled = true
+        )
+    }
+
+    fun applyTokenRotation(
+        current: NativeLiveShareCredentialStore.Credentials?,
+        accessToken: String,
+        refreshToken: String
+    ): NativeLiveShareCredentialStore.Credentials? {
+        if (current == null || !current.hasAnyTarget) return null
+        val decision = LiveLocationSampleValidator.evaluateTokenUpdate(current.accessToken, accessToken)
+        if (decision != LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_SAME_IDENTITY) {
+            return current
+        }
+        val nextAccess = accessToken.trim()
+        val nextRefresh = refreshToken.trim()
+        if (nextAccess.isBlank() || nextRefresh.isBlank()) return current
+        return current.copy(accessToken = nextAccess, refreshToken = nextRefresh)
+    }
+
+    fun applyAuthEnvelopeUpdate(
+        current: NativeLiveShareCredentialStore.Credentials?,
+        supabaseUrl: String?,
+        publishableKey: String?,
+        accessToken: String,
+        refreshToken: String
+    ): AuthEnvelopeTransitionResult {
+        if (current == null || !current.hasAnyTarget) {
+            return AuthEnvelopeTransitionResult(
+                status = AuthEnvelopeUpdateStatus.IGNORED_NO_TARGETS,
+                nextCredentials = null
+            )
+        }
+        val nextAccess = accessToken.trim()
+        val nextRefresh = refreshToken.trim()
+        if (nextAccess.isBlank() || nextRefresh.isBlank()) {
+            return AuthEnvelopeTransitionResult(
+                status = AuthEnvelopeUpdateStatus.IGNORED_STALE_TOKEN,
+                nextCredentials = current
+            )
+        }
+
+        return when (LiveLocationSampleValidator.evaluateTokenUpdate(current.accessToken, nextAccess)) {
+            LiveLocationSampleValidator.TokenUpdateDecision.REJECT_STALE_OR_INVALID -> {
+                AuthEnvelopeTransitionResult(
+                    status = AuthEnvelopeUpdateStatus.IGNORED_STALE_TOKEN,
+                    nextCredentials = current
+                )
+            }
+            LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_IDENTITY_CHANGED -> {
+                // Account switch without an active sharing target for the new user:
+                // purge all previous-user targets so the new user must opt in explicitly.
+                AuthEnvelopeTransitionResult(
+                    status = AuthEnvelopeUpdateStatus.CLEARED_IDENTITY_CHANGED,
+                    nextCredentials = null
+                )
+            }
+            LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_SAME_IDENTITY -> {
+                val updated = current.copy(
+                    supabaseUrl = supabaseUrl?.trim()?.takeIf { it.isNotBlank() } ?: current.supabaseUrl,
+                    publishableKey = publishableKey?.trim()?.takeIf { it.isNotBlank() } ?: current.publishableKey,
+                    accessToken = nextAccess,
+                    refreshToken = nextRefresh
+                )
+                AuthEnvelopeTransitionResult(
+                    status = AuthEnvelopeUpdateStatus.UPDATED,
+                    nextCredentials = updated
+                )
+            }
+        }
+    }
+}
+
+/**
  * Stores live-sharing credentials encrypted with an Android Keystore AES-GCM key.
  * All writes use synchronous `.commit()` so credentials survive immediate service kill/restart,
- * and Chat vs Family sharing flags can be updated or cleared independently without clobbering each other.
+ * and Chat vs Family sharing flags can be updated or cleared independently without clobbering each other
+ * for the same user while isolating across identity changes.
  */
 internal object NativeLiveShareCredentialStore {
     private const val PREFS = "wayline_live_share_secure"
@@ -307,18 +454,13 @@ internal object NativeLiveShareCredentialStore {
         refreshToken: String,
         sessionIds: Set<String>
     ): Credentials {
-        val current = load(context)
-        val useIncomingTokens = current == null ||
-            LiveLocationSampleValidator.shouldAcceptTokenUpdate(current.accessToken, accessToken)
-        val resolvedAccess = if (useIncomingTokens) accessToken else current!!.accessToken
-        val resolvedRefresh = if (useIncomingTokens) refreshToken else current!!.refreshToken
-        val updated = Credentials(
+        val updated = LiveShareCredentialStateMachine.applyChatSharing(
+            current = load(context),
             supabaseUrl = supabaseUrl,
             publishableKey = publishableKey,
-            accessToken = resolvedAccess,
-            refreshToken = resolvedRefresh,
-            sessionIds = sessionIds.map(String::trim).filter(String::isNotEmpty).toSet(),
-            familyEnabled = current?.familyEnabled ?: false
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            sessionIds = sessionIds
         )
         save(context, updated)
         return updated
@@ -354,18 +496,12 @@ internal object NativeLiveShareCredentialStore {
         accessToken: String,
         refreshToken: String
     ): Credentials {
-        val current = load(context)
-        val useIncomingTokens = current == null ||
-            LiveLocationSampleValidator.shouldAcceptTokenUpdate(current.accessToken, accessToken)
-        val resolvedAccess = if (useIncomingTokens) accessToken else current!!.accessToken
-        val resolvedRefresh = if (useIncomingTokens) refreshToken else current!!.refreshToken
-        val updated = Credentials(
+        val updated = LiveShareCredentialStateMachine.applyFamilySharing(
+            current = load(context),
             supabaseUrl = supabaseUrl,
             publishableKey = publishableKey,
-            accessToken = resolvedAccess,
-            refreshToken = resolvedRefresh,
-            sessionIds = current?.sessionIds ?: emptySet(),
-            familyEnabled = true
+            accessToken = accessToken,
+            refreshToken = refreshToken
         )
         save(context, updated)
         return updated
@@ -391,10 +527,47 @@ internal object NativeLiveShareCredentialStore {
     @Synchronized
     fun updateTokens(context: Context, accessToken: String, refreshToken: String) {
         val current = load(context) ?: return
-        if (!LiveLocationSampleValidator.shouldAcceptTokenUpdate(current.accessToken, accessToken)) {
-            return
+        val next = LiveShareCredentialStateMachine.applyTokenRotation(current, accessToken, refreshToken)
+            ?: run {
+                clearAll(context)
+                return
+            }
+        if (next !== current) {
+            save(context, next)
         }
-        save(context, current.copy(accessToken = accessToken, refreshToken = refreshToken))
+    }
+
+    @Synchronized
+    fun updateAuthEnvelopeResult(
+        context: Context,
+        supabaseUrl: String?,
+        publishableKey: String?,
+        accessToken: String,
+        refreshToken: String
+    ): LiveShareCredentialStateMachine.AuthEnvelopeTransitionResult {
+        val current = load(context)
+        val result = LiveShareCredentialStateMachine.applyAuthEnvelopeUpdate(
+            current = current,
+            supabaseUrl = supabaseUrl,
+            publishableKey = publishableKey,
+            accessToken = accessToken,
+            refreshToken = refreshToken
+        )
+        when (result.status) {
+            LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.UPDATED -> {
+                result.nextCredentials?.let { save(context, it) }
+            }
+            LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.CLEARED_IDENTITY_CHANGED -> {
+                clearAll(context)
+            }
+            LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.IGNORED_NO_TARGETS -> {
+                if (current != null && !current.hasAnyTarget) {
+                    clearAll(context)
+                }
+            }
+            LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.IGNORED_STALE_TOKEN -> Unit
+        }
+        return result
     }
 
     @Synchronized
@@ -405,22 +578,14 @@ internal object NativeLiveShareCredentialStore {
         accessToken: String,
         refreshToken: String
     ): Credentials? {
-        val current = load(context) ?: return null
-        if (!current.hasAnyTarget) {
-            clearAll(context)
-            return null
-        }
-        if (!LiveLocationSampleValidator.shouldAcceptTokenUpdate(current.accessToken, accessToken)) {
-            return current
-        }
-        val updated = current.copy(
-            supabaseUrl = supabaseUrl?.trim()?.takeIf { it.isNotBlank() } ?: current.supabaseUrl,
-            publishableKey = publishableKey?.trim()?.takeIf { it.isNotBlank() } ?: current.publishableKey,
-            accessToken = accessToken.trim(),
-            refreshToken = refreshToken.trim()
+        val result = updateAuthEnvelopeResult(
+            context = context,
+            supabaseUrl = supabaseUrl,
+            publishableKey = publishableKey,
+            accessToken = accessToken,
+            refreshToken = refreshToken
         )
-        save(context, updated)
-        return updated
+        return result.nextCredentials
     }
 
     @Synchronized

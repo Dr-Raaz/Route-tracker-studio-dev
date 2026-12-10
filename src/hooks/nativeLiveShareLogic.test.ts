@@ -376,3 +376,152 @@ test('applyNativeRotatedCredentialsToSupabase and resolveNativeSupabaseCredentia
   assert.equal(resolved.accessToken, userANewer);
   assert.equal(setSessionCount, 1);
 });
+
+test('account-switching isolation prevents previous-user target transfer, clears orphaned creds, and blocks delayed previous-user callbacks', async () => {
+  const userAOld = makeFakeJwt({ sub: 'user-a', exp: 2000, iat: 1000 });
+  const userANewer = makeFakeJwt({ sub: 'user-a', exp: 3000, iat: 1500 });
+  const userB = makeFakeJwt({ sub: 'user-b', exp: 4000, iat: 2000 });
+
+  const calls: string[] = [];
+  let clearedCount = 0;
+  const plugin = {
+    async updateLiveSharingAuth(opts: { accessToken: string }) {
+      calls.push(`update:${extractJwtClaims(opts.accessToken)?.subject}`);
+      return { updated: true };
+    },
+    async clearLiveSharingAuth() {
+      clearedCount += 1;
+      calls.push('clear');
+      return { cleared: true };
+    },
+  };
+
+  // 1. Same-user token refresh forwards updateLiveSharingAuth and preserves active sharing.
+  await syncSupabaseAuthEventToNative({
+    event: 'TOKEN_REFRESHED',
+    session: {
+      user: { id: 'user-a' },
+      access_token: userANewer,
+      refresh_token: 'ref-a-new',
+    } as never,
+    previousUserId: 'user-a',
+    expectedUserId: 'user-a',
+    plugin,
+    supabaseUrl: 'https://example.supabase.co',
+    publishableKey: 'pk_test',
+  });
+  assert.deepEqual(calls, ['update:user-a']);
+  assert.equal(clearedCount, 0);
+
+  // 2. Different-user sign-in without prior clear purges native targets instead of updating auth onto old targets.
+  calls.length = 0;
+  clearedCount = 0;
+  await syncSupabaseAuthEventToNative({
+    event: 'SIGNED_IN',
+    session: {
+      user: { id: 'user-b' },
+      access_token: userB,
+      refresh_token: 'ref-b',
+    } as never,
+    previousUserId: 'user-a',
+    expectedUserId: 'user-b',
+    plugin,
+    supabaseUrl: 'https://example.supabase.co',
+    publishableKey: 'pk_test',
+  });
+  assert.deepEqual(calls, ['clear']);
+  assert.equal(clearedCount, 1);
+
+  // 3. Delayed previous-user TOKEN_REFRESHED while user-b is active is ignored without touching native store.
+  calls.length = 0;
+  clearedCount = 0;
+  await syncSupabaseAuthEventToNative({
+    event: 'TOKEN_REFRESHED',
+    session: {
+      user: { id: 'user-a' },
+      access_token: userANewer,
+      refresh_token: 'ref-a-delayed',
+    } as never,
+    previousUserId: 'user-b',
+    expectedUserId: 'user-b',
+    plugin,
+    supabaseUrl: 'https://example.supabase.co',
+    publishableKey: 'pk_test',
+  });
+  assert.deepEqual(calls, []);
+  assert.equal(clearedCount, 0);
+
+  // 4. Sign-out event (or isSigningOut) clears native auth and blocks delayed session updates.
+  await syncSupabaseAuthEventToNative({
+    event: 'TOKEN_REFRESHED',
+    session: {
+      user: { id: 'user-a' },
+      access_token: userAOld,
+      refresh_token: 'ref-a-old',
+    } as never,
+    isSigningOut: true,
+    plugin,
+  });
+  assert.deepEqual(calls, ['clear']);
+
+  // 5. Orphaned user-a native credentials for expected user-b are rejected and cleared by resolveNativeSupabaseCredentials and syncNativeCredentialsToSupabase.
+  let nativeClearedOnSync = 0;
+  let setSessionCalls = 0;
+  const userBClient = {
+    auth: {
+      async getSession() {
+        return {
+          data: {
+            session: {
+              access_token: userB,
+              refresh_token: 'ref-b',
+            },
+          },
+        } as never;
+      },
+      async setSession() {
+        setSessionCalls += 1;
+        return { data: { session: null }, error: null } as never;
+      },
+    },
+  };
+
+  assert.equal(
+    await syncNativeCredentialsToSupabase({
+      client: userBClient,
+      expectedUserId: 'user-b',
+      plugin: {
+        async getLiveSharingCredentials() {
+          return { available: true, accessToken: userANewer, refreshToken: 'ref-a-new' };
+        },
+        async clearLiveSharingAuth() {
+          nativeClearedOnSync += 1;
+          return { cleared: true };
+        },
+      },
+    }),
+    false
+  );
+  assert.equal(nativeClearedOnSync, 1);
+  assert.equal(setSessionCalls, 0);
+
+  let nativeClearedOnResolve = 0;
+  const resolvedUserB = await resolveNativeSupabaseCredentials({
+    client: userBClient,
+    expectedUserId: 'user-b',
+    plugin: {
+      async getLiveSharingCredentials() {
+        return { available: true, accessToken: userANewer, refreshToken: 'ref-a-new' };
+      },
+      async clearLiveSharingAuth() {
+        nativeClearedOnResolve += 1;
+        return { cleared: true };
+      },
+    },
+    supabaseUrl: 'https://example.supabase.co',
+    publishableKey: 'pk_test',
+  });
+  assert.equal(nativeClearedOnResolve, 1);
+  assert.equal(resolvedUserB.accessToken, userB);
+  assert.equal(setSessionCalls, 0);
+});

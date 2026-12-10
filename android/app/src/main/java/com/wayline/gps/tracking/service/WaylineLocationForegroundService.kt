@@ -624,6 +624,17 @@ class WaylineLocationForegroundService : Service() {
             return
         }
 
+        val existingPublisher = liveLocationPublisher
+        if (existingPublisher != null &&
+            LiveLocationSampleValidator.evaluateTokenUpdate(
+                existingPublisher.currentAccessToken(),
+                saved.accessToken
+            ) == LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_IDENTITY_CHANGED
+        ) {
+            existingPublisher.close()
+            liveLocationPublisher = null
+        }
+
         val publisher = liveLocationPublisher ?: NativeLiveLocationPublisher(
             supabaseUrl = saved.supabaseUrl,
             publishableKey = saved.publishableKey,

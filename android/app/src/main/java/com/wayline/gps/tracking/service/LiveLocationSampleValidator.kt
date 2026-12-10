@@ -205,41 +205,66 @@ object LiveLocationSampleValidator {
         )
     }
 
+    enum class TokenUpdateDecision {
+        ACCEPT_SAME_IDENTITY,
+        ACCEPT_IDENTITY_CHANGED,
+        REJECT_STALE_OR_INVALID
+    }
+
     /**
-     * Prevents an older cached access/refresh token pair from overwriting a newer rotated token
-     * pair for the same authenticated user (`sub`), while always accepting transitions to a
-     * different user or opaque non-JWT test tokens.
+     * Classifies an incoming access token against the currently stored token:
+     * - Rejects blank or older (`exp`/`iat`) tokens for the same `sub`
+     * - Distinguishes same-identity rotation from a cross-account identity change (`sub` mismatch)
+     *   so callers never carry over the previous user's sharing targets on account switch
      */
-    fun shouldAcceptTokenUpdate(
+    fun evaluateTokenUpdate(
         currentAccessToken: String?,
         incomingAccessToken: String?
-    ): Boolean {
+    ): TokenUpdateDecision {
         val incoming = incomingAccessToken?.trim().orEmpty()
-        if (incoming.isEmpty()) return false
+        if (incoming.isEmpty()) return TokenUpdateDecision.REJECT_STALE_OR_INVALID
         val current = currentAccessToken?.trim().orEmpty()
-        if (current.isEmpty() || current == incoming) return true
+        if (current.isEmpty() || current == incoming) {
+            return TokenUpdateDecision.ACCEPT_SAME_IDENTITY
+        }
 
-        val currentClaims = extractJwtClaims(current) ?: return true
-        val incomingClaims = extractJwtClaims(incoming) ?: return true
+        val currentClaims = extractJwtClaims(current) ?: return TokenUpdateDecision.ACCEPT_SAME_IDENTITY
+        val incomingClaims = extractJwtClaims(incoming) ?: return TokenUpdateDecision.ACCEPT_SAME_IDENTITY
 
         if (currentClaims.subject != null &&
             incomingClaims.subject != null &&
             currentClaims.subject != incomingClaims.subject
         ) {
-            return true
+            return TokenUpdateDecision.ACCEPT_IDENTITY_CHANGED
         }
 
         if (currentClaims.expiresAtMs != null && incomingClaims.expiresAtMs != null) {
-            if (incomingClaims.expiresAtMs < currentClaims.expiresAtMs) return false
-            if (incomingClaims.expiresAtMs > currentClaims.expiresAtMs) return true
+            if (incomingClaims.expiresAtMs < currentClaims.expiresAtMs) {
+                return TokenUpdateDecision.REJECT_STALE_OR_INVALID
+            }
+            if (incomingClaims.expiresAtMs > currentClaims.expiresAtMs) {
+                return TokenUpdateDecision.ACCEPT_SAME_IDENTITY
+            }
         }
 
         if (currentClaims.issuedAtMs != null && incomingClaims.issuedAtMs != null) {
-            if (incomingClaims.issuedAtMs < currentClaims.issuedAtMs) return false
-            if (incomingClaims.issuedAtMs > currentClaims.issuedAtMs) return true
+            if (incomingClaims.issuedAtMs < currentClaims.issuedAtMs) {
+                return TokenUpdateDecision.REJECT_STALE_OR_INVALID
+            }
+            if (incomingClaims.issuedAtMs > currentClaims.issuedAtMs) {
+                return TokenUpdateDecision.ACCEPT_SAME_IDENTITY
+            }
         }
 
-        return true
+        return TokenUpdateDecision.ACCEPT_SAME_IDENTITY
+    }
+
+    fun shouldAcceptTokenUpdate(
+        currentAccessToken: String?,
+        incomingAccessToken: String?
+    ): Boolean {
+        return evaluateTokenUpdate(currentAccessToken, incomingAccessToken) !=
+            TokenUpdateDecision.REJECT_STALE_OR_INVALID
     }
 
     private fun decodeBase64Url(input: String): ByteArray? {

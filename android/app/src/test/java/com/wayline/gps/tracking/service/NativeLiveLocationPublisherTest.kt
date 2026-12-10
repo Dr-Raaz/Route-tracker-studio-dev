@@ -519,6 +519,63 @@ class NativeLiveLocationPublisherTest {
         scope.cancel()
     }
 
+    @Test
+    fun updateAuthWithDifferentSubjectClearsTargetsStopsPublishingAndRejectsPreviousSubjectReturn() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        var nowWallMs = 1_760_001_000_000L
+        var nowElapsedNanos = 1_300_000_000_000L
+        val transport = FakeLiveLocationTransport()
+
+        val jwtUserA = fakeJwt(sub = "user-a", expSec = 2_000L, iatSec = 1_000L)
+        val jwtUserB = fakeJwt(sub = "user-b", expSec = 2_500L, iatSec = 1_200L)
+
+        val publisher = NativeLiveLocationPublisher(
+            supabaseUrl = "https://example.supabase.co",
+            publishableKey = "sb_publishable_test",
+            accessToken = jwtUserA,
+            refreshToken = "ref-a",
+            initialChatSessionIds = setOf("chat-user-a"),
+            initialFamilyEnabled = true,
+            scope = scope,
+            ioDispatcher = dispatcher,
+            clockMs = { nowWallMs },
+            elapsedNanosClock = { nowElapsedNanos },
+            transport = transport,
+            logger = { _, _ -> },
+            onStatusChanged = {}
+        )
+
+        publisher.onLocationMeasurement(
+            measurement(lat = 37.8049, lng = -122.4440, timestampMs = nowWallMs, elapsedRealtimeNanos = nowElapsedNanos)
+        )
+        advanceUntilIdle()
+        assertEquals(1, transport.chatCalls.size)
+        assertEquals(1, transport.familyCalls.size)
+
+        // Identity changes to user-b -> immediately purge user-a targets & stop publishing.
+        publisher.updateAuth(accessToken = jwtUserB, refreshToken = "ref-b")
+        val afterSwitchStatus = publisher.currentStatus()
+        assertEquals(0, afterSwitchStatus.chatSessionCount)
+        assertEquals(false, afterSwitchStatus.familyEnabled)
+        assertEquals(LiveShareStatusSnapshot.GPS_STAGE_IDLE, afterSwitchStatus.gpsStage)
+        assertEquals(LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE, afterSwitchStatus.chatPublishStage)
+        assertEquals(LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE, afterSwitchStatus.familyPublishStage)
+
+        // Subsequent GPS fixes must NOT publish under user-b to user-a's old targets.
+        nowWallMs += 10_000L
+        nowElapsedNanos += 10_000L * 1_000_000L
+        publisher.onLocationMeasurement(
+            measurement(lat = 37.8060, lng = -122.4450, timestampMs = nowWallMs, elapsedRealtimeNanos = nowElapsedNanos)
+        )
+        advanceUntilIdle()
+        assertEquals(1, transport.chatCalls.size)
+        assertEquals(1, transport.familyCalls.size)
+
+        publisher.close()
+        scope.cancel()
+    }
+
     private fun fakeJwt(sub: String, expSec: Long, iatSec: Long): String {
         val header = encodeBase64Url("""{"alg":"HS256","typ":"JWT"}""")
         val payload = encodeBase64Url("""{"sub":"$sub","exp":$expSec,"iat":$iatSec}""")

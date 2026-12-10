@@ -244,12 +244,41 @@ class LiveLocationSampleValidatorTest {
         assertTrue(LiveLocationSampleValidator.shouldAcceptTokenUpdate(user1Old, user1SameExpNewerIat))
         assertTrue(!LiveLocationSampleValidator.shouldAcceptTokenUpdate(user1SameExpNewerIat, user1Old))
 
-        // Account switch (different sub) is always accepted
+        // Account switch (different sub) is always accepted by shouldAcceptTokenUpdate
         assertTrue(LiveLocationSampleValidator.shouldAcceptTokenUpdate(user1NewerExp, user2Older))
 
         // Opaque non-JWT test tokens remain accepted; blank tokens rejected
         assertTrue(LiveLocationSampleValidator.shouldAcceptTokenUpdate("acc-1", "acc-2"))
         assertTrue(!LiveLocationSampleValidator.shouldAcceptTokenUpdate("acc-1", "   "))
+    }
+
+    @Test
+    fun evaluateTokenUpdateDistinguishesSameIdentityIdentityChangeAndStaleTokens() {
+        val userAOld = fakeJwt(sub = "user-a", expSec = 2_000L, iatSec = 1_000L)
+        val userAOlder = fakeJwt(sub = "user-a", expSec = 1_500L, iatSec = 900L)
+        val userANewer = fakeJwt(sub = "user-a", expSec = 3_000L, iatSec = 1_500L)
+        val userB = fakeJwt(sub = "user-b", expSec = 1_200L, iatSec = 800L)
+
+        assertEquals(
+            LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_SAME_IDENTITY,
+            LiveLocationSampleValidator.evaluateTokenUpdate(userAOld, userANewer)
+        )
+        assertEquals(
+            LiveLocationSampleValidator.TokenUpdateDecision.REJECT_STALE_OR_INVALID,
+            LiveLocationSampleValidator.evaluateTokenUpdate(userAOld, userAOlder)
+        )
+        assertEquals(
+            LiveLocationSampleValidator.TokenUpdateDecision.REJECT_STALE_OR_INVALID,
+            LiveLocationSampleValidator.evaluateTokenUpdate(userAOld, "  ")
+        )
+        assertEquals(
+            LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_IDENTITY_CHANGED,
+            LiveLocationSampleValidator.evaluateTokenUpdate(userANewer, userB)
+        )
+        assertEquals(
+            LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_SAME_IDENTITY,
+            LiveLocationSampleValidator.evaluateTokenUpdate(null, userB)
+        )
     }
 
     private fun fakeJwt(sub: String, expSec: Long, iatSec: Long): String {
