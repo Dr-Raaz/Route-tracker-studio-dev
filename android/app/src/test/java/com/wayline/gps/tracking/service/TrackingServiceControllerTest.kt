@@ -2557,7 +2557,9 @@ class TrackingServiceControllerTest {
         assertTrue(controller.startLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE, sharedObserver) is LocationEngineStartResult.Started)
         assertTrue(controller.startLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE, sharedObserver) is LocationEngineStartResult.Started)
         assertEquals(1, gateway.registerCount)
-        assertEquals(1, gateway.updateConfigCount)
+        // Chat's 4s request already satisfies the merged request when the
+        // slower 8s Family consumer joins, so no provider reconfiguration is needed.
+        assertEquals(0, gateway.updateConfigCount)
         assertTrue(controller.hasLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE))
         assertTrue(controller.hasLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE))
         assertFalse(controller.isRouteRecordingActive())
