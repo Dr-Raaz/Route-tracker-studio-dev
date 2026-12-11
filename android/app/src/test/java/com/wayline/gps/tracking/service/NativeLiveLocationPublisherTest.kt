@@ -408,8 +408,8 @@ class NativeLiveLocationPublisherTest {
     fun terminalRevocationsTriggerCallbacksWhileNonTerminalCapturedBeforeDoesNotRevoke() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
-        var nowWallMs = 1_760_000_800_000L
-        var nowElapsedNanos = 1_100_000_000_000L
+        val initialWallMs = 1_760_000_800_000L
+        val initialElapsedNanos = 1_100_000_000_000L
         val transport = FakeLiveLocationTransport()
         val revokedChats = mutableListOf<String>()
         var familyRevokedCount = 0
@@ -436,8 +436,11 @@ class NativeLiveLocationPublisherTest {
             initialFamilyEnabled = true,
             scope = scope,
             ioDispatcher = dispatcher,
-            clockMs = { nowWallMs },
-            elapsedNanosClock = { nowElapsedNanos },
+            // Derive both injected clocks from virtual scheduler time. A fixed fake
+            // clock would keep the retry deadline stationary while advanceUntilIdle()
+            // continues executing delayed retries forever.
+            clockMs = { initialWallMs + testScheduler.currentTime },
+            elapsedNanosClock = { initialElapsedNanos + testScheduler.currentTime * 1_000_000L },
             transport = transport,
             logger = { _, _ -> },
             onStatusChanged = {},
@@ -447,13 +450,15 @@ class NativeLiveLocationPublisherTest {
         )
 
         publisher.onLocationMeasurement(
-            measurement(lat = 37.8049, lng = -122.4440, timestampMs = nowWallMs, elapsedRealtimeNanos = nowElapsedNanos)
+            measurement(
+                lat = 37.8049,
+                lng = -122.4440,
+                timestampMs = initialWallMs,
+                elapsedRealtimeNanos = initialElapsedNanos
+            )
         )
-        // Keep the injected clocks aligned with the coroutine test scheduler so the
-        // 15-second retry backoff expires instead of repeatedly rescheduling forever.
-        nowWallMs += 16_000L
-        nowElapsedNanos += 16_000L * 1_000_000L
-        advanceTimeBy(16_000L)
+        // The non-terminal 403 is retried once; the fake transport then succeeds.
+        // Scheduler-derived clocks advance with each retry delay.
         advanceUntilIdle()
 
         assertEquals(listOf("chat-1"), revokedChats)
@@ -463,10 +468,15 @@ class NativeLiveLocationPublisherTest {
         // Now force 401 + InvalidGrant refresh -> onSessionAuthRevoked fires strictly once
         transport.requireAccessToken = "never-matches"
         transport.nextRefreshOutcome = TokenRefreshOutcome.InvalidGrant(400, "Invalid Refresh Token")
-        nowWallMs += 10_000L
-        nowElapsedNanos += 10_000L * 1_000_000L
+        val nextWallMs = initialWallMs + testScheduler.currentTime + 1_000L
+        val nextElapsedNanos = initialElapsedNanos + (testScheduler.currentTime + 1_000L) * 1_000_000L
         publisher.onLocationMeasurement(
-            measurement(lat = 37.8050, lng = -122.4441, timestampMs = nowWallMs, elapsedRealtimeNanos = nowElapsedNanos)
+            measurement(
+                lat = 37.8050,
+                lng = -122.4441,
+                timestampMs = nextWallMs,
+                elapsedRealtimeNanos = nextElapsedNanos
+            )
         )
         advanceUntilIdle()
         assertEquals(1, sessionAuthRevokedCount)
