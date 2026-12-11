@@ -449,6 +449,10 @@ class NativeLiveLocationPublisherTest {
         publisher.onLocationMeasurement(
             measurement(lat = 37.8049, lng = -122.4440, timestampMs = nowWallMs, elapsedRealtimeNanos = nowElapsedNanos)
         )
+        // Keep the injected clocks aligned with the coroutine test scheduler so the
+        // 15-second retry backoff expires instead of repeatedly rescheduling forever.
+        nowWallMs += 16_000L
+        nowElapsedNanos += 16_000L * 1_000_000L
         advanceTimeBy(16_000L)
         advanceUntilIdle()
 
