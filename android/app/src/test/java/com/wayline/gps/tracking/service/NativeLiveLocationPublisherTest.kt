@@ -83,22 +83,24 @@ class NativeLiveLocationPublisherTest {
     fun rapidGpsFixesDuringPassNeverStarveSecondChatSessionOrFamilyAndEnforceCadence() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
-        var nowWallMs = 1_760_000_200_000L
-        var nowElapsedNanos = 600_000_000_000L
+        val initialWallMs = 1_760_000_200_000L
+        val initialElapsedNanos = 600_000_000_000L
+        // Keep the injected clocks synchronized with virtual time while retaining
+        // deliberate mid-pass and cadence offsets from newly received GPS fixes.
+        var manualClockOffsetMs = 0L
         val transport = FakeLiveLocationTransport()
 
         lateinit var publisher: NativeLiveLocationPublisher
         transport.onChatCall = { callIndex ->
             if (callIndex == 0) {
                 // Inject a newer GPS fix right in the middle of publishing session 1!
-                nowWallMs += 4_000L
-                nowElapsedNanos += 4_000L * 1_000_000L
+                manualClockOffsetMs += 4_000L
                 publisher.onLocationMeasurement(
                     measurement(
                         lat = 37.8055,
                         lng = -122.4435,
-                        timestampMs = nowWallMs,
-                        elapsedRealtimeNanos = nowElapsedNanos
+                        timestampMs = initialWallMs + manualClockOffsetMs,
+                        elapsedRealtimeNanos = initialElapsedNanos + manualClockOffsetMs * 1_000_000L
                     )
                 )
             }
@@ -113,8 +115,8 @@ class NativeLiveLocationPublisherTest {
             initialFamilyEnabled = true,
             scope = scope,
             ioDispatcher = dispatcher,
-            clockMs = { nowWallMs },
-            elapsedNanosClock = { nowElapsedNanos },
+            clockMs = { initialWallMs + manualClockOffsetMs + testScheduler.currentTime },
+            elapsedNanosClock = { initialElapsedNanos + (manualClockOffsetMs + testScheduler.currentTime) * 1_000_000L },
             transport = transport,
             logger = { _, _ -> },
             onStatusChanged = {}
@@ -124,11 +126,13 @@ class NativeLiveLocationPublisherTest {
             measurement(
                 lat = 37.8049,
                 lng = -122.4440,
-                timestampMs = nowWallMs,
-                elapsedRealtimeNanos = nowElapsedNanos
+                timestampMs = initialWallMs,
+                elapsedRealtimeNanos = initialElapsedNanos
             )
         )
-        advanceUntilIdle()
+        // Drain work scheduled for the current instant only. advanceUntilIdle() would
+        // also run chat-1's legitimate 5s cadence retry and distort this test phase.
+        testScheduler.runCurrent()
 
         // Both chat sessions and Family were published cleanly; chat-2 received the fresher mid-pass fix!
         assertTrue(transport.chatCalls.any { it.sessionId == "chat-1" })
@@ -139,14 +143,13 @@ class NativeLiveLocationPublisherTest {
         // Advance only 3s (below 5s Chat and 8s Family cadence) -> no additional RPCs fire yet
         val chatCountBefore = transport.chatCalls.size
         val familyCountBefore = transport.familyCalls.size
-        nowWallMs += 3_000L
-        nowElapsedNanos += 3_000L * 1_000_000L
+        manualClockOffsetMs += 3_000L
         publisher.onLocationMeasurement(
             measurement(
                 lat = 37.8060,
                 lng = -122.4430,
-                timestampMs = nowWallMs,
-                elapsedRealtimeNanos = nowElapsedNanos
+                timestampMs = initialWallMs + manualClockOffsetMs + testScheduler.currentTime,
+                elapsedRealtimeNanos = initialElapsedNanos + (manualClockOffsetMs + testScheduler.currentTime) * 1_000_000L
             )
         )
         testScheduler.runCurrent()
