@@ -2,7 +2,17 @@
  * Pure formatting and adaptive refresh scheduling helpers for live-location
  * freshness labels in SharedLocationMap.
  */
-export function formatLocationFreshnessLabel(timestamp: string, nowMs = Date.now()): string {
+export interface LocationFreshnessOptions {
+  isOffline?: boolean;
+  hasUploadError?: boolean;
+  hasFetchError?: boolean;
+}
+
+export function formatLocationFreshnessLabel(
+  timestamp: string,
+  nowMs = Date.now(),
+  options: LocationFreshnessOptions = {}
+): string {
   const time = Date.parse(timestamp);
   if (!Number.isFinite(time)) return 'Time unavailable';
 
@@ -15,6 +25,15 @@ export function formatLocationFreshnessLabel(timestamp: string, nowMs = Date.now
       elapsed = `${Math.floor(seconds / 60)}m`;
     } else {
       elapsed = `${Math.floor(seconds / 3600)}h`;
+    }
+    if (options.isOffline) {
+      return `Offline · last seen ${elapsed} ago`;
+    }
+    if (options.hasUploadError) {
+      return `Upload failed · last seen ${elapsed} ago`;
+    }
+    if (options.hasFetchError) {
+      return `Connection issue · last seen ${elapsed} ago`;
     }
     return `GPS signal lost · last seen ${elapsed} ago`;
   }

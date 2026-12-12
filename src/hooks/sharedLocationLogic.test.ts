@@ -269,4 +269,45 @@ test('deriveSharedLocationOverlayNotice distinguishes upload error, retrieval er
   assert.equal(cleanEmpty.title, 'Waiting for locations');
   assert.match(cleanEmpty.description, /Your location uploaded; waiting for your friend/i);
   assert.match(cleanEmpty.description, /Server returned no published coordinates/i);
+
+  const locationServicesOff = deriveSharedLocationOverlayNotice({
+    isLoading: false,
+    isOwnLocationPaused: false,
+    permissionStatus: 'granted',
+    diagnostics: {
+      ...INITIAL_SHARED_LOCATION_DIAGNOSTICS,
+      gpsStage: 'location_services_disabled',
+      hasCompletedInitialRead: true,
+    },
+  });
+  assert.equal(locationServicesOff.tone, 'error');
+  assert.equal(locationServicesOff.title, 'Location services are off');
+
+  const signalLost = deriveSharedLocationOverlayNotice({
+    isLoading: false,
+    isOwnLocationPaused: false,
+    permissionStatus: 'granted',
+    diagnostics: {
+      ...INITIAL_SHARED_LOCATION_DIAGNOSTICS,
+      gpsStage: 'signal_unavailable',
+      gpsError: { message: 'Waiting for GPS signal.', diagnosticTag: 'native · gps' },
+      hasCompletedInitialRead: true,
+    },
+  });
+  assert.equal(signalLost.tone, 'error');
+  assert.equal(signalLost.title, 'GPS location unavailable');
+
+  const approximateAllowed = deriveSharedLocationOverlayNotice({
+    isLoading: false,
+    isOwnLocationPaused: false,
+    permissionStatus: 'approximate',
+    diagnostics: {
+      ...INITIAL_SHARED_LOCATION_DIAGNOSTICS,
+      gpsStage: 'active',
+      publishStage: 'succeeded',
+      retrievalStage: 'empty',
+      hasCompletedInitialRead: true,
+    },
+  });
+  assert.equal(approximateAllowed.tone, 'waiting');
 });

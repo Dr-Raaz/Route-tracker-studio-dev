@@ -263,7 +263,10 @@ internal class NativeLiveLocationPublisher(
     private val onTokensRotated: (String, String) -> Unit = { _, _ -> },
     private val onChatSessionRevoked: (String) -> Unit = {},
     private val onFamilyAuthorizationRevoked: () -> Unit = {},
-    private val onSessionAuthRevoked: () -> Unit = {}
+    private val onSessionAuthRevoked: () -> Unit = {},
+    private val settingsInspector: () -> Boolean = { true },
+    private val permissionChecker: () -> Boolean = { true },
+    private val precisionProvider: () -> String = { LiveShareStatusSnapshot.PRECISION_FINE }
 ) : LocationEngineListener, AutoCloseable {
 
     private val lock = Any()
@@ -281,6 +284,7 @@ internal class NativeLiveLocationPublisher(
     private val chatTrackers = LinkedHashMap<String, LiveLocationSampleValidator.TargetPublishTracker>()
     private val familyTracker = LiveLocationSampleValidator.TargetPublishTracker()
     private val revokedChatSessionIds = HashSet<String>()
+    private val failedChatSessionErrors = HashMap<String, String>()
     private var familyRevoked: Boolean = false
     private var authRevoked: Boolean = false
 
@@ -288,13 +292,27 @@ internal class NativeLiveLocationPublisher(
     private var latestFixSequence: Long = 0L
     private var targetVersion: Long = 0L
 
-    private var gpsStage: String = if (chatSessionIdsValue.isNotEmpty() || familyEnabledValue) {
-        LiveShareStatusSnapshot.GPS_STAGE_ACQUIRING
-    } else {
-        LiveShareStatusSnapshot.GPS_STAGE_IDLE
+    private var locationServicesEnabled: Boolean = settingsInspector()
+    private var locationPrecision: String = precisionProvider()
+    private var chatStoppedByUserValue: Boolean = false
+    private var chatStoppedSessionIdsValue: List<String> = emptyList()
+
+    private var gpsStage: String = when {
+        !permissionChecker() -> LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
+        chatSessionIdsValue.isEmpty() && !familyEnabledValue -> LiveShareStatusSnapshot.GPS_STAGE_IDLE
+        !locationServicesEnabled -> LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
+        else -> LiveShareStatusSnapshot.GPS_STAGE_ACQUIRING
     }
-    private var gpsError: String? = null
-    private var locationAvailable: Boolean = true
+    private var gpsError: String? = when (gpsStage) {
+        LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED ->
+            "Location permission is required for background sharing."
+        LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED ->
+            "Device location services are turned off. Enable Location in system settings."
+        else -> null
+    }
+    private var locationAvailable: Boolean =
+        gpsStage != LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED &&
+            gpsStage != LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
 
     private var chatPublishStage: String = if (chatSessionIdsValue.isNotEmpty()) {
         LiveShareStatusSnapshot.PUBLISH_STAGE_WAITING_FOR_GPS
@@ -339,6 +357,7 @@ internal class NativeLiveLocationPublisher(
 
             chatTrackers.keys.retainAll(cleanedSessions)
             revokedChatSessionIds.retainAll(cleanedSessions)
+            failedChatSessionErrors.keys.retainAll(cleanedSessions)
             for (sessionId in cleanedSessions) {
                 val tracker = chatTrackers[sessionId]
                 if (tracker == null) {
@@ -360,6 +379,9 @@ internal class NativeLiveLocationPublisher(
             } else {
                 familyRevoked = false
             }
+
+            locationServicesEnabled = settingsInspector()
+            locationPrecision = precisionProvider()
 
             if (cleanedSessions.isEmpty()) {
                 chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
@@ -388,7 +410,21 @@ internal class NativeLiveLocationPublisher(
             if (cleanedSessions.isEmpty() && !familyEnabled) {
                 gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
                 gpsError = null
-            } else if (gpsStage == LiveShareStatusSnapshot.GPS_STAGE_IDLE) {
+                locationAvailable = locationServicesEnabled
+            } else if (!permissionChecker()) {
+                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
+                gpsError = "Location permission is required for background sharing."
+                locationAvailable = false
+            } else if (!locationServicesEnabled) {
+                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
+                gpsError = "Device location services are turned off. Enable Location in system settings."
+                locationAvailable = false
+            } else if (gpsStage == LiveShareStatusSnapshot.GPS_STAGE_IDLE ||
+                gpsStage == LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED ||
+                gpsStage == LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
+            ) {
+                gpsError = null
+                locationAvailable = true
                 gpsStage = if (latestValidatedSample != null) {
                     LiveShareStatusSnapshot.GPS_STAGE_ACTIVE
                 } else {
@@ -398,6 +434,57 @@ internal class NativeLiveLocationPublisher(
 
             targetVersion += 1L
             kickWorkerIfNeededLocked()
+        }
+        emitStatus()
+    }
+
+    fun syncEnvironmentState(
+        locationServicesEnabled: Boolean = settingsInspector(),
+        locationPrecision: String = precisionProvider(),
+        chatStoppedByUser: Boolean? = null,
+        chatStoppedSessionIds: Set<String>? = null
+    ) {
+        val permGranted = permissionChecker()
+        synchronized(lock) {
+            if (closed) return
+            this.locationServicesEnabled = locationServicesEnabled
+            this.locationPrecision = locationPrecision
+            if (chatStoppedByUser != null) {
+                this.chatStoppedByUserValue = chatStoppedByUser
+            }
+            if (chatStoppedSessionIds != null) {
+                this.chatStoppedSessionIdsValue = chatStoppedSessionIds.map(String::trim).filter(String::isNotEmpty).sorted()
+            }
+
+            val hasTargets = chatSessionIdsValue.isNotEmpty() || familyEnabledValue
+            if (!hasTargets) {
+                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
+                gpsError = null
+                locationAvailable = locationServicesEnabled
+            } else if (!permGranted) {
+                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
+                gpsError = "Location permission is required for background sharing."
+                locationAvailable = false
+            } else if (!locationServicesEnabled) {
+                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
+                gpsError = "Device location services are turned off. Enable Location in system settings."
+                locationAvailable = false
+            } else if (gpsStage == LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED ||
+                gpsStage == LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
+            ) {
+                val existing = latestValidatedSample
+                val sampleFresh = existing != null &&
+                    LiveLocationSampleValidator.isSampleFreshForPublish(existing, clockMs(), elapsedNanosClock())
+                gpsError = null
+                locationAvailable = true
+                gpsStage = if (sampleFresh) {
+                    LiveShareStatusSnapshot.GPS_STAGE_ACTIVE
+                } else {
+                    latestValidatedSample = null
+                    LiveShareStatusSnapshot.GPS_STAGE_ACQUIRING
+                }
+                kickWorkerIfNeededLocked()
+            }
         }
         emitStatus()
     }
@@ -433,8 +520,11 @@ internal class NativeLiveLocationPublisher(
                     familyEnabledValue = false
                     chatTrackers.clear()
                     revokedChatSessionIds.clear()
+                    failedChatSessionErrors.clear()
                     familyRevoked = false
                     authRevoked = false
+                    chatStoppedByUserValue = false
+                    chatStoppedSessionIdsValue = emptyList()
                     latestValidatedSample = null
                     gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
                     gpsError = null
@@ -455,9 +545,9 @@ internal class NativeLiveLocationPublisher(
                     accessTokenValue = nextAccess
                     refreshTokenValue = nextRefresh
                     if (credentialsChanged) {
+                        // Allow recovery from prior 401/InvalidGrant auth revocation,
+                        // but NEVER clear session/family revocations on a same-user token refresh.
                         authRevoked = false
-                        revokedChatSessionIds.clear()
-                        familyRevoked = false
                     }
                     targetVersion += 1L
                     chatTrackers.values.forEach { it.clearBackoff() }
@@ -491,16 +581,29 @@ internal class NativeLiveLocationPublisher(
         val nowElapsed = elapsedNanosClock()
         when (val validation = LiveLocationSampleValidator.validateMeasurement(measurement, nowWall, nowElapsed)) {
             is LiveLocationSampleValidator.ValidationResult.Invalid -> {
+                val settingsEnabled = settingsInspector()
+                val precision = precisionProvider()
                 synchronized(lock) {
                     if (closed) return
-                    gpsStage = LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
-                    gpsError = validation.message
+                    locationServicesEnabled = settingsEnabled
+                    locationPrecision = precision
+                    gpsStage = if (!settingsEnabled) {
+                        LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
+                    } else {
+                        LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
+                    }
+                    gpsError = if (!settingsEnabled) {
+                        "Device location services are turned off. Enable Location in system settings."
+                    } else {
+                        validation.message
+                    }
                 }
                 emitStatus()
                 return
             }
 
             is LiveLocationSampleValidator.ValidationResult.Valid -> {
+                val precision = precisionProvider()
                 synchronized(lock) {
                     if (closed) return
                     latestValidatedSample = validation.sample
@@ -508,6 +611,8 @@ internal class NativeLiveLocationPublisher(
                     gpsStage = LiveShareStatusSnapshot.GPS_STAGE_ACTIVE
                     gpsError = null
                     locationAvailable = true
+                    locationServicesEnabled = true
+                    locationPrecision = precision
                     if (chatSessionIdsValue.isNotEmpty() && chatPublishStage == LiveShareStatusSnapshot.PUBLISH_STAGE_WAITING_FOR_GPS) {
                         chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_PUBLISHING
                     }
@@ -522,14 +627,41 @@ internal class NativeLiveLocationPublisher(
     }
 
     override fun onAvailabilityChanged(status: LocationAvailabilityStatus) {
+        val currentSettingsEnabled = settingsInspector()
+        val currentPrecision = precisionProvider()
         synchronized(lock) {
             if (closed) return
-            locationAvailable = status.isLocationAvailable
-            if (!status.isLocationAvailable && gpsStage != LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED) {
+            locationServicesEnabled = currentSettingsEnabled
+            locationPrecision = currentPrecision
+            locationAvailable = status.isLocationAvailable && currentSettingsEnabled
+            if (gpsStage == LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED) {
+                // Stay in permission_denied until OS permission is restored.
+            } else if (!currentSettingsEnabled) {
+                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
+                gpsError = "Device location services are turned off. Enable Location in system settings."
+            } else if (!status.isLocationAvailable) {
                 gpsStage = LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
-                if (gpsError == null) {
+                if (gpsError == null || gpsError?.contains("location services", ignoreCase = true) == true) {
                     gpsError = "Waiting for GPS signal."
                 }
+            } else if (
+                gpsStage == LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED ||
+                gpsStage == LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE ||
+                gpsStage == LiveShareStatusSnapshot.GPS_STAGE_ACQUIRING
+            ) {
+                val existing = latestValidatedSample
+                val sampleFresh = existing != null &&
+                    LiveLocationSampleValidator.isSampleFreshForPublish(existing, clockMs(), elapsedNanosClock())
+                gpsError = null
+                gpsStage = when {
+                    chatSessionIdsValue.isEmpty() && !familyEnabledValue -> LiveShareStatusSnapshot.GPS_STAGE_IDLE
+                    sampleFresh -> LiveShareStatusSnapshot.GPS_STAGE_ACTIVE
+                    else -> {
+                        latestValidatedSample = null
+                        LiveShareStatusSnapshot.GPS_STAGE_ACQUIRING
+                    }
+                }
+                kickWorkerIfNeededLocked()
             }
         }
         emitStatus()
@@ -537,15 +669,35 @@ internal class NativeLiveLocationPublisher(
 
     override fun onError(error: LocationEngineError) {
         logger("Fused location observer error: ${error.message}", error.cause)
+        val currentSettingsEnabled = settingsInspector()
+        val currentPrecision = precisionProvider()
         synchronized(lock) {
             if (closed) return
-            locationAvailable = false
-            gpsStage = if (error is LocationEngineError.PermissionDenied) {
-                LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
-            } else {
-                LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
+            locationPrecision = currentPrecision
+            when (error) {
+                is LocationEngineError.PermissionDenied -> {
+                    locationAvailable = false
+                    locationServicesEnabled = currentSettingsEnabled
+                    gpsStage = LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
+                    gpsError = error.message
+                }
+                is LocationEngineError.LocationServicesDisabled -> {
+                    locationAvailable = false
+                    locationServicesEnabled = false
+                    gpsStage = LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
+                    gpsError = error.message
+                }
+                else -> {
+                    locationAvailable = false
+                    locationServicesEnabled = currentSettingsEnabled
+                    gpsStage = if (!currentSettingsEnabled) {
+                        LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
+                    } else {
+                        LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
+                    }
+                    gpsError = error.message
+                }
             }
-            gpsError = error.message
         }
         emitStatus()
     }
@@ -796,15 +948,22 @@ internal class NativeLiveLocationPublisher(
         return if (outcome.isSuccess) {
             synchronized(lock) {
                 tracker.recordSuccess(sample, publishTimestampMs, afterMono)
+                failedChatSessionErrors.remove(sessionId)
                 if (sessionId in chatSessionIdsValue) {
-                    chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_SUCCEEDED
                     chatLastPublishedAt = capturedAtIso
-                    chatError = null
+                    if (failedChatSessionErrors.isEmpty()) {
+                        chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_SUCCEEDED
+                        chatError = null
+                    } else {
+                        chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                        chatError = failedChatSessionErrors.values.firstOrNull()
+                    }
                 }
             }
             null
         } else {
             val terminalRevocation = isTerminalChatRevocation(outcome)
+            val formattedError = formatUserFacingPublishError(outcome, isFamily = false)
             logger(
                 "Chat live-share RPC failed for session '$sessionId': status=${outcome.httpStatus}, code=${outcome.errorCode}, kind=${outcome.failureKind}, terminal=$terminalRevocation",
                 null
@@ -812,10 +971,15 @@ internal class NativeLiveLocationPublisher(
             synchronized(lock) {
                 if (terminalRevocation) {
                     revokedChatSessionIds.add(sessionId)
+                    failedChatSessionErrors.remove(sessionId)
+                } else if (sessionId in chatSessionIdsValue) {
+                    failedChatSessionErrors[sessionId] = formattedError
                 }
                 if (sessionId in chatSessionIdsValue) {
-                    chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
-                    chatError = formatUserFacingPublishError(outcome, isFamily = false)
+                    if (!terminalRevocation || chatSessionIdsValue.none { it !in revokedChatSessionIds }) {
+                        chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                        chatError = formattedError
+                    }
                 }
             }
             if (terminalRevocation) {
@@ -1005,10 +1169,14 @@ internal class NativeLiveLocationPublisher(
             gpsStage = gpsStage,
             gpsError = gpsError,
             locationAvailable = locationAvailable,
+            locationServicesEnabled = locationServicesEnabled,
+            locationPrecision = locationPrecision,
             chatSessionCount = chatSessionIdsValue.size,
             chatPublishStage = chatPublishStage,
             chatLastPublishedAt = chatLastPublishedAt,
             chatError = chatError,
+            chatStoppedByUser = chatStoppedByUserValue,
+            chatStoppedSessionIds = chatStoppedSessionIdsValue,
             familyEnabled = familyEnabledValue,
             familyPublishStage = familyPublishStage,
             familyLastPublishedAt = familyLastPublishedAt,
@@ -1025,6 +1193,7 @@ internal class NativeLiveLocationPublisher(
             chatSessionIdsValue = emptySet()
             familyEnabledValue = false
             chatTrackers.clear()
+            failedChatSessionErrors.clear()
             gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
             gpsError = null
             chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE

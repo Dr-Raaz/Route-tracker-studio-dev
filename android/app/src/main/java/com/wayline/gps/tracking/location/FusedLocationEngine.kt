@@ -2,6 +2,7 @@ package com.wayline.gps.tracking.location
 
 import android.content.Context
 import androidx.annotation.GuardedBy
+import com.google.android.gms.location.Granularity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -104,6 +105,26 @@ class FusedLocationEngine(
 
     fun areLocationServicesEnabled(): Boolean = settingsInspector.isLocationEnabled()
 
+    fun hasFineLocationPermission(): Boolean = permissionChecker.hasFineLocationPermission()
+
+    fun currentLocationPrecision(): String {
+        return when {
+            !permissionChecker.hasLocationPermission() -> "none"
+            permissionChecker.hasFineLocationPermission() -> "fine"
+            else -> "coarse"
+        }
+    }
+
+    private fun resolvePermissionSafeConfig(config: LocationEngineConfig): LocationEngineConfig {
+        if (permissionChecker.hasLocationPermission() && !permissionChecker.hasFineLocationPermission()) {
+            return config.copy(
+                granularity = Granularity.GRANULARITY_PERMISSION_LEVEL,
+                waitForAccurateLocation = false
+            ).validate()
+        }
+        return config
+    }
+
     /**
      * Registers or updates an independent location consumer ([TrackingConsumerId]).
      * Starts Play Services once when idle, or reconciles and updates the single active
@@ -114,7 +135,7 @@ class FusedLocationEngine(
         config: LocationEngineConfig = LocationEngineConfig()
     ): LocationEngineStartResult {
         val validatedConfig = try {
-            config.validate()
+            resolvePermissionSafeConfig(config.validate())
         } catch (invalid: IllegalArgumentException) {
             val error = LocationEngineError.InvalidConfiguration(
                 message = invalid.message ?: "Invalid location engine configuration.",
@@ -164,7 +185,7 @@ class FusedLocationEngine(
                     addAll(candidate.values)
                     legacyStartConfig?.let(::add)
                 }
-                mergedConfig = LocationEngineConfig.merge(allConfigs)
+                mergedConfig = resolvePermissionSafeConfig(LocationEngineConfig.merge(allConfigs))
                 alreadyMatches = isEngineRunning && mergedConfig == activeMergedConfig
                 if (alreadyMatches) {
                     consumerConfigs[consumerId] = validatedConfig
@@ -261,7 +282,7 @@ class FusedLocationEngine(
                     capturedGen = generation
                     shouldReconfigure = false
                 } else {
-                    remainingMerged = LocationEngineConfig.merge(remaining)
+                    remainingMerged = resolvePermissionSafeConfig(LocationEngineConfig.merge(remaining))
                     subscription = activeSubscription
                     capturedGen = generation
                     shouldReconfigure = state == LocationEngineState.ACTIVE &&
@@ -313,7 +334,7 @@ class FusedLocationEngine(
 
     suspend fun start(config: LocationEngineConfig = LocationEngineConfig()): LocationEngineStartResult {
         val validatedConfig = try {
-            config.validate()
+            resolvePermissionSafeConfig(config.validate())
         } catch (invalid: IllegalArgumentException) {
             val error = LocationEngineError.InvalidConfiguration(
                 message = invalid.message ?: "Invalid location engine configuration.",

@@ -38,6 +38,18 @@ test('formatLocationFreshnessLabel formats thresholds safely across skew, live, 
     formatLocationFreshnessLabel(new Date(NOW - 3 * 3600_000).toISOString(), NOW),
     'GPS signal lost · last seen 3h ago'
   );
+  assert.equal(
+    formatLocationFreshnessLabel(new Date(NOW - 25_000).toISOString(), NOW, { isOffline: true }),
+    'Offline · last seen 25s ago'
+  );
+  assert.equal(
+    formatLocationFreshnessLabel(new Date(NOW - 25_000).toISOString(), NOW, { hasUploadError: true }),
+    'Upload failed · last seen 25s ago'
+  );
+  assert.equal(
+    formatLocationFreshnessLabel(new Date(NOW - 25_000).toISOString(), NOW, { hasFetchError: true }),
+    'Connection issue · last seen 25s ago'
+  );
 });
 
 test('getLocationFreshnessRefreshDelayMs schedules 1s updates under 60s and coarse updates afterwards', () => {

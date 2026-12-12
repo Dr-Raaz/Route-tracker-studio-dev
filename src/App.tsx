@@ -603,6 +603,7 @@ export default function App() {
             feedback: family.feedback,
             isPublishing: family.isPublishing,
             publisherGpsStage: family.publisherGpsStage,
+            permissionStatus: family.permissionStatus,
             lastPublishedAt: family.lastPublishedAt,
             publisherError: family.publisherError,
             onCreateOrRenameGroup: family.createOrRenameGroup,
@@ -689,6 +690,7 @@ export default function App() {
                 isOpeningConversation={chat.isOpeningConversation}
                 currentUserId={auth.state.userId}
                 theme={settings.theme}
+                sharedLocation={sharedLocation}
                 messages={
                   chat.selectedConversation?.peerUserId === family.viewer.viewedMemberUserId
                     ? chat.messages

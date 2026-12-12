@@ -244,6 +244,7 @@ open class WaylineTrackingPlugin : Plugin() {
     @PluginMethod
     override fun checkPermissions(call: PluginCall) {
         val status = evaluateCurrentPermissionStatus()
+        syncEnvironmentToRegistryAndServiceIfNeeded(reconcileServiceIfNeeded = false)
         call.resolve(
             WaylineTrackingJsonAdapter.mapToJSObject(
                 WaylineTrackingBridgeMapper.serializePermissionStatus(status)
@@ -344,14 +345,12 @@ open class WaylineTrackingPlugin : Plugin() {
             return
         }
         val appContext = context.applicationContext
-        if (!AndroidLocationSettingsInspector(appContext).isLocationEnabled()) {
-            call.reject("Device location services are turned off. Enable Location in system settings.", "LOCATION_SERVICES_DISABLED")
-            return
-        }
         if (!AndroidLocationPermissionChecker(appContext).hasLocationPermission()) {
             call.reject("Location permission is required for background sharing.", WaylineTrackingBridgeMapper.ERROR_PERMISSION_MISSING)
             return
         }
+        val settingsEnabled = AndroidLocationSettingsInspector(appContext).isLocationEnabled()
+        val precision = resolveLocationPrecision(appContext)
         try {
             NativeLiveShareCredentialStore.saveChatSharing(
                 appContext,
@@ -361,6 +360,32 @@ open class WaylineTrackingPlugin : Plugin() {
                 refreshToken,
                 sessionIds
             )
+            val remainingStopped = NativeLiveShareCredentialStore.loadStoppedChatState(appContext)
+            NativeLiveShareStatusRegistry.update { current ->
+                current.copy(
+                    locationServicesEnabled = settingsEnabled,
+                    locationPrecision = precision,
+                    locationAvailable = settingsEnabled,
+                    gpsStage = if (!settingsEnabled) {
+                        LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
+                    } else if (current.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED ||
+                        current.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED ||
+                        current.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_IDLE
+                    ) {
+                        LiveShareStatusSnapshot.GPS_STAGE_ACQUIRING
+                    } else {
+                        current.gpsStage
+                    },
+                    gpsError = if (!settingsEnabled) {
+                        "Device location services are turned off. Enable Location in system settings."
+                    } else {
+                        null
+                    },
+                    chatSessionCount = sessionIds.size,
+                    chatStoppedByUser = remainingStopped?.stoppedByUser == true && remainingStopped.sessionIds.isNotEmpty(),
+                    chatStoppedSessionIds = remainingStopped?.sessionIds?.sorted().orEmpty()
+                )
+            }
             WaylineLocationForegroundService.markServiceStartDispatched(true)
             val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
                 action = WaylineLocationForegroundService.ACTION_START_LIVE_SHARING
@@ -408,14 +433,12 @@ open class WaylineTrackingPlugin : Plugin() {
             return
         }
         val appContext = context.applicationContext
-        if (!AndroidLocationSettingsInspector(appContext).isLocationEnabled()) {
-            call.reject("Device location services are turned off. Enable Location in system settings.", "LOCATION_SERVICES_DISABLED")
-            return
-        }
         if (!AndroidLocationPermissionChecker(appContext).hasLocationPermission()) {
             call.reject("Location permission is required for Family background sharing.", WaylineTrackingBridgeMapper.ERROR_PERMISSION_MISSING)
             return
         }
+        val settingsEnabled = AndroidLocationSettingsInspector(appContext).isLocationEnabled()
+        val precision = resolveLocationPrecision(appContext)
         try {
             NativeLiveShareCredentialStore.saveFamilySharing(
                 appContext,
@@ -424,6 +447,29 @@ open class WaylineTrackingPlugin : Plugin() {
                 accessToken,
                 refreshToken
             )
+            NativeLiveShareStatusRegistry.update { current ->
+                current.copy(
+                    locationServicesEnabled = settingsEnabled,
+                    locationPrecision = precision,
+                    locationAvailable = settingsEnabled,
+                    gpsStage = if (!settingsEnabled) {
+                        LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
+                    } else if (current.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED ||
+                        current.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED ||
+                        current.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_IDLE
+                    ) {
+                        LiveShareStatusSnapshot.GPS_STAGE_ACQUIRING
+                    } else {
+                        current.gpsStage
+                    },
+                    gpsError = if (!settingsEnabled) {
+                        "Device location services are turned off. Enable Location in system settings."
+                    } else {
+                        null
+                    },
+                    familyEnabled = true
+                )
+            }
             WaylineLocationForegroundService.markServiceStartDispatched(true)
             val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
                 action = WaylineLocationForegroundService.ACTION_START_FAMILY_SHARING
@@ -752,6 +798,13 @@ open class WaylineTrackingPlugin : Plugin() {
         }
     }
 
+    override fun handleOnResume() {
+        super.handleOnResume()
+        if (isPluginDestroyed || context == null) return
+        evaluateCurrentPermissionStatus()
+        syncEnvironmentToRegistryAndServiceIfNeeded(reconcileServiceIfNeeded = true)
+    }
+
     override fun handleOnDestroy() {
         isPluginDestroyed = true
         val orphanedCall = synchronized(permissionCallLock) {
@@ -804,11 +857,98 @@ open class WaylineTrackingPlugin : Plugin() {
         }
 
         val status = evaluateCurrentPermissionStatus()
+        syncEnvironmentToRegistryAndServiceIfNeeded(reconcileServiceIfNeeded = status.locationGranted)
         activeCall.resolve(
             WaylineTrackingJsonAdapter.mapToJSObject(
                 WaylineTrackingBridgeMapper.serializePermissionStatus(status)
             )
         )
+    }
+
+    private fun resolveLocationPrecision(appContext: Context): String {
+        val fineGranted = isPermissionGranted(appContext, Manifest.permission.ACCESS_FINE_LOCATION)
+        val coarseGranted = isPermissionGranted(appContext, Manifest.permission.ACCESS_COARSE_LOCATION)
+        return when {
+            fineGranted -> LiveShareStatusSnapshot.PRECISION_FINE
+            coarseGranted -> LiveShareStatusSnapshot.PRECISION_COARSE
+            else -> LiveShareStatusSnapshot.PRECISION_NONE
+        }
+    }
+
+    private fun syncEnvironmentToRegistryAndServiceIfNeeded(reconcileServiceIfNeeded: Boolean) {
+        val appContext = context?.applicationContext ?: return
+        val hasPerm = AndroidLocationPermissionChecker(appContext).hasLocationPermission()
+        val settingsEnabled = AndroidLocationSettingsInspector(appContext).isLocationEnabled()
+        val precision = resolveLocationPrecision(appContext)
+        val stoppedState = NativeLiveShareCredentialStore.loadStoppedChatState(appContext)
+        val stoppedByUser = stoppedState?.stoppedByUser == true && stoppedState.sessionIds.isNotEmpty()
+        val stoppedIds = stoppedState?.sessionIds?.sorted().orEmpty()
+
+        NativeLiveShareStatusRegistry.update { current ->
+            val hasActiveTargets = current.chatSessionCount > 0 || current.familyEnabled
+            val nextGpsStage = when {
+                !hasPerm && (hasActiveTargets || current.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED) ->
+                    LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
+                !settingsEnabled && (hasActiveTargets || current.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED || current.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED) ->
+                    LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
+                hasPerm && settingsEnabled && (
+                    current.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED ||
+                        current.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
+                    ) -> if (hasActiveTargets) {
+                    LiveShareStatusSnapshot.GPS_STAGE_ACQUIRING
+                } else {
+                    LiveShareStatusSnapshot.GPS_STAGE_IDLE
+                }
+                else -> current.gpsStage
+            }
+            val nextGpsError = when (nextGpsStage) {
+                LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED ->
+                    "Location permission is required for background sharing."
+                LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED ->
+                    "Device location services are turned off. Enable Location in system settings."
+                LiveShareStatusSnapshot.GPS_STAGE_ACQUIRING,
+                LiveShareStatusSnapshot.GPS_STAGE_IDLE,
+                LiveShareStatusSnapshot.GPS_STAGE_ACTIVE -> null
+                else -> current.gpsError
+            }
+            current.copy(
+                gpsStage = nextGpsStage,
+                gpsError = nextGpsError,
+                locationAvailable = hasPerm && settingsEnabled,
+                locationServicesEnabled = settingsEnabled,
+                locationPrecision = precision,
+                chatStoppedByUser = stoppedByUser,
+                chatStoppedSessionIds = stoppedIds
+            )
+        }
+
+        if (!reconcileServiceIfNeeded || !hasPerm) return
+
+        val saved = NativeLiveShareCredentialStore.load(appContext)
+        if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
+            val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                action = WaylineLocationForegroundService.ACTION_UPDATE_LIVE_SHARING_AUTH
+                putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+            }
+            runCatching { appContext.startService(serviceIntent) }
+        } else if (saved != null && saved.hasAnyTarget) {
+            val action = if (saved.sessionIds.isNotEmpty()) {
+                WaylineLocationForegroundService.ACTION_START_LIVE_SHARING
+            } else {
+                WaylineLocationForegroundService.ACTION_START_FAMILY_SHARING
+            }
+            WaylineLocationForegroundService.markServiceStartDispatched(true)
+            val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                this.action = action
+                putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+            }
+            val started = runCatching {
+                ContextCompat.startForegroundService(appContext, serviceIntent)
+            }
+            if (started.isFailure) {
+                WaylineLocationForegroundService.markServiceStartDispatched(false)
+            }
+        }
     }
 
     private fun evaluateCurrentPermissionStatus(): WaylineTrackingBridgeMapper.PermissionStatusSnapshot {

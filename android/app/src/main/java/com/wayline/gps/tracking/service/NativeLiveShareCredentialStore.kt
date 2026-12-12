@@ -62,6 +62,39 @@ internal object LiveShareCredentialCodec {
         }.getOrNull()
     }
 
+    fun encodeStoppedChatState(state: NativeLiveShareCredentialStore.StoppedChatShareState): String {
+        val sb = StringBuilder()
+        sb.append('{')
+        sb.append("\"sub\":").append(state.userSub?.let(::quoteString) ?: "null").append(',')
+        sb.append("\"stoppedByUser\":").append(if (state.stoppedByUser) "true" else "false").append(',')
+        sb.append("\"sessions\":[")
+        val cleaned = state.sessionIds.map(String::trim).filter(String::isNotEmpty).sorted()
+        cleaned.forEachIndexed { index, id ->
+            if (index > 0) sb.append(',')
+            sb.append(quoteString(id))
+        }
+        sb.append("]}")
+        return sb.toString()
+    }
+
+    fun decodeStoppedChatState(rawJson: String?): NativeLiveShareCredentialStore.StoppedChatShareState? {
+        if (rawJson.isNullOrBlank()) return null
+        return runCatching {
+            val map = parseObject(rawJson) ?: return null
+            val sub = (map["sub"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val stoppedByUser = (map["stoppedByUser"] as? Boolean) ?: false
+            @Suppress("UNCHECKED_CAST")
+            val rawSessions = (map["sessions"] as? List<Any?>).orEmpty()
+            val sessionIds = rawSessions.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }.toSet()
+            if (!stoppedByUser && sessionIds.isEmpty()) return null
+            NativeLiveShareCredentialStore.StoppedChatShareState(
+                userSub = sub,
+                stoppedByUser = stoppedByUser,
+                sessionIds = sessionIds
+            )
+        }.getOrNull()
+    }
+
     private fun quoteString(value: String): String {
         val sb = StringBuilder(value.length + 2)
         sb.append('"')
@@ -268,6 +301,53 @@ internal object LiveShareCredentialStateMachine {
         )
     }
 
+    fun markChatStoppedByNotification(
+        currentStopped: NativeLiveShareCredentialStore.StoppedChatShareState?,
+        currentCredentials: NativeLiveShareCredentialStore.Credentials?
+    ): NativeLiveShareCredentialStore.StoppedChatShareState? {
+        if (currentCredentials == null || currentCredentials.sessionIds.isEmpty()) {
+            return currentStopped
+        }
+        val currentSub = LiveLocationSampleValidator.extractJwtClaims(currentCredentials.accessToken)?.subject
+        val sameUser = currentStopped == null ||
+            currentStopped.userSub == null ||
+            currentSub == null ||
+            currentStopped.userSub == currentSub
+        val mergedSessions = if (sameUser) {
+            (currentStopped?.sessionIds.orEmpty() + currentCredentials.sessionIds)
+                .map(String::trim)
+                .filter(String::isNotEmpty)
+                .toSet()
+        } else {
+            currentCredentials.sessionIds.map(String::trim).filter(String::isNotEmpty).toSet()
+        }
+        return NativeLiveShareCredentialStore.StoppedChatShareState(
+            userSub = currentSub ?: currentStopped?.userSub,
+            stoppedByUser = true,
+            sessionIds = mergedSessions
+        )
+    }
+
+    fun clearStoppedSessionsOnExplicitStart(
+        currentStopped: NativeLiveShareCredentialStore.StoppedChatShareState?,
+        incomingAccessToken: String,
+        startedSessionIds: Set<String>
+    ): NativeLiveShareCredentialStore.StoppedChatShareState? {
+        if (currentStopped == null) return null
+        val incomingSub = LiveLocationSampleValidator.extractJwtClaims(incomingAccessToken)?.subject
+        if (currentStopped.userSub != null && incomingSub != null && currentStopped.userSub != incomingSub) {
+            // Identity switched -> never carry over old user's stopped metadata.
+            return null
+        }
+        val cleanedStarted = startedSessionIds.map(String::trim).filter(String::isNotEmpty).toSet()
+        val remaining = currentStopped.sessionIds - cleanedStarted
+        if (remaining.isEmpty()) return null
+        return currentStopped.copy(
+            stoppedByUser = false,
+            sessionIds = remaining
+        )
+    }
+
     fun applyFamilySharing(
         current: NativeLiveShareCredentialStore.Credentials?,
         supabaseUrl: String,
@@ -375,9 +455,16 @@ internal object LiveShareCredentialStateMachine {
 internal object NativeLiveShareCredentialStore {
     private const val PREFS = "wayline_live_share_secure"
     private const val ENTRY = "encrypted_payload"
+    private const val STOPPED_CHAT_ENTRY = "stopped_chat_meta"
     private const val KEY_ALIAS = "wayline_live_share_credentials_v1"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val SEP = ":"
+
+    data class StoppedChatShareState(
+        val userSub: String? = null,
+        val stoppedByUser: Boolean = false,
+        val sessionIds: Set<String> = emptySet()
+    )
 
     data class Credentials(
         val supabaseUrl: String,
@@ -454,8 +541,9 @@ internal object NativeLiveShareCredentialStore {
         refreshToken: String,
         sessionIds: Set<String>
     ): Credentials {
+        val current = load(context)
         val updated = LiveShareCredentialStateMachine.applyChatSharing(
-            current = load(context),
+            current = current,
             supabaseUrl = supabaseUrl,
             publishableKey = publishableKey,
             accessToken = accessToken,
@@ -463,7 +551,43 @@ internal object NativeLiveShareCredentialStore {
             sessionIds = sessionIds
         )
         save(context, updated)
+        val nextStopped = LiveShareCredentialStateMachine.clearStoppedSessionsOnExplicitStart(
+            currentStopped = loadStoppedChatState(context),
+            incomingAccessToken = updated.accessToken,
+            startedSessionIds = updated.sessionIds
+        )
+        saveStoppedChatState(context, nextStopped)
         return updated
+    }
+
+    @Synchronized
+    fun loadStoppedChatState(context: Context): StoppedChatShareState? {
+        val raw = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(STOPPED_CHAT_ENTRY, null)
+        return LiveShareCredentialCodec.decodeStoppedChatState(raw)
+    }
+
+    @Synchronized
+    fun saveStoppedChatState(context: Context, state: StoppedChatShareState?) {
+        val editor = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (state == null || (!state.stoppedByUser && state.sessionIds.isEmpty())) {
+            editor.remove(STOPPED_CHAT_ENTRY)
+        } else {
+            editor.putString(STOPPED_CHAT_ENTRY, LiveShareCredentialCodec.encodeStoppedChatState(state))
+        }
+        editor.commit()
+    }
+
+    @Synchronized
+    fun markChatStoppedByNotification(context: Context): StoppedChatShareState? {
+        val current = load(context)
+        val nextStopped = LiveShareCredentialStateMachine.markChatStoppedByNotification(
+            currentStopped = loadStoppedChatState(context),
+            currentCredentials = current
+        )
+        saveStoppedChatState(context, nextStopped)
+        clearChatSharing(context)
+        return nextStopped
     }
 
     @Synchronized
@@ -496,8 +620,15 @@ internal object NativeLiveShareCredentialStore {
         accessToken: String,
         refreshToken: String
     ): Credentials {
+        val current = load(context)
+        val decision = current?.let {
+            LiveLocationSampleValidator.evaluateTokenUpdate(it.accessToken, accessToken)
+        }
+        if (decision == LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_IDENTITY_CHANGED) {
+            saveStoppedChatState(context, null)
+        }
         val updated = LiveShareCredentialStateMachine.applyFamilySharing(
-            current = load(context),
+            current = current,
             supabaseUrl = supabaseUrl,
             publishableKey = publishableKey,
             accessToken = accessToken,
@@ -598,6 +729,7 @@ internal object NativeLiveShareCredentialStore {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .remove(ENTRY)
+            .remove(STOPPED_CHAT_ENTRY)
             .commit()
     }
 

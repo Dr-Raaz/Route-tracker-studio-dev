@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import {
   applyNativeRotatedCredentialsToSupabase,
   createSerializedAsyncQueue,
+  deriveNotificationStoppedChatSessionIds,
   ensureNativeShareLocationPermission,
   extractJwtClaims,
   mapNativeStatusToChatDiagnostics,
   mapNativeStatusToFamilyState,
   resolveNativeSupabaseCredentials,
   shouldAcceptIncomingJwt,
+  shouldStartNativeChatLiveShare,
+  shouldStartNativeFamilyLiveShare,
   syncNativeCredentialsToSupabase,
   syncSupabaseAuthEventToNative,
 } from './nativeLiveShareLogic';
@@ -524,4 +527,138 @@ test('account-switching isolation prevents previous-user target transfer, clears
   assert.equal(nativeClearedOnResolve, 1);
   assert.equal(resolvedUserB.accessToken, userB);
   assert.equal(setSessionCalls, 0);
+});
+
+test('mapNativeStatusToChatDiagnostics and mapNativeStatusToFamilyState separate location_services_disabled, notification-stopped pause, and upload errors while GPS is active', () => {
+  const disabledChat = mapNativeStatusToChatDiagnostics({
+    snapshot: makeStatus({
+      gpsStage: 'location_services_disabled',
+      gpsError: null,
+      locationServicesEnabled: false,
+      chatSessionCount: 1,
+      chatPublishStage: 'waiting_for_gps',
+    }),
+    hasActiveSessions: true,
+    hasUnpausedSessions: true,
+  });
+  assert.equal(disabledChat.gpsStage, 'location_services_disabled');
+  assert.equal(disabledChat.gpsError?.diagnosticTag, 'gps · LOCATION_SERVICES_DISABLED');
+  assert.match(disabledChat.gpsError?.message ?? '', /location services/i);
+
+  const disabledFamily = mapNativeStatusToFamilyState({
+    snapshot: makeStatus({
+      gpsStage: 'location_services_disabled',
+      gpsError: null,
+      locationServicesEnabled: false,
+      familyEnabled: true,
+    }),
+    hasActiveFamilyShare: true,
+  });
+  assert.equal(disabledFamily.publisherGpsStage, 'location_services_disabled');
+  assert.match(disabledFamily.publisherError ?? '', /location services/i);
+
+  // Notification stop marks paused rather than waiting_for_gps
+  const stoppedByNotification = mapNativeStatusToChatDiagnostics({
+    snapshot: makeStatus({
+      gpsStage: 'idle',
+      chatSessionCount: 0,
+      chatStoppedByUser: true,
+      chatStoppedSessionIds: ['sess-1'],
+    }),
+    hasActiveSessions: true,
+    hasUnpausedSessions: true,
+  });
+  assert.equal(stoppedByNotification.gpsStage, 'idle');
+  assert.equal(stoppedByNotification.publishStage, 'paused');
+  assert.equal(stoppedByNotification.gpsError, null);
+
+  // Active GPS with upload error keeps gpsStage === 'active' and clears gpsError
+  const uploadFailed = mapNativeStatusToChatDiagnostics({
+    snapshot: makeStatus({
+      gpsStage: 'active',
+      gpsError: 'stale message',
+      chatSessionCount: 1,
+      chatPublishStage: 'failed',
+      chatError: 'Temporary server error',
+    }),
+    hasActiveSessions: true,
+    hasUnpausedSessions: true,
+  });
+  assert.equal(uploadFailed.gpsStage, 'active');
+  assert.equal(uploadFailed.gpsError, null);
+  assert.equal(uploadFailed.publishStage, 'failed');
+  assert.equal(uploadFailed.publishError?.message, 'Temporary server error');
+});
+
+test('deriveNotificationStoppedChatSessionIds and warm-resume start gating prevent duplicate starts while allowing recovery', () => {
+  assert.deepEqual(
+    deriveNotificationStoppedChatSessionIds(
+      { chatStoppedByUser: true, chatStoppedSessionIds: [' s2 ', 's1', 's1', 'ended-s'] },
+      ['s1', 's2']
+    ),
+    ['s1', 's2']
+  );
+  assert.deepEqual(
+    deriveNotificationStoppedChatSessionIds(
+      { chatStoppedByUser: false, chatStoppedSessionIds: ['s1'] },
+      ['s1']
+    ),
+    []
+  );
+
+  // Chat healthy -> do NOT trigger redundant FGS restart
+  assert.equal(
+    shouldStartNativeChatLiveShare({
+      sessionIds: ['s1'],
+      permissionGranted: true,
+      locationServicesEnabled: true,
+      snapshot: makeStatus({ gpsStage: 'active', chatSessionCount: 1 }),
+      previouslyBlocked: false,
+    }),
+    false
+  );
+
+  // Chat recovering from permission grant or re-enabled Location services -> MUST start
+  assert.equal(
+    shouldStartNativeChatLiveShare({
+      sessionIds: ['s1'],
+      permissionGranted: true,
+      locationServicesEnabled: true,
+      snapshot: makeStatus({ gpsStage: 'location_services_disabled', chatSessionCount: 1 }),
+      previouslyBlocked: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldStartNativeChatLiveShare({
+      sessionIds: ['s1'],
+      permissionGranted: true,
+      locationServicesEnabled: true,
+      snapshot: makeStatus({ gpsStage: 'active', chatSessionCount: 1 }),
+      previouslyBlocked: true,
+    }),
+    true
+  );
+
+  // Family healthy vs recovering
+  assert.equal(
+    shouldStartNativeFamilyLiveShare({
+      hasActiveFamilyShare: true,
+      permissionGranted: true,
+      locationServicesEnabled: true,
+      snapshot: makeStatus({ gpsStage: 'active', familyEnabled: true }),
+      previouslyBlocked: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldStartNativeFamilyLiveShare({
+      hasActiveFamilyShare: true,
+      permissionGranted: true,
+      locationServicesEnabled: true,
+      snapshot: makeStatus({ gpsStage: 'permission_denied', familyEnabled: false }),
+      previouslyBlocked: false,
+    }),
+    true
+  );
 });

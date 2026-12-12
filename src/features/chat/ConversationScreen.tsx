@@ -1222,47 +1222,109 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                     </div>
                   )}
 
-                  {(!isMapPopup || showActiveLocationCardInPopup) && conversation && shareView.kind === 'active' && (
-                    <div
-                      role="region"
-                      aria-label="Active location sharing"
-                      className="w3d-status-success px-3 py-2 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/50 backdrop-blur-xl border border-emerald-200/70 dark:border-emerald-800/60 text-xs text-emerald-950 dark:text-emerald-100 flex items-center gap-2.5 shrink-0"
-                      data-testid="location-share-active-card"
-                    >
-                      <span className="relative flex h-2.5 w-2.5 shrink-0">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <p className="font-semibold">Live location sharing active</p>
-                        <p className="text-emerald-900/80 dark:text-emerald-100/80 truncate">
-                          Location sharing is active with {peerTitle}.
-                        </p>
-                      </div>
-                      {activeLocationSession && onEndLocationShare && (
-                        <button
-                          type="button"
-                          disabled={isSubmittingLocationShare}
-                          onClick={() =>
-                            setPendingConfirm({
-                              kind: 'end_location_share',
-                              sessionId: activeLocationSession.sessionId,
-                              peerLabel: peerTitle,
-                            })
-                          }
-                          className="w3d-btn-danger-soft min-h-[34px] px-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/70 disabled:opacity-50 text-xs font-semibold text-rose-700 dark:text-rose-200 inline-flex items-center gap-1.5 shrink-0 transition-colors"
-                          data-testid="conversation-end-location-sharing-btn"
-                        >
-                          {isSubmittingLocationShare ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <X className="w-3.5 h-3.5" />
+                  {(!isMapPopup || showActiveLocationCardInPopup) && conversation && shareView.kind === 'active' && (() => {
+                    const activeGpsStage = sharedLocation.diagnostics.gpsStage;
+                    const activePublishStage = sharedLocation.diagnostics.publishStage;
+                    const isPermissionDenied =
+                      sharedLocation.permissionStatus === 'denied' || activeGpsStage === 'permission_denied';
+                    const isLocationServicesDisabled = activeGpsStage === 'location_services_disabled';
+                    const isUploadFailed =
+                      activePublishStage === 'failed' || Boolean(sharedLocation.diagnostics.publishError);
+                    const isSignalUnavailable = activeGpsStage === 'signal_unavailable';
+                    const isPausedByYou =
+                      sharedLocation.isOwnLocationPaused || activePublishStage === 'paused';
+                    const isApproximate = sharedLocation.permissionStatus === 'approximate';
+                    const isBlocked = isPermissionDenied || isLocationServicesDisabled;
+                    const isWarning = !isBlocked && (isUploadFailed || isSignalUnavailable || isPausedByYou);
+
+                    const cardTitle = isPermissionDenied
+                      ? 'Location permission needed'
+                      : isLocationServicesDisabled
+                        ? 'Location services are off'
+                        : isUploadFailed
+                          ? (activeGpsStage === 'active' ? 'Location upload failed' : 'Location update issue')
+                          : isSignalUnavailable
+                            ? 'Waiting for GPS signal'
+                            : isPausedByYou
+                              ? 'Live location sharing paused'
+                              : 'Live location sharing active';
+
+                    const cardSubtitle = isPermissionDenied
+                      ? (sharedLocation.diagnostics.gpsError?.message ||
+                          'Allow location access in system settings to share your position.')
+                      : isLocationServicesDisabled
+                        ? (sharedLocation.diagnostics.gpsError?.message ||
+                            'Enable device Location in system settings to resume sharing.')
+                        : isUploadFailed
+                          ? (sharedLocation.diagnostics.publishError?.message ||
+                              'Could not upload your position; retrying automatically.')
+                          : isSignalUnavailable
+                            ? (sharedLocation.diagnostics.gpsError?.message ||
+                                'GPS signal is temporarily weak or unavailable.')
+                            : isPausedByYou
+                              ? 'Live updates paused; resume from notification or shared map.'
+                              : isApproximate
+                                ? 'Approximate location enabled · reduced precision.'
+                                : `Location sharing is active with ${peerTitle}.`;
+
+                    const cardClasses = isBlocked
+                      ? 'w3d-status-danger bg-rose-50/75 dark:bg-rose-950/55 border-rose-200/70 dark:border-rose-800/60 text-rose-950 dark:text-rose-100'
+                      : isWarning
+                        ? 'w3d-status-warning bg-amber-50/75 dark:bg-amber-950/50 border-amber-200/70 dark:border-amber-800/60 text-amber-950 dark:text-amber-100'
+                        : 'w3d-status-success bg-emerald-50/75 dark:bg-emerald-950/50 border-emerald-200/70 dark:border-emerald-800/60 text-emerald-950 dark:text-emerald-100';
+
+                    return (
+                      <div
+                        role="region"
+                        aria-label="Active location sharing"
+                        className={`${cardClasses} px-3 py-2 rounded-2xl backdrop-blur-xl border text-xs flex items-center gap-2.5 shrink-0`}
+                        data-testid="location-share-active-card"
+                      >
+                        <span className="relative flex h-2.5 w-2.5 shrink-0">
+                          {!isBlocked && !isWarning && (
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
                           )}
-                          <span>{isSubmittingLocationShare ? 'Ending…' : 'End Sharing'}</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
+                          <span
+                            className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
+                              isBlocked
+                                ? 'bg-rose-500'
+                                : isWarning
+                                  ? 'bg-amber-500'
+                                  : 'bg-emerald-500'
+                            }`}
+                          />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold">{cardTitle}</p>
+                          <p className="opacity-85 truncate">
+                            {cardSubtitle}
+                          </p>
+                        </div>
+                        {activeLocationSession && onEndLocationShare && (
+                          <button
+                            type="button"
+                            disabled={isSubmittingLocationShare}
+                            onClick={() =>
+                              setPendingConfirm({
+                                kind: 'end_location_share',
+                                sessionId: activeLocationSession.sessionId,
+                                peerLabel: peerTitle,
+                              })
+                            }
+                            className="w3d-btn-danger-soft min-h-[34px] px-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/70 disabled:opacity-50 text-xs font-semibold text-rose-700 dark:text-rose-200 inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                            data-testid="conversation-end-location-sharing-btn"
+                          >
+                            {isSubmittingLocationShare ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <X className="w-3.5 h-3.5" />
+                            )}
+                            <span>{isSubmittingLocationShare ? 'Ending…' : 'End Sharing'}</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
           </div>
         </div>
       )}

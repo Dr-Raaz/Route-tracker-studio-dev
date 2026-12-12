@@ -16,6 +16,7 @@ export type FamilyPublisherGpsStage =
   | 'acquiring'
   | 'active'
   | 'permission_denied'
+  | 'location_services_disabled'
   | 'signal_unavailable';
 
 export interface SerializedAsyncQueue {
@@ -267,11 +268,31 @@ export function mapNativeStatusToChatDiagnostics(params: {
     };
   }
 
-  const gpsError: SharedLocationStageError | null = snapshot.gpsError
+  if (snapshot.chatStoppedByUser && snapshot.chatSessionCount === 0) {
+    return {
+      gpsStage: 'idle',
+      gpsError: null,
+      publishStage: 'paused',
+      publishError: null,
+    };
+  }
+
+  const effectiveGpsErrorText =
+    snapshot.gpsStage === 'active'
+      ? null
+      : snapshot.gpsStage === 'location_services_disabled'
+        ? (snapshot.gpsError ?? 'Device location services are turned off. Enable Location in system settings.')
+        : snapshot.gpsError;
+
+  const gpsError: SharedLocationStageError | null = effectiveGpsErrorText
     ? {
-        message: snapshot.gpsError,
+        message: effectiveGpsErrorText,
         diagnosticTag:
-          snapshot.gpsStage === 'permission_denied' ? 'gps · PERMISSION_DENIED' : 'native · gps',
+          snapshot.gpsStage === 'permission_denied'
+            ? 'gps · PERMISSION_DENIED'
+            : snapshot.gpsStage === 'location_services_disabled'
+              ? 'gps · LOCATION_SERVICES_DISABLED'
+              : 'native · gps',
       }
     : null;
 
@@ -314,11 +335,104 @@ export function mapNativeStatusToFamilyState(params: {
     };
   }
 
+  const effectiveGpsError =
+    snapshot.gpsStage === 'active'
+      ? null
+      : snapshot.gpsStage === 'location_services_disabled'
+        ? (snapshot.gpsError ?? 'Device location services are turned off. Enable Location in system settings.')
+        : snapshot.gpsError;
+
   return {
     publisherGpsStage: snapshot.gpsStage === 'idle' ? 'acquiring' : snapshot.gpsStage,
     lastPublishedAt: snapshot.familyLastPublishedAt,
-    publisherError: snapshot.familyError ?? snapshot.gpsError ?? null,
+    publisherError: snapshot.familyError ?? effectiveGpsError ?? null,
   };
+}
+
+export function deriveNotificationStoppedChatSessionIds(
+  snapshot: Pick<WaylineLiveShareStatusSnapshot, 'chatStoppedByUser' | 'chatStoppedSessionIds'> | null | undefined,
+  activeSessionIds?: readonly string[]
+): string[] {
+  if (!snapshot?.chatStoppedByUser) return [];
+  const rawIds = (snapshot.chatStoppedSessionIds ?? [])
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+  if (rawIds.length === 0) return [];
+  if (!activeSessionIds) {
+    return [...new Set(rawIds)].sort();
+  }
+  const activeSet = new Set(activeSessionIds);
+  return [...new Set(rawIds.filter((id) => activeSet.has(id)))].sort();
+}
+
+export function shouldStartNativeChatLiveShare(params: {
+  sessionIds: readonly string[];
+  permissionGranted: boolean;
+  locationServicesEnabled: boolean;
+  snapshot: WaylineLiveShareStatusSnapshot | null;
+  previouslyBlocked: boolean;
+}): boolean {
+  const {
+    sessionIds,
+    permissionGranted,
+    locationServicesEnabled,
+    snapshot,
+    previouslyBlocked,
+  } = params;
+  if (!permissionGranted || sessionIds.length === 0) {
+    return false;
+  }
+  if (!snapshot) {
+    return true;
+  }
+  if (previouslyBlocked) {
+    return true;
+  }
+  if (snapshot.chatSessionCount !== sessionIds.length) {
+    return true;
+  }
+  if (snapshot.gpsStage === 'permission_denied' || snapshot.gpsStage === 'idle') {
+    return true;
+  }
+  if (locationServicesEnabled && snapshot.gpsStage === 'location_services_disabled') {
+    return true;
+  }
+  return false;
+}
+
+export function shouldStartNativeFamilyLiveShare(params: {
+  hasActiveFamilyShare: boolean;
+  permissionGranted: boolean;
+  locationServicesEnabled: boolean;
+  snapshot: WaylineLiveShareStatusSnapshot | null;
+  previouslyBlocked: boolean;
+}): boolean {
+  const {
+    hasActiveFamilyShare,
+    permissionGranted,
+    locationServicesEnabled,
+    snapshot,
+    previouslyBlocked,
+  } = params;
+  if (!hasActiveFamilyShare || !permissionGranted) {
+    return false;
+  }
+  if (!snapshot) {
+    return true;
+  }
+  if (previouslyBlocked) {
+    return true;
+  }
+  if (!snapshot.familyEnabled) {
+    return true;
+  }
+  if (snapshot.gpsStage === 'permission_denied' || snapshot.gpsStage === 'idle') {
+    return true;
+  }
+  if (locationServicesEnabled && snapshot.gpsStage === 'location_services_disabled') {
+    return true;
+  }
+  return false;
 }
 
 export async function applyNativeRotatedCredentialsToSupabase(params: {

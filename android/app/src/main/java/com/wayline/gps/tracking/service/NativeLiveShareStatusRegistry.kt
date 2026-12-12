@@ -11,10 +11,14 @@ data class LiveShareStatusSnapshot(
     val gpsStage: String = GPS_STAGE_IDLE,
     val gpsError: String? = null,
     val locationAvailable: Boolean = true,
+    val locationServicesEnabled: Boolean = true,
+    val locationPrecision: String = PRECISION_NONE,
     val chatSessionCount: Int = 0,
     val chatPublishStage: String = PUBLISH_STAGE_IDLE,
     val chatLastPublishedAt: String? = null,
     val chatError: String? = null,
+    val chatStoppedByUser: Boolean = false,
+    val chatStoppedSessionIds: List<String> = emptyList(),
     val familyEnabled: Boolean = false,
     val familyPublishStage: String = PUBLISH_STAGE_IDLE,
     val familyLastPublishedAt: String? = null,
@@ -24,10 +28,14 @@ data class LiveShareStatusSnapshot(
         "gpsStage" to gpsStage,
         "gpsError" to gpsError,
         "locationAvailable" to locationAvailable,
+        "locationServicesEnabled" to locationServicesEnabled,
+        "locationPrecision" to locationPrecision,
         "chatSessionCount" to chatSessionCount,
         "chatPublishStage" to chatPublishStage,
         "chatLastPublishedAt" to chatLastPublishedAt,
         "chatError" to chatError,
+        "chatStoppedByUser" to chatStoppedByUser,
+        "chatStoppedSessionIds" to chatStoppedSessionIds,
         "familyEnabled" to familyEnabled,
         "familyPublishStage" to familyPublishStage,
         "familyLastPublishedAt" to familyLastPublishedAt,
@@ -39,7 +47,12 @@ data class LiveShareStatusSnapshot(
         const val GPS_STAGE_ACQUIRING = "acquiring"
         const val GPS_STAGE_ACTIVE = "active"
         const val GPS_STAGE_PERMISSION_DENIED = "permission_denied"
+        const val GPS_STAGE_LOCATION_SERVICES_DISABLED = "location_services_disabled"
         const val GPS_STAGE_SIGNAL_UNAVAILABLE = "signal_unavailable"
+
+        const val PRECISION_FINE = "fine"
+        const val PRECISION_COARSE = "coarse"
+        const val PRECISION_NONE = "none"
 
         const val PUBLISH_STAGE_IDLE = "idle"
         const val PUBLISH_STAGE_WAITING_FOR_GPS = "waiting_for_gps"

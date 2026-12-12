@@ -426,4 +426,128 @@ test('SharedLocationMap renders independent upload and retrieval stage diagnosti
   assert.ok(readFailedMarkup.includes('Could not load shared locations'));
   assert.ok(readFailedMarkup.includes('get_live_locations · PGRST202'));
   assert.ok(readFailedMarkup.includes('Fetch failed (get_live_locations · PGRST202)'));
+
+  const disabledServicesMap = renderToStaticMarkup(
+    React.createElement(SharedLocationMap, {
+      theme: 'light',
+      currentUserId: 'user-alice',
+      session: makeSession({ status: 'active', isActive: true }),
+      locations: [],
+      isLoading: false,
+      isPublishing: true,
+      permissionStatus: 'granted',
+      error: null,
+      diagnostics: {
+        gpsStage: 'location_services_disabled',
+        gpsError: {
+          message: 'Device location services are turned off.',
+          diagnosticTag: 'gps · LOCATION_SERVICES_DISABLED',
+        },
+        publishStage: 'waiting_for_gps',
+        publishError: null,
+        retrievalStage: 'empty',
+        retrievalError: null,
+        pauseError: null,
+        hasCompletedInitialRead: true,
+      },
+      currentConversationId: 'conv-1',
+      onBack: () => undefined,
+    })
+  );
+  assert.ok(disabledServicesMap.includes('data-testid="shared-map-location-services-disabled-banner"'));
+  assert.ok(disabledServicesMap.includes('Location services are off'));
+
+  const approximateMap = renderToStaticMarkup(
+    React.createElement(SharedLocationMap, {
+      theme: 'light',
+      currentUserId: 'user-alice',
+      session: makeSession({ status: 'active', isActive: true }),
+      locations: [],
+      isLoading: false,
+      isPublishing: true,
+      permissionStatus: 'approximate',
+      error: null,
+      diagnostics: {
+        gpsStage: 'active',
+        gpsError: null,
+        publishStage: 'publishing',
+        publishError: null,
+        retrievalStage: 'empty',
+        retrievalError: null,
+        pauseError: null,
+        hasCompletedInitialRead: true,
+      },
+      currentConversationId: 'conv-1',
+      onBack: () => undefined,
+    })
+  );
+  assert.ok(approximateMap.includes('Approximate location is enabled'));
+  assert.ok(!approximateMap.includes('Location permission is blocked'));
+
+  const friendConv = makeConversation();
+  const activeSession = makeSession({
+    status: 'active',
+    acceptedAt: '2026-11-19T10:01:00.000Z',
+    isActive: true,
+  });
+
+  const convDisabledHtml = renderToStaticMarkup(
+    React.createElement(ConversationScreen, {
+      conversation: friendConv,
+      currentUserId: 'user-alice',
+      locationShareSession: activeSession,
+      sharedLocation: {
+        locations: [],
+        isPublishing: true,
+        isLoading: false,
+        error: null,
+        diagnostics: {
+          gpsStage: 'location_services_disabled',
+          gpsError: { message: 'Enable Location in settings.', diagnosticTag: 'gps · LOCATION_SERVICES_DISABLED' },
+          publishStage: 'waiting_for_gps',
+          publishError: null,
+          retrievalStage: 'idle',
+          retrievalError: null,
+          pauseError: null,
+          hasCompletedInitialRead: true,
+        },
+        pauseStates: {},
+        isOwnLocationPaused: false,
+        permissionStatus: 'granted',
+        setLocationPaused: async () => true,
+      },
+    })
+  );
+  assert.ok(convDisabledHtml.includes('Location services are off'));
+  assert.ok(!convDisabledHtml.includes('Live location sharing active'));
+
+  const convApproxHtml = renderToStaticMarkup(
+    React.createElement(ConversationScreen, {
+      conversation: friendConv,
+      currentUserId: 'user-alice',
+      locationShareSession: activeSession,
+      sharedLocation: {
+        locations: [],
+        isPublishing: true,
+        isLoading: false,
+        error: null,
+        diagnostics: {
+          gpsStage: 'active',
+          gpsError: null,
+          publishStage: 'succeeded',
+          publishError: null,
+          retrievalStage: 'idle',
+          retrievalError: null,
+          pauseError: null,
+          hasCompletedInitialRead: true,
+        },
+        pauseStates: {},
+        isOwnLocationPaused: false,
+        permissionStatus: 'approximate',
+        setLocationPaused: async () => true,
+      },
+    })
+  );
+  assert.ok(convApproxHtml.includes('Live location sharing active'));
+  assert.ok(convApproxHtml.includes('Approximate location enabled'));
 });

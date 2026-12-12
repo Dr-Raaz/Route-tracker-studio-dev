@@ -794,3 +794,79 @@ test('SharedLocationMap familyMode supports Pause/Resume overlay even with viewe
   assert.ok(!pausedMapHtml.includes('data-testid="end-location-sharing-btn"'));
   assert.ok(!pausedMapHtml.includes('>Pause<'));
 });
+
+test('FamilyScreen distinguishes location_services_disabled, signal_unavailable, upload failure, permission_denied, and approximate precision warnings', () => {
+  const baseProps = {
+    auth: parentAuth,
+    group,
+    incomingInvitations: [],
+    outgoingInvitations: [],
+    parentMemberships: [],
+    kidMemberships: [kidMembership],
+    isLoadingLists: false,
+    searchResult: null,
+    lastSearchedUsername: '',
+    isSearching: false,
+    searchError: null,
+    busyActionKey: null,
+    feedback: null,
+    initialView: 'kids' as const,
+    onCreateOrRenameGroup: async () => group,
+    onSearchCandidate: async () => undefined,
+    onClearSearch: () => undefined,
+    onSendInvite: async () => true,
+    onCancelInvite: async () => true,
+    onAcceptInviteWithConsent: async () => true,
+    onDeclineInvite: async () => true,
+    onRemoveOrLeaveMember: async () => true,
+    onOpenFamilyMap: () => undefined,
+    onOpenChatWithMember: () => undefined,
+    onBack: () => undefined,
+  };
+
+  const disabledHtml = renderToStaticMarkup(
+    React.createElement(FamilyScreen, {
+      ...baseProps,
+      isPublishing: true,
+      publisherGpsStage: 'location_services_disabled',
+      permissionStatus: 'granted',
+    })
+  );
+  assert.ok(disabledHtml.includes('Location services are off'));
+  assert.ok(!disabledHtml.includes('Live Family location publishing active'));
+
+  const weakHtml = renderToStaticMarkup(
+    React.createElement(FamilyScreen, {
+      ...baseProps,
+      isPublishing: true,
+      publisherGpsStage: 'signal_unavailable',
+      permissionStatus: 'granted',
+    })
+  );
+  assert.ok(weakHtml.includes('Waiting for GPS signal'));
+  assert.ok(!weakHtml.includes('Live Family location publishing active'));
+
+  const uploadErrorHtml = renderToStaticMarkup(
+    React.createElement(FamilyScreen, {
+      ...baseProps,
+      isPublishing: true,
+      publisherGpsStage: 'active',
+      permissionStatus: 'granted',
+      publisherError: 'Offline — Family location updates will resume when connection returns.',
+    })
+  );
+  assert.ok(uploadErrorHtml.includes('Family location upload failed'));
+  assert.ok(!uploadErrorHtml.includes('Live Family location publishing active'));
+
+  const approximateHtml = renderToStaticMarkup(
+    React.createElement(FamilyScreen, {
+      ...baseProps,
+      isPublishing: true,
+      publisherGpsStage: 'active',
+      permissionStatus: 'approximate',
+      lastPublishedAt: '2026-12-04T12:00:00.000Z',
+    })
+  );
+  assert.ok(approximateHtml.includes('Live Family location publishing active'));
+  assert.ok(approximateHtml.includes('data-testid="family-kid-approximate-warning"'));
+});

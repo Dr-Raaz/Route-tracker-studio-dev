@@ -171,6 +171,7 @@ export type SharedLocationGpsStage =
   | 'acquiring'
   | 'active'
   | 'permission_denied'
+  | 'location_services_disabled'
   | 'signal_unavailable';
 
 export type SharedLocationPublishStage =
@@ -291,7 +292,11 @@ export function deriveSharedLocationOverlayNotice(params: {
       ? 'Could not load shared locations'
       : diagnostics.publishError
         ? 'Could not upload your location'
-        : 'GPS location unavailable';
+        : diagnostics.gpsStage === 'location_services_disabled'
+          ? 'Location services are off'
+          : diagnostics.gpsStage === 'permission_denied'
+            ? 'Location permission needed'
+            : 'GPS location unavailable';
     return {
       title: primaryTitle,
       description: details[0],
@@ -313,6 +318,15 @@ export function deriveSharedLocationOverlayNotice(params: {
     return {
       title: 'Location permission needed',
       description: 'Allow location access in device or browser settings to share your position.',
+      tone: 'error',
+      details: [],
+    };
+  }
+
+  if (diagnostics.gpsStage === 'location_services_disabled') {
+    return {
+      title: 'Location services are off',
+      description: 'Enable device Location in system settings to share your live position.',
       tone: 'error',
       details: [],
     };

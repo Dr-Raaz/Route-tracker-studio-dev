@@ -25,6 +25,7 @@ import { ConfirmDialog } from '../../components/ConfirmDialog';
 import {
   formatLocationFreshnessLabel,
   getLocationFreshnessRefreshDelayMs,
+  type LocationFreshnessOptions,
 } from './sharedLocationFreshness';
 import {
   computeOverlappingMarkerOffsets,
@@ -89,11 +90,13 @@ function LocationFreshnessText({
   capturedAt,
   pausedText,
   fallbackText,
+  freshnessOptions,
   className,
 }: {
   capturedAt: string | undefined;
   pausedText?: string;
   fallbackText: string;
+  freshnessOptions?: LocationFreshnessOptions;
   className: string;
 }) {
   const [, setTick] = useState(0);
@@ -148,7 +151,7 @@ function LocationFreshnessText({
   const text = pausedText
     ? pausedText
     : capturedAt
-      ? formatLocationFreshnessLabel(capturedAt)
+      ? formatLocationFreshnessLabel(capturedAt, Date.now(), freshnessOptions)
       : fallbackText;
 
   return <p className={className}>{text}</p>;
@@ -620,11 +623,20 @@ export function SharedLocationMap({
         <div className="absolute inset-0">
           <div ref={mapElementRef} className="w-full h-full" />
         </div>
-        {((!familyMode && (permissionStatus === 'denied' || permissionStatus === 'approximate')) || isOffline || tilesUnavailable) && (
+        {((!familyMode && (permissionStatus === 'denied' || diagnostics.gpsStage === 'permission_denied' || diagnostics.gpsStage === 'location_services_disabled' || permissionStatus === 'approximate')) || isOffline || tilesUnavailable) && (
           <div className="absolute top-3 left-3 right-16 z-10 space-y-2 pointer-events-none">
-            {!familyMode && permissionStatus === 'denied' && (
+            {!familyMode && (permissionStatus === 'denied' || diagnostics.gpsStage === 'permission_denied') && (
               <div role="status" className="w3d-status-danger p-2.5 rounded-xl bg-rose-50/95 dark:bg-rose-950/90 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100 shadow-md">
                 Location permission is blocked. Enable Location access in your device or browser settings to share your position.
+              </div>
+            )}
+            {!familyMode && diagnostics.gpsStage === 'location_services_disabled' && permissionStatus !== 'denied' && (
+              <div
+                role="status"
+                className="w3d-status-danger p-2.5 rounded-xl bg-rose-50/95 dark:bg-rose-950/90 border border-rose-200 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100 shadow-md"
+                data-testid="shared-map-location-services-disabled-banner"
+              >
+                Device location services are off. Enable Location in system settings to share your position.
               </div>
             )}
             {!familyMode && permissionStatus === 'approximate' && (
@@ -855,18 +867,26 @@ export function SharedLocationMap({
                 <LocationFreshnessText
                   capturedAt={ownLocation?.capturedAt}
                   pausedText={isOwnLocationPaused ? 'Paused · last position' : undefined}
+                  freshnessOptions={{
+                    isOffline,
+                    hasUploadError: Boolean(diagnostics.publishError && diagnostics.gpsStage === 'active'),
+                  }}
                   fallbackText={
                     permissionStatus === 'denied' || diagnostics.gpsStage === 'permission_denied'
                       ? 'Location permission needed'
-                      : diagnostics.gpsError
-                        ? diagnostics.gpsError.message
-                        : diagnostics.publishError
-                          ? `Upload failed (${diagnostics.publishError.diagnosticTag ?? 'error'})`
-                          : diagnostics.gpsStage === 'active' && isPublishing
-                            ? 'Uploading GPS fix…'
-                            : isPublishing
-                              ? 'Acquiring GPS…'
-                              : 'No location yet'
+                      : diagnostics.gpsStage === 'location_services_disabled'
+                        ? 'Location services are off'
+                        : diagnostics.gpsError
+                          ? diagnostics.gpsError.message
+                          : diagnostics.publishError
+                            ? `Upload failed (${diagnostics.publishError.diagnosticTag ?? 'error'})`
+                            : diagnostics.gpsStage === 'signal_unavailable'
+                              ? 'GPS signal unavailable'
+                              : diagnostics.gpsStage === 'active' && isPublishing
+                                ? 'Uploading GPS fix…'
+                                : isPublishing
+                                  ? 'Acquiring GPS…'
+                                  : 'No location yet'
                   }
                   className="w3d-info-text text-[10px] text-blue-700/80 dark:text-blue-300/80 truncate opacity-90"
                 />
@@ -875,6 +895,10 @@ export function SharedLocationMap({
                 <p className="w3d-success-text text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 truncate">{peerName}</p>
                 <LocationFreshnessText
                   capturedAt={peerLocation?.capturedAt}
+                  freshnessOptions={{
+                    isOffline,
+                    hasFetchError: Boolean(diagnostics.retrievalError),
+                  }}
                   fallbackText={
                     diagnostics.retrievalError
                       ? `Fetch failed (${diagnostics.retrievalError.diagnosticTag ?? 'error'})`

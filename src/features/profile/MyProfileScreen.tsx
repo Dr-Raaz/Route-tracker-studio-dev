@@ -58,6 +58,7 @@ export interface FamilyProfileSectionProps {
   feedback: FamilyFeedback;
   isPublishing?: boolean;
   publisherGpsStage?: FamilyPublisherGpsStage;
+  permissionStatus?: GpsPermissionStatus;
   lastPublishedAt?: string | null;
   publisherError?: string | null;
   initialView?: FamilyScreenView;
@@ -263,6 +264,7 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
         feedback={family?.feedback ?? null}
         isPublishing={family?.isPublishing ?? false}
         publisherGpsStage={family?.publisherGpsStage ?? 'idle'}
+        permissionStatus={family?.permissionStatus}
         lastPublishedAt={family?.lastPublishedAt ?? null}
         publisherError={family?.publisherError ?? null}
         initialView={family?.initialView}

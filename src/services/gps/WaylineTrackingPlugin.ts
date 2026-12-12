@@ -243,6 +243,7 @@ export type WaylineLiveShareGpsStage =
   | 'acquiring'
   | 'active'
   | 'permission_denied'
+  | 'location_services_disabled'
   | 'signal_unavailable';
 
 export type WaylineLiveSharePublishStage =
@@ -256,10 +257,14 @@ export interface WaylineLiveShareStatusSnapshot {
   gpsStage: WaylineLiveShareGpsStage;
   gpsError: string | null;
   locationAvailable: boolean;
+  locationServicesEnabled?: boolean;
+  locationPrecision?: 'fine' | 'coarse' | 'none';
   chatSessionCount: number;
   chatPublishStage: WaylineLiveSharePublishStage;
   chatLastPublishedAt: string | null;
   chatError: string | null;
+  chatStoppedByUser?: boolean;
+  chatStoppedSessionIds?: string[];
   familyEnabled: boolean;
   familyPublishStage: WaylineLiveSharePublishStage;
   familyLastPublishedAt: string | null;

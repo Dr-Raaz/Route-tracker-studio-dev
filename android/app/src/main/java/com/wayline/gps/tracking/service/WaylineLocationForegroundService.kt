@@ -16,6 +16,7 @@ import com.wayline.gps.tracking.db.TrackingRepository
 import com.wayline.gps.tracking.db.TrackingSessionSource
 import com.wayline.gps.tracking.db.TrackingSessionStatus
 import com.wayline.gps.tracking.location.AndroidLocationPermissionChecker
+import com.wayline.gps.tracking.location.AndroidLocationSettingsInspector
 import com.wayline.gps.tracking.location.FusedLocationEngine
 import com.wayline.gps.tracking.location.LocationEngineConfig
 import com.wayline.gps.tracking.location.LocationEngineStartResult
@@ -87,6 +88,7 @@ class WaylineLocationForegroundService : Service() {
     private lateinit var teardownScope: CoroutineScope
     private lateinit var notificationManager: TrackingNotificationManager
     private lateinit var permissionChecker: LocationPermissionChecker
+    private lateinit var settingsInspector: AndroidLocationSettingsInspector
     private lateinit var locationEngine: FusedLocationEngine
     private lateinit var configStore: TrackingConfigStore
     private lateinit var controller: TrackingServiceController
@@ -119,6 +121,7 @@ class WaylineLocationForegroundService : Service() {
         teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         notificationManager = TrackingNotificationManager(applicationContext)
         permissionChecker = AndroidLocationPermissionChecker(applicationContext)
+        settingsInspector = AndroidLocationSettingsInspector(applicationContext)
         locationEngine = FusedLocationEngine(applicationContext)
         configStore = SharedPreferencesTrackingConfigStore(applicationContext)
         controller = TrackingServiceController(
@@ -178,8 +181,18 @@ class WaylineLocationForegroundService : Service() {
 
             ACTION_STOP_LIVE_SHARING -> {
                 if (!intent.getBooleanExtra(EXTRA_FROM_PLUGIN, false)) {
-                    // Direct tap from notification Stop Sharing button when WebView may be closed.
-                    NativeLiveShareCredentialStore.clearChatSharing(applicationContext)
+                    // Direct tap from notification Stop Sharing button: persist stopped metadata so
+                    // same-user token refresh or resume cannot resurrect this Chat share automatically.
+                    val stoppedState = NativeLiveShareCredentialStore.markChatStoppedByNotification(applicationContext)
+                    NativeLiveShareStatusRegistry.update { current ->
+                        current.copy(
+                            chatSessionCount = 0,
+                            chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE,
+                            chatError = null,
+                            chatStoppedByUser = stoppedState?.stoppedByUser == true && stoppedState.sessionIds.isNotEmpty(),
+                            chatStoppedSessionIds = stoppedState?.sessionIds?.sorted().orEmpty()
+                        )
+                    }
                 }
                 val seq = commandCoordinator.registerStopCommand()
                 latestLiveShareCommandSeq.updateAndGet { maxOf(it, seq) }
@@ -505,6 +518,7 @@ class WaylineLocationForegroundService : Service() {
             controller.stopSession(TrackingSessionStatus.COMPLETED)
             currentRouteSessionName = null
             currentRouteSampleCount = 0
+            currentRouteLocationAvailable = true
         } finally {
             runOnMainThread {
                 if (isDestroyed) return@runOnMainThread
@@ -549,7 +563,16 @@ class WaylineLocationForegroundService : Service() {
             liveLocationPublisher = null
             controller.stopLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
             controller.stopLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE)
-            NativeLiveShareStatusRegistry.update { LiveShareStatusSnapshot() }
+            val hasPerm = permissionChecker.hasLocationPermission()
+            val settingsEnabled = settingsInspector.isLocationEnabled()
+            val precision = locationEngine.currentLocationPrecision()
+            NativeLiveShareStatusRegistry.update {
+                LiveShareStatusSnapshot(
+                    locationAvailable = hasPerm && settingsEnabled,
+                    locationServicesEnabled = settingsEnabled,
+                    locationPrecision = precision
+                )
+            }
         } finally {
             runOnMainThread {
                 if (isDestroyed) return@runOnMainThread
@@ -594,8 +617,14 @@ class WaylineLocationForegroundService : Service() {
     private suspend fun reconcileLiveShareFromStore() {
         if (isDestroyed) return
         val saved = NativeLiveShareCredentialStore.load(applicationContext)
+        val stoppedState = NativeLiveShareCredentialStore.loadStoppedChatState(applicationContext)
+        val stoppedByUser = stoppedState?.stoppedByUser == true && stoppedState.sessionIds.isNotEmpty()
+        val stoppedSessionIds = stoppedState?.sessionIds.orEmpty()
         val desiredChatIds = saved?.sessionIds.orEmpty()
         val desiredFamily = saved?.familyEnabled == true
+        val hasPerm = permissionChecker.hasLocationPermission()
+        val settingsEnabled = settingsInspector.isLocationEnabled()
+        val precision = locationEngine.currentLocationPrecision()
 
         if (saved == null || (!desiredChatIds.isNotEmpty() && !desiredFamily)) {
             unregisterConnectivityCallback()
@@ -603,11 +632,29 @@ class WaylineLocationForegroundService : Service() {
             liveLocationPublisher = null
             controller.stopLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
             controller.stopLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE)
-            NativeLiveShareStatusRegistry.update { LiveShareStatusSnapshot() }
+            NativeLiveShareStatusRegistry.update {
+                LiveShareStatusSnapshot(
+                    gpsStage = if (!hasPerm) {
+                        LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
+                    } else {
+                        LiveShareStatusSnapshot.GPS_STAGE_IDLE
+                    },
+                    gpsError = if (!hasPerm) {
+                        "Location permission is required for background sharing."
+                    } else {
+                        null
+                    },
+                    locationAvailable = hasPerm && settingsEnabled,
+                    locationServicesEnabled = settingsEnabled,
+                    locationPrecision = precision,
+                    chatStoppedByUser = stoppedByUser,
+                    chatStoppedSessionIds = stoppedSessionIds.sorted()
+                )
+            }
             return
         }
 
-        if (!permissionChecker.hasLocationPermission()) {
+        if (!hasPerm) {
             unregisterConnectivityCallback()
             liveLocationPublisher?.close()
             liveLocationPublisher = null
@@ -618,7 +665,9 @@ class WaylineLocationForegroundService : Service() {
                 LiveShareStatusSnapshot(
                     gpsStage = LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED,
                     gpsError = "Location permission is required for background sharing.",
-                    locationAvailable = false
+                    locationAvailable = false,
+                    locationServicesEnabled = settingsEnabled,
+                    locationPrecision = LiveShareStatusSnapshot.PRECISION_NONE
                 )
             }
             return
@@ -643,6 +692,14 @@ class WaylineLocationForegroundService : Service() {
             initialChatSessionIds = desiredChatIds,
             initialFamilyEnabled = desiredFamily,
             scope = serviceScope,
+            onStatusChanged = { snapshot ->
+                NativeLiveShareStatusRegistry.update { snapshot }
+                runOnMainThread {
+                    if (!isDestroyed) {
+                        updateUnifiedNotification()
+                    }
+                }
+            },
             onTokensRotated = { rotatedAccess, rotatedRefresh ->
                 NativeLiveShareCredentialStore.updateTokens(
                     applicationContext,
@@ -661,7 +718,10 @@ class WaylineLocationForegroundService : Service() {
             onSessionAuthRevoked = {
                 NativeLiveShareCredentialStore.clearAll(applicationContext)
                 enqueueClearAllFromRevocation()
-            }
+            },
+            settingsInspector = { settingsInspector.isLocationEnabled() },
+            permissionChecker = { permissionChecker.hasLocationPermission() },
+            precisionProvider = { locationEngine.currentLocationPrecision() }
         ).also {
             liveLocationPublisher = it
         }
@@ -675,6 +735,12 @@ class WaylineLocationForegroundService : Service() {
         publisher.updateTargets(
             chatSessionIds = desiredChatIds,
             familyEnabled = desiredFamily
+        )
+        publisher.syncEnvironmentState(
+            locationServicesEnabled = settingsEnabled,
+            locationPrecision = precision,
+            chatStoppedByUser = stoppedByUser,
+            chatStoppedSessionIds = stoppedSessionIds
         )
         registerConnectivityCallbackIfNeeded()
 
@@ -779,15 +845,14 @@ class WaylineLocationForegroundService : Service() {
         val isRoute = controller.isRouteRecordingActive()
         val isChat = controller.hasLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
         val isFamily = controller.hasLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE)
+        val settingsEnabled = settingsInspector.isLocationEnabled()
+        val locationServicesDisabled = !settingsEnabled ||
+            liveStatus.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
         val locationAvailable = if (isRoute && !isChat && !isFamily) {
-            currentRouteLocationAvailable && routeState.isLocationAvailable
+            currentRouteLocationAvailable && routeState.isLocationAvailable && settingsEnabled
         } else {
-            currentRouteLocationAvailable && routeState.isLocationAvailable && liveStatus.locationAvailable
+            currentRouteLocationAvailable && routeState.isLocationAvailable && liveStatus.locationAvailable && settingsEnabled
         }
-        val locationServicesDisabled = !locationAvailable && (
-            routeState.lastError is TrackingServiceError.LocationEngineFailure ||
-                liveStatus.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
-            )
         return TrackingNotificationState(
             isRouteRecording = isRoute,
             routeSessionName = currentRouteSessionName ?: routeState.activeSessionId,
@@ -810,6 +875,7 @@ class WaylineLocationForegroundService : Service() {
         val chatCount = saved?.sessionIds?.size ?: if (hintChat) 1 else 0
         val isChat = chatCount > 0 || controller.hasLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
         val isFamily = saved?.familyEnabled == true || hintFamily || controller.hasLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE)
+        val settingsEnabled = settingsInspector.isLocationEnabled()
         return TrackingNotificationState(
             isRouteRecording = isRoute,
             routeSessionName = currentRouteSessionName,
@@ -817,7 +883,8 @@ class WaylineLocationForegroundService : Service() {
             isChatLiveSharing = isChat,
             chatSessionCount = chatCount,
             isFamilyLiveSharing = isFamily,
-            isLocationAvailable = true
+            isLocationAvailable = settingsEnabled,
+            locationServicesDisabled = !settingsEnabled
         )
     }
 

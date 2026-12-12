@@ -13,6 +13,7 @@ import android.os.Looper
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.Granularity
 import com.google.android.gms.location.LocationAvailability
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -24,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 interface LocationPermissionChecker {
     fun hasLocationPermission(): Boolean
+    fun hasFineLocationPermission(): Boolean = hasLocationPermission()
 }
 
 interface LocationSettingsInspector {
@@ -58,15 +60,19 @@ class AndroidLocationPermissionChecker(
     private val appContext = context.applicationContext
 
     override fun hasLocationPermission(): Boolean {
-        val fineGranted = ContextCompat.checkSelfPermission(
-            appContext,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
+        val fineGranted = hasFineLocationPermission()
         val coarseGranted = ContextCompat.checkSelfPermission(
             appContext,
             Manifest.permission.ACCESS_COARSE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
         return fineGranted || coarseGranted
+    }
+
+    override fun hasFineLocationPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
     }
 }
 
@@ -152,8 +158,20 @@ class PlayServicesLocationClientGateway(
     private val looper: Looper = Looper.getMainLooper(),
     private val settingsInspector: LocationSettingsInspector = AndroidLocationSettingsInspector(context.applicationContext),
     private val settingsMonitor: LocationSettingsMonitor = AndroidLocationSettingsMonitor(context.applicationContext),
-    private val clockMs: () -> Long = { System.currentTimeMillis() }
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val permissionChecker: LocationPermissionChecker = AndroidLocationPermissionChecker(context.applicationContext)
 ) : LocationClientGateway {
+
+    private fun permissionSafeConfig(config: LocationEngineConfig): LocationEngineConfig {
+        return if (permissionChecker.hasLocationPermission() && !permissionChecker.hasFineLocationPermission()) {
+            config.copy(
+                granularity = Granularity.GRANULARITY_PERMISSION_LEVEL,
+                waitForAccurateLocation = false
+            )
+        } else {
+            config
+        }
+    }
 
     @SuppressLint("MissingPermission")
     override suspend fun registerUpdates(
@@ -162,7 +180,7 @@ class PlayServicesLocationClientGateway(
         onAvailability: (Boolean) -> Unit,
         onFailure: (Throwable) -> Unit
     ): Result<LocationClientSubscription> {
-        val request = FusedLocationRequestFactory.build(config)
+        val request = FusedLocationRequestFactory.build(permissionSafeConfig(config))
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 val capturedAt = clockMs()
@@ -202,7 +220,7 @@ class PlayServicesLocationClientGateway(
                         if (cleanedUp.get()) {
                             return Result.failure(IllegalStateException("Location subscription is already closed."))
                         }
-                        val updatedRequest = FusedLocationRequestFactory.build(config)
+                        val updatedRequest = FusedLocationRequestFactory.build(permissionSafeConfig(config))
                         return try {
                             // Re-registering with the exact same LocationCallback updates Play Services
                             // request parameters in place without stopping GPS hardware or dropping callbacks.

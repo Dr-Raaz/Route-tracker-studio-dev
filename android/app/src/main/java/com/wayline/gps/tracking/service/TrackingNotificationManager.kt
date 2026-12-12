@@ -75,6 +75,9 @@ object TrackingNotificationStateFormatter {
                 }
                 base + shareSuffix
             }
+            !state.isLocationAvailable -> {
+                "Waiting for GPS signal…"
+            }
             state.isChatLiveSharing && state.isFamilyLiveSharing -> {
                 val chatLabel = if (state.chatSessionCount == 1) {
                     "1 chat"

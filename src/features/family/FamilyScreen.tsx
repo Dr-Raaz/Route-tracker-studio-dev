@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import type { FamilyFeedback, FamilyPublisherGpsStage } from '../../hooks/useFamily';
+import type { GpsPermissionStatus } from '../../types/gps';
 import type { AuthState } from '../../services/auth/authState';
 import {
   canUseFamily,
@@ -54,6 +55,7 @@ export interface FamilyScreenProps {
   feedback: FamilyFeedback;
   isPublishing?: boolean;
   publisherGpsStage?: FamilyPublisherGpsStage;
+  permissionStatus?: GpsPermissionStatus;
   lastPublishedAt?: string | null;
   publisherError?: string | null;
   initialView?: FamilyScreenView;
@@ -89,6 +91,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
   feedback,
   isPublishing = false,
   publisherGpsStage = 'idle',
+  permissionStatus = 'unknown',
   lastPublishedAt = null,
   publisherError = null,
   initialView = 'hub',
@@ -1119,35 +1122,66 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
 
           {kidMemberships.length > 0 && (() => {
             const allKidPaused = kidMemberships.every((item) => item.isLocationPaused);
+            const isPermissionDenied =
+              permissionStatus === 'denied' || publisherGpsStage === 'permission_denied';
+            const isLocationServicesDisabled =
+              publisherGpsStage === 'location_services_disabled';
+            const isSignalUnavailable = publisherGpsStage === 'signal_unavailable';
+            const isApproximatePermission = permissionStatus === 'approximate';
+            const hasWarningOrFailure =
+              allKidPaused ||
+              Boolean(publisherError) ||
+              isPermissionDenied ||
+              isLocationServicesDisabled ||
+              isSignalUnavailable;
             return (
               <div
                 className={`p-3 rounded-2xl border text-xs space-y-1 ${
-                  allKidPaused || publisherError || publisherGpsStage === 'permission_denied'
-                    ? 'w3d-status-warning bg-amber-50/85 dark:bg-amber-950/45 border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-100'
-                    : 'w3d-status-success bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-950 dark:text-emerald-100'
+                  isPermissionDenied || isLocationServicesDisabled
+                    ? 'w3d-status-danger bg-rose-50/85 dark:bg-rose-950/45 border-rose-200 dark:border-rose-800 text-rose-950 dark:text-rose-100'
+                    : hasWarningOrFailure
+                      ? 'w3d-status-warning bg-amber-50/85 dark:bg-amber-950/45 border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-100'
+                      : 'w3d-status-success bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-950 dark:text-emerald-100'
                 }`}
                 data-testid="family-kid-publisher-status"
               >
                 <p className="font-semibold">
                   {allKidPaused
                     ? 'Family location updates paused by organizer'
-                    : publisherGpsStage === 'permission_denied'
+                    : isPermissionDenied
                       ? 'Location permission needed for Family updates'
-                      : publisherGpsStage === 'active'
-                        ? 'Live Family location publishing active'
-                        : isPublishing
-                          ? 'Preparing Family location updates…'
-                          : 'Family location sharing ready'}
+                      : isLocationServicesDisabled
+                        ? 'Location services are off'
+                        : isSignalUnavailable
+                          ? 'Waiting for GPS signal'
+                          : publisherError
+                            ? 'Family location upload failed'
+                            : publisherGpsStage === 'active'
+                              ? 'Live Family location publishing active'
+                              : isPublishing
+                                ? 'Preparing Family location updates…'
+                                : 'Family location sharing ready'}
                 </p>
                 <p className="opacity-85">
                   {allKidPaused
                     ? 'Your Family organizer paused ongoing Family location updates. Family membership and Family chat remain active.'
-                    : publisherError
-                      ? publisherError
-                      : lastPublishedAt
-                        ? `Last uploaded fix: ${formatExactTimestamp(lastPublishedAt)}`
-                        : 'Waiting for first valid GPS fix while sharing is active.'}
+                    : isPermissionDenied
+                      ? publisherError || 'Allow location access in Android settings to share your Family location.'
+                      : isLocationServicesDisabled
+                        ? publisherError || 'Enable device Location in system settings to resume Family location updates.'
+                        : publisherError
+                          ? publisherError
+                          : isSignalUnavailable
+                            ? 'GPS signal is temporarily unavailable. Updates will resume automatically once a fix arrives.'
+                            : lastPublishedAt
+                              ? `Last uploaded fix: ${formatExactTimestamp(lastPublishedAt)}`
+                              : 'Waiting for first valid GPS fix while sharing is active.'}
                 </p>
+                {!allKidPaused && !isPermissionDenied && !isLocationServicesDisabled && isApproximatePermission && (
+                  <p className="text-[11px] font-medium text-amber-800 dark:text-amber-200" data-testid="family-kid-approximate-warning">
+                    Approximate location is enabled. Parents may see reduced precision until Precise location is enabled in Android settings.
+                  </p>
+                )}
               </div>
             );
           })()}
