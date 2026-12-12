@@ -15,3 +15,6 @@ supabase-debug-full.txt
 supabase-start-debug.txt
 supabase-trace.txt
 realtime-tini
+
+# Android Gradle local cache/state
+android/.gradle/
