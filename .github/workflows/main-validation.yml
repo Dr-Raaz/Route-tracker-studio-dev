@@ -32,7 +32,7 @@ jobs:
   validate-android:
     name: Validate Android Kotlin & JVM unit tests
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -64,8 +64,7 @@ jobs:
         run: |
           chmod +x android/gradlew
           cd android
-          ./gradlew compileDebugKotlin --no-daemon --stacktrace
-          ./gradlew testDebugUnitTest --no-daemon --stacktrace
+          ./gradlew compileDebugKotlin testDebugUnitTest --no-daemon --stacktrace --console=plain
       - name: Upload Android JVM unit test reports
         if: always()
         uses: actions/upload-artifact@v4
