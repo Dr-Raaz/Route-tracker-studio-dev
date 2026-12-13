@@ -217,6 +217,7 @@ export function SharedLocationMap({
     | null
   >(null);
   const routeRequestRef = useRef<AbortController | null>(null);
+  const roadRouteCoordsRef = useRef<[number, number][] | null>(null);
   const lastRouteRequestRef = useRef<{ ownLat: number; ownLng: number; peerLat: number; peerLng: number; at: number } | null>(null);
   const chatListRef = useRef<HTMLDivElement | null>(null);
   const hasSeededChatMessagesRef = useRef(false);
@@ -226,6 +227,7 @@ export function SharedLocationMap({
     setPendingConfirm(null);
     autoFitCountRef.current = 0;
     userInteractedRef.current = false;
+    roadRouteCoordsRef.current = null;
     if (markerRafIdRef.current !== null && typeof window !== 'undefined') {
       window.cancelAnimationFrame(markerRafIdRef.current);
       markerRafIdRef.current = null;
@@ -449,6 +451,13 @@ export function SharedLocationMap({
           : Number.isFinite(parsedUpdated) && parsedUpdated > 0
             ? parsedUpdated
             : Date.now();
+      const userPaused = familyMode
+        ? location.userId !== currentUserId &&
+          Boolean(familyMode.isLocationPaused ?? familyMode.classification.status === 'paused')
+        : Boolean(
+            (location.userId === currentUserId && isOwnLocationPaused) ||
+              (session && pauseStates[`${session.sessionId}:${location.userId}`])
+          );
       return {
         userId: location.userId,
         latitude: location.latitude,
@@ -457,6 +466,7 @@ export function SharedLocationMap({
         headingDegrees: location.heading,
         speedMps: location.speedMetersPerSecond,
         timestampMs,
+        isPaused: userPaused,
       };
     });
     latestTargetsRef.current = targets;
@@ -556,11 +566,16 @@ export function SharedLocationMap({
     }
   }, [
     currentUserId,
+    familyMode?.classification.status,
+    familyMode?.isLocationPaused,
     familyMode?.peerDisplayName,
     familyMode?.peerUsername,
+    isOwnLocationPaused,
     locations,
+    pauseStates,
     session?.peerDisplayName,
     session?.peerUsername,
+    session?.sessionId,
   ]);
 
   useEffect(() => {
@@ -587,6 +602,9 @@ export function SharedLocationMap({
     if (!showRoute || !hasBothLocations) {
       routeRequestRef.current?.abort();
       lastRouteRequestRef.current = null;
+      roadRouteCoordsRef.current = null;
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      motionCoordinatorRef.current.setRoadRouteCoordinates(null, nowMs);
       setRouteLoading(false);
       setRouteSummary(null);
       setRouteError(null);
@@ -621,6 +639,9 @@ export function SharedLocationMap({
         if (!active || controller.signal.aborted) return;
         if (data.code !== 'Ok' || !data.routes?.length) throw new Error('No drivable road route was found between these locations.');
         const route = [...data.routes].sort((a, b) => a.distance - b.distance)[0];
+        roadRouteCoordsRef.current = route.geometry.coordinates;
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        motionCoordinatorRef.current.setRoadRouteCoordinates(route.geometry.coordinates, nowMs);
         const map = mapRef.current;
         const applyRoute = () => {
           const source = map?.getSource('shared-road-route') as import('maplibre-gl').GeoJSONSource | undefined;
@@ -635,7 +656,12 @@ export function SharedLocationMap({
         ];
         mapRef.current?.fitBounds(bounds, { padding: 110, maxZoom: 15, duration: 450 });
       } catch (err) {
-        if (active && !controller.signal.aborted) setRouteError(err instanceof Error ? err.message : 'Could not calculate a road route.');
+        if (active && !controller.signal.aborted) {
+          roadRouteCoordsRef.current = null;
+          const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          motionCoordinatorRef.current.setRoadRouteCoordinates(null, nowMs);
+          setRouteError(err instanceof Error ? err.message : 'Could not calculate a road route.');
+        }
       } finally {
         if (active && !controller.signal.aborted) setRouteLoading(false);
       }

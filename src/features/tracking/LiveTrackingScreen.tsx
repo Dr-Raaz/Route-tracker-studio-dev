@@ -152,6 +152,7 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
         currentTimestampMs={displaySample?.timestamp ?? null}
         isSignalLost={tracking.isSignalLost}
         followCurrentPosition={followPosition}
+        onUserFollowInterrupt={() => setFollowPosition(false)}
         onLocateCurrentPosition={() => void handleLocateCurrentPosition()}
       />
 

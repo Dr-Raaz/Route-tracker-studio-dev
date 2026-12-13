@@ -35,6 +35,7 @@ import {
   type SmoothMarkerMotionState,
   type SmoothMarkerTarget,
 } from '../../utils/markerMotion';
+import { decideLiveCameraFollow } from './cameraFollow';
 
 setWorkerUrl(maplibreWorkerUrl);
 
@@ -64,6 +65,7 @@ interface JourneyMapProps {
   isSignalLost?: boolean;
   inspectedCoordinate?: GeoCoordinate | null;
   followCurrentPosition?: boolean;
+  onUserFollowInterrupt?: () => void;
   onLocateCurrentPosition?: () => void;
   onRouteCoordinateClick?: (coord: GeoCoordinate) => void;
   className?: string;
@@ -224,6 +226,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       isSignalLost = false,
       inspectedCoordinate,
       followCurrentPosition = true,
+      onUserFollowInterrupt,
       onLocateCurrentPosition,
       onRouteCoordinateClick,
       className = '',
@@ -235,8 +238,14 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
     const mapLoadedRef = useRef(false);
     const hasAutoCenteredRef = useRef(false);
     const userDraggingRef = useRef(false);
+    const userZoomingOrRotatingRef = useRef(false);
+    const programmaticAnimatingRef = useRef(false);
+    const gestureCooldownUntilRef = useRef(0);
+    const lastCameraUpdateMsRef = useRef(0);
     const followPositionRef = useRef(followCurrentPosition);
     followPositionRef.current = followCurrentPosition;
+    const onUserFollowInterruptRef = useRef(onUserFollowInterrupt);
+    onUserFollowInterruptRef.current = onUserFollowInterrupt;
     const modeRef = useRef(mode);
     modeRef.current = mode;
 
@@ -279,18 +288,37 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       currentSrc?.setData(createGeoJsonPoint(coord, frame.headingDegrees, frame.hasHeading));
       accSrc?.setData(createAccuracyPolygon(coord, frame.accuracyMeters));
 
-      if (modeRef.current === 'live' && followPositionRef.current) {
-        if (!hasAutoCenteredRef.current) {
-          hasAutoCenteredRef.current = true;
-          map.jumpTo({
-            center: [frame.longitude, frame.latitude],
-            zoom: 16,
-          });
-        } else if (!userDraggingRef.current && !map.isZooming()) {
-          map.jumpTo({
-            center: [frame.longitude, frame.latitude],
-          });
-        }
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const center = map.getCenter();
+      const followAction = decideLiveCameraFollow({
+        mode: modeRef.current,
+        followCurrentPosition: followPositionRef.current,
+        hasAutoCentered: hasAutoCenteredRef.current,
+        isUserInteracting:
+          userDraggingRef.current || userZoomingOrRotatingRef.current || map.isZooming(),
+        isProgrammaticAnimating: programmaticAnimatingRef.current,
+        nowMs,
+        gestureCooldownUntilMs: gestureCooldownUntilRef.current,
+        lastCameraUpdateMs: lastCameraUpdateMsRef.current,
+        targetLat: frame.latitude,
+        targetLng: frame.longitude,
+        currentCenterLat: center.lat,
+        currentCenterLng: center.lng,
+        currentZoom: map.getZoom(),
+      });
+
+      if (followAction.kind === 'initial_center') {
+        hasAutoCenteredRef.current = true;
+        lastCameraUpdateMsRef.current = nowMs;
+        map.jumpTo({
+          center: followAction.center,
+          zoom: followAction.zoom,
+        });
+      } else if (followAction.kind === 'follow_jump') {
+        lastCameraUpdateMsRef.current = nowMs;
+        map.jumpTo({
+          center: followAction.center,
+        });
       }
     }, []);
 
@@ -332,6 +360,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
         recenterOnPosition: (coord: GeoCoordinate) => {
           const map = mapRef.current;
           if (!map) return;
+          programmaticAnimatingRef.current = true;
           map.easeTo({
             center: [coord.longitude, coord.latitude],
             zoom: Math.max(map.getZoom(), 16),
@@ -428,9 +457,37 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
 
       map.on('dragstart', () => {
         userDraggingRef.current = true;
+        programmaticAnimatingRef.current = false;
+        if (modeRef.current === 'live' && followPositionRef.current) {
+          onUserFollowInterruptRef.current?.();
+        }
       });
       map.on('dragend', () => {
         userDraggingRef.current = false;
+        gestureCooldownUntilRef.current =
+          (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 350;
+      });
+      const markUserGestureStart = (event: { originalEvent?: unknown }) => {
+        if (event.originalEvent) {
+          userZoomingOrRotatingRef.current = true;
+          programmaticAnimatingRef.current = false;
+        }
+      };
+      const markUserGestureEnd = () => {
+        if (userZoomingOrRotatingRef.current) {
+          userZoomingOrRotatingRef.current = false;
+          gestureCooldownUntilRef.current =
+            (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 380;
+        }
+      };
+      map.on('zoomstart', markUserGestureStart);
+      map.on('zoomend', markUserGestureEnd);
+      map.on('rotatestart', markUserGestureStart);
+      map.on('rotateend', markUserGestureEnd);
+      map.on('pitchstart', markUserGestureStart);
+      map.on('pitchend', markUserGestureEnd);
+      map.on('moveend', () => {
+        programmaticAnimatingRef.current = false;
       });
 
       map.on('load', () => {
@@ -915,10 +972,38 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       currentSpeedMps,
       currentTimestampMs,
       isSignalLost,
-      followCurrentPosition,
       applyVisualFrame,
       stopLiveAnimationLoop,
     ]);
+
+    // Smoothly pan to current marker when user explicitly re-enables Following mode
+    useEffect(() => {
+      if (mode !== 'live' || !followCurrentPosition || !mapLoadedRef.current) return;
+      const map = mapRef.current;
+      const state = motionStateRef.current;
+      if (!map || !state.hasPosition) return;
+      if (userDraggingRef.current || userZoomingOrRotatingRef.current) return;
+      const center = map.getCenter();
+      const decision = decideLiveCameraFollow({
+        mode,
+        followCurrentPosition,
+        hasAutoCentered: hasAutoCenteredRef.current,
+        isUserInteracting: false,
+        isProgrammaticAnimating: false,
+        nowMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 1000,
+        gestureCooldownUntilMs: 0,
+        lastCameraUpdateMs: 0,
+        targetLat: state.currentLat,
+        targetLng: state.currentLng,
+        currentCenterLat: center.lat,
+        currentCenterLng: center.lng,
+        currentZoom: map.getZoom(),
+      });
+      if (decision.kind === 'follow_jump') {
+        programmaticAnimatingRef.current = true;
+        map.easeTo({ center: decision.center, duration: 350 });
+      }
+    }, [mode, followCurrentPosition]);
 
     // Auto-fit bounds when entering details mode with a route
     useEffect(() => {
