@@ -20,10 +20,13 @@ import com.wayline.gps.tracking.db.TrackingSessionStatus
 import com.wayline.gps.tracking.db.TrackingStorageException
 import com.wayline.gps.tracking.db.toDomain
 import com.wayline.gps.tracking.db.toEntity
+import com.google.android.gms.location.Granularity
+import com.google.android.gms.location.Priority
 import com.wayline.gps.tracking.location.FusedLocationEngine
 import com.wayline.gps.tracking.location.LocationClientGateway
 import com.wayline.gps.tracking.location.LocationClientSubscription
 import com.wayline.gps.tracking.location.LocationEngineConfig
+import com.wayline.gps.tracking.location.LocationEngineError
 import com.wayline.gps.tracking.location.LocationEngineListener
 import com.wayline.gps.tracking.location.LocationEngineStartResult
 import com.wayline.gps.tracking.location.LocationPermissionChecker
@@ -2525,8 +2528,12 @@ class TrackingServiceControllerTest {
         }
     }
 
-    private class FakePermissions(var granted: Boolean) : LocationPermissionChecker {
+    private class FakePermissions(
+        var granted: Boolean,
+        var fineGranted: Boolean = granted
+    ) : LocationPermissionChecker {
         override fun hasLocationPermission(): Boolean = granted
+        override fun hasFineLocationPermission(): Boolean = fineGranted
     }
 
     @Test
@@ -2615,6 +2622,129 @@ class TrackingServiceControllerTest {
         assertEquals(1, gateway.unregisterCount)
         assertFalse(controller.hasAnyLocationOwner())
 
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun routeRecordingAndLiveShareBothReceivePermissionDeniedAndPreserveStatusAcrossClose() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        NativeLiveShareStatusRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val perms = FakePermissions(granted = true, fineGranted = true)
+        val engine = FusedLocationEngine(gateway, perms, FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        var fatalInterruptionCount = 0
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = perms,
+            serviceScope = controllerScope,
+            clockMs = { now },
+            onFatalInterruption = { fatalInterruptionCount += 1 }
+        )
+
+        val liveErrors = mutableListOf<LocationEngineError>()
+        val liveObserver = object : LocationEngineListener {
+            override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {}
+            override fun onError(error: LocationEngineError) {
+                liveErrors.add(error)
+                if (error is LocationEngineError.PermissionDenied) {
+                    NativeLiveShareStatusRegistry.update {
+                        it.copy(
+                            gpsStage = LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED,
+                            gpsError = error.message,
+                            locationAvailable = false
+                        )
+                    }
+                }
+            }
+        }
+
+        assertTrue(controller.startSession(TrackingStartRequest("route-perm-1", "Perm Route")) is SessionStartOutcome.Started)
+        assertTrue(controller.startLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE, liveObserver) is LocationEngineStartResult.Started)
+
+        // Revoke permission mid-session -> Play Services emits SecurityException
+        perms.granted = false
+        perms.fineGranted = false
+        gateway.emitFailure(SecurityException("ACCESS_FINE_LOCATION revoked"))
+        advanceUntilIdle()
+
+        assertEquals(1, fatalInterruptionCount)
+        assertEquals(1, liveErrors.size)
+        assertTrue(liveErrors.single() is LocationEngineError.PermissionDenied)
+        assertEquals(
+            LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED,
+            NativeLiveShareStatusRegistry.current().gpsStage
+        )
+        assertEquals(
+            TrackingSessionStatus.INTERRUPTED,
+            repository.getSession("route-perm-1")?.status
+        )
+
+        controllerScope.cancel()
+        NativeLiveShareStatusRegistry.resetForTesting()
+    }
+
+    @Test
+    fun reconcileLocationPermissionPrecisionUpgradesActiveRouteRecordingInPlaceAndContinuesRecordingSamples() = runTest {
+        TrackingServiceStateRegistry.resetForTesting()
+        var now = 1_760_000_000_000L
+        val store = TestTrackingLocalStore()
+        val repository = TrackingRepository(store, UnconfinedTestDispatcher(testScheduler), clockMs = { now })
+        val gateway = FakeGateway()
+        val perms = FakePermissions(granted = true, fineGranted = false)
+        val engine = FusedLocationEngine(gateway, perms, FakeSettings(true), clockMs = { now })
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = repository,
+            locationEngine = engine,
+            permissionChecker = perms,
+            serviceScope = controllerScope,
+            clockMs = { now }
+        )
+
+        val request = TrackingStartRequest(
+            sessionId = "route-coarse-to-fine",
+            sessionName = "Upgrade Route",
+            locationConfig = LocationEngineConfig(
+                intervalMillis = 5_000L,
+                minUpdateIntervalMillis = 2_500L,
+                priority = Priority.PRIORITY_HIGH_ACCURACY,
+                waitForAccurateLocation = true,
+                granularity = Granularity.GRANULARITY_FINE
+            )
+        )
+        assertTrue(controller.startSession(request) is SessionStartOutcome.Started)
+        assertEquals(1, gateway.registerCount)
+        assertEquals(Granularity.GRANULARITY_PERMISSION_LEVEL, gateway.lastConfig?.granularity)
+        assertFalse(gateway.lastConfig?.waitForAccurateLocation ?: true)
+
+        gateway.emitSample(37.8049, -122.4440, now)
+        advanceUntilIdle()
+        assertEquals(1, repository.getSampleCount("route-coarse-to-fine"))
+
+        // User enables Precise Location in OS Settings -> reconcile without restarting Route Recording
+        perms.fineGranted = true
+        val reconciled = controller.reconcileLocationPermissionPrecision()
+        assertNotNull(reconciled)
+        assertEquals(1, gateway.registerCount)
+        assertEquals(0, gateway.unregisterCount)
+        assertEquals(1, gateway.updateConfigCount)
+        assertEquals(Granularity.GRANULARITY_FINE, gateway.lastConfig?.granularity)
+        assertTrue(gateway.lastConfig?.waitForAccurateLocation == true)
+        assertTrue(controller.isRouteRecordingActive())
+        assertEquals("route-coarse-to-fine", controller.getActiveSessionId())
+
+        now += 5_000L
+        gateway.emitSample(37.8054, -122.4435, now)
+        advanceUntilIdle()
+        assertEquals(2, repository.getSampleCount("route-coarse-to-fine"))
+
+        assertTrue(controller.stopSession(TrackingSessionStatus.COMPLETED) is SessionStopOutcome.Stopped)
+        assertEquals(TrackingSessionStatus.COMPLETED, repository.getSession("route-coarse-to-fine")?.status)
         controllerScope.cancel()
     }
 

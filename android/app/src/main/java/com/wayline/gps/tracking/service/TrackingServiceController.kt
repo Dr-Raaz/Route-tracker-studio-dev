@@ -208,6 +208,17 @@ class TrackingServiceController(
         }
     }
 
+    /**
+     * Reconciles the unified location request precision when location permissions change
+     * (e.g. approximate -> precise in OS Settings) without restarting active tracking/sharing.
+     */
+    suspend fun reconcileLocationPermissionPrecision(): LocationEngineConfig? = lifecycleMutex.withLock {
+        if (!hasAnyLocationOwner() || !permissionChecker.hasLocationPermission()) {
+            return@withLock null
+        }
+        locationEngine.reconcileActiveRequest()
+    }
+
     private fun stopEngineImmediatelyIfUnowned() {
         val shouldStop = synchronized(stateLock) {
             liveShareConsumers.isEmpty() &&
@@ -1215,10 +1226,17 @@ class TrackingServiceController(
 
             is LocationEngineError.PermissionDenied,
             is LocationEngineError.ProviderFailure -> {
-                val shouldHandle = synchronized(stateLock) {
-                    phase == TrackingServicePhase.RECORDING
+                val liveShareTargets = synchronized(stateLock) {
+                    if (phase == TrackingServicePhase.RECORDING) {
+                        liveShareConsumers.values.distinctBy { System.identityHashCode(it) }
+                    } else {
+                        null
+                    }
                 }
-                if (shouldHandle) {
+                if (liveShareTargets != null) {
+                    // Forward before beginImmediateTeardown() clears liveShareConsumers so observers
+                    // still receive PermissionDenied/ProviderFailure and preserve terminal GPS stage.
+                    liveShareTargets.forEach { it.onError(error) }
                     handleFatalRuntimeInterruption(mapEngineError(error))
                 }
             }

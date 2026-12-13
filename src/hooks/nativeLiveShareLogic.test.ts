@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyNativeRotatedCredentialsToSupabase,
+  createNotificationPauseSyncCoordinator,
   createSerializedAsyncQueue,
   deriveNotificationStoppedChatSessionIds,
   ensureNativeShareLocationPermission,
+  evaluateNativeChatStatusEvent,
   extractJwtClaims,
   mapNativeStatusToChatDiagnostics,
   mapNativeStatusToFamilyState,
@@ -662,3 +664,143 @@ test('deriveNotificationStoppedChatSessionIds and warm-resume start gating preve
     true
   );
 });
+
+test('createNotificationPauseSyncCoordinator marks synced only after RPC success, deduplicates concurrent calls, retries after failure, and isolates user switches', async () => {
+  const coordinator = createNotificationPauseSyncCoordinator('user-a');
+  let failOnce = true;
+  let attempts = 0;
+
+  // 1. Offline/transient failure must NOT lock out retry
+  const firstOutcome = await coordinator.syncSessionPause({
+    userId: 'user-a',
+    sessionId: 'chat-1',
+    sync: async () => {
+      attempts += 1;
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('network offline');
+      }
+    },
+  });
+  assert.equal(firstOutcome, 'failed');
+  assert.equal(coordinator.isSynced('user-a', 'chat-1'), false);
+  assert.equal(coordinator.isInFlight('user-a', 'chat-1'), false);
+
+  // 2. Concurrent in-flight calls are deduplicated; retry after failure marks synced on success
+  let releaseGate!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseGate = resolve;
+  });
+  const pendingFirst = coordinator.syncSessionPause({
+    userId: 'user-a',
+    sessionId: 'chat-1',
+    sync: async () => {
+      attempts += 1;
+      await gate;
+    },
+  });
+  assert.equal(coordinator.isInFlight('user-a', 'chat-1'), true);
+  const duplicateDuringFlight = await coordinator.syncSessionPause({
+    userId: 'user-a',
+    sessionId: 'chat-1',
+    sync: async () => {
+      attempts += 1;
+    },
+  });
+  assert.equal(duplicateDuringFlight, 'in_flight');
+  assert.equal(attempts, 2);
+
+  releaseGate();
+  assert.equal(await pendingFirst, 'synced');
+  assert.equal(coordinator.isSynced('user-a', 'chat-1'), true);
+  assert.equal(coordinator.isInFlight('user-a', 'chat-1'), false);
+
+  // Subsequent trigger for already-synced session is a no-op
+  assert.equal(
+    await coordinator.syncSessionPause({
+      userId: 'user-a',
+      sessionId: 'chat-1',
+      sync: async () => {
+        attempts += 1;
+      },
+    }),
+    'already_synced'
+  );
+  assert.equal(attempts, 2);
+
+  // 3. Clearing session on explicit unpause allows future notification-stop syncs
+  coordinator.clearSession('user-a', 'chat-1');
+  assert.equal(coordinator.isSynced('user-a', 'chat-1'), false);
+
+  // 4. Switching accounts while user-a RPC is in flight prevents stale synced marker for user-a/user-b
+  let releaseUserARpc!: () => void;
+  const userAGate = new Promise<void>((resolve) => {
+    releaseUserARpc = resolve;
+  });
+  const staleInFlight = coordinator.syncSessionPause({
+    userId: 'user-a',
+    sessionId: 'chat-2',
+    sync: () => userAGate,
+  });
+  coordinator.resetForUser('user-b');
+  releaseUserARpc();
+  assert.equal(await staleInFlight, 'stale_user');
+  assert.equal(coordinator.isSynced('user-a', 'chat-2'), false);
+  assert.equal(coordinator.isSynced('user-b', 'chat-2'), false);
+});
+
+test('evaluateNativeChatStatusEvent keeps partial restart active while unpaused session continues and pauses only when zero unpaused sessions remain', () => {
+  // 1. Both sessions unpaused, notification stops both -> diagnostics pause cleanly
+  const stoppedAll = evaluateNativeChatStatusEvent({
+    snapshot: makeStatus({
+      gpsStage: 'idle',
+      chatSessionCount: 0,
+      chatStoppedByUser: true,
+      chatStoppedSessionIds: ['chat-a', 'chat-b'],
+    }),
+    hasActiveSessions: true,
+    unpausedSessionIds: ['chat-a', 'chat-b'],
+    newlyStoppedIds: ['chat-a', 'chat-b'],
+  });
+  assert.equal(stoppedAll.shouldUpdate, true);
+  assert.equal(stoppedAll.gpsStage, 'idle');
+  assert.equal(stoppedAll.publishStage, 'paused');
+  assert.equal(stoppedAll.isPublishing, false);
+
+  // 2. Chat A explicitly resumed while Chat B stays notification-stopped -> Chat A stays publishing/active
+  const partialResumed = evaluateNativeChatStatusEvent({
+    snapshot: makeStatus({
+      gpsStage: 'active',
+      chatSessionCount: 1,
+      chatPublishStage: 'succeeded',
+      chatStoppedByUser: true,
+      chatStoppedSessionIds: ['chat-b'],
+    }),
+    hasActiveSessions: true,
+    unpausedSessionIds: ['chat-a'],
+    newlyStoppedIds: ['chat-b'],
+  });
+  assert.equal(partialResumed.shouldUpdate, true);
+  assert.equal(partialResumed.gpsStage, 'active');
+  assert.equal(partialResumed.publishStage, 'succeeded');
+  assert.equal(partialResumed.isPublishing, true);
+
+  // 3. Permission denied while partial restart is active still marks isPublishing = false
+  const deniedWhilePartial = evaluateNativeChatStatusEvent({
+    snapshot: makeStatus({
+      gpsStage: 'permission_denied',
+      gpsError: 'Permission missing',
+      chatSessionCount: 1,
+      chatPublishStage: 'failed',
+      chatStoppedByUser: true,
+      chatStoppedSessionIds: ['chat-b'],
+    }),
+    hasActiveSessions: true,
+    unpausedSessionIds: ['chat-a'],
+    newlyStoppedIds: ['chat-b'],
+  });
+  assert.equal(deniedWhilePartial.shouldUpdate, true);
+  assert.equal(deniedWhilePartial.gpsStage, 'permission_denied');
+  assert.equal(deniedWhilePartial.isPublishing, false);
+});
+

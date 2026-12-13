@@ -134,8 +134,8 @@ class FusedLocationEngine(
         consumerId: TrackingConsumerId,
         config: LocationEngineConfig = LocationEngineConfig()
     ): LocationEngineStartResult {
-        val validatedConfig = try {
-            resolvePermissionSafeConfig(config.validate())
+        val requestedConfig = try {
+            config.validate()
         } catch (invalid: IllegalArgumentException) {
             val error = LocationEngineError.InvalidConfiguration(
                 message = invalid.message ?: "Invalid location engine configuration.",
@@ -169,7 +169,7 @@ class FusedLocationEngine(
             val existingSubscription: LocationClientSubscription?
             val existingGeneration: Long
             val prevConsumerConfig: LocationEngineConfig?
-            val mergedConfig: LocationEngineConfig
+            val effectiveMergedConfig: LocationEngineConfig
             val alreadyMatches: Boolean
             val isEngineRunning: Boolean
 
@@ -179,28 +179,28 @@ class FusedLocationEngine(
                 existingGeneration = generation
                 prevConsumerConfig = consumerConfigs[consumerId]
                 val candidate = LinkedHashMap(consumerConfigs).apply {
-                    put(consumerId, validatedConfig)
+                    put(consumerId, requestedConfig)
                 }
                 val allConfigs = buildList {
                     addAll(candidate.values)
                     legacyStartConfig?.let(::add)
                 }
-                mergedConfig = resolvePermissionSafeConfig(LocationEngineConfig.merge(allConfigs))
-                alreadyMatches = isEngineRunning && mergedConfig == activeMergedConfig
+                effectiveMergedConfig = resolvePermissionSafeConfig(LocationEngineConfig.merge(allConfigs))
+                alreadyMatches = isEngineRunning && effectiveMergedConfig == activeMergedConfig
                 if (alreadyMatches) {
-                    consumerConfigs[consumerId] = validatedConfig
+                    consumerConfigs[consumerId] = requestedConfig
                 }
             }
 
             if (isEngineRunning && existingSubscription != null) {
                 if (alreadyMatches) {
                     return@withLock LocationEngineStartResult.Started(
-                        config = mergedConfig,
+                        config = effectiveMergedConfig,
                         locationServicesEnabled = settingsInspector.isLocationEnabled()
                     )
                 }
                 val updateResult = try {
-                    existingSubscription.updateConfig(mergedConfig)
+                    existingSubscription.updateConfig(effectiveMergedConfig)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (t: Throwable) {
@@ -229,13 +229,13 @@ class FusedLocationEngine(
                     if (generation != existingGeneration || state != LocationEngineState.ACTIVE) {
                         stoppedConcurrently = true
                     } else {
-                        consumerConfigs[consumerId] = validatedConfig
-                        activeMergedConfig = mergedConfig
+                        consumerConfigs[consumerId] = requestedConfig
+                        activeMergedConfig = effectiveMergedConfig
                     }
                 }
                 if (!stoppedConcurrently) {
                     return@withLock LocationEngineStartResult.Started(
-                        config = mergedConfig,
+                        config = effectiveMergedConfig,
                         locationServicesEnabled = settingsInspector.isLocationEnabled()
                     )
                 }
@@ -243,9 +243,12 @@ class FusedLocationEngine(
             }
 
             synchronized(lock) {
-                consumerConfigs[consumerId] = validatedConfig
+                consumerConfigs[consumerId] = requestedConfig
             }
-            val startResult = startInternal(mergedConfig, isConsumerManaged = true)
+            val startResult = startInternal(
+                effectiveConfig = effectiveMergedConfig,
+                isConsumerManaged = true
+            )
             if (startResult is LocationEngineStartResult.Rejected) {
                 synchronized(lock) {
                     if (prevConsumerConfig != null) {
@@ -332,9 +335,74 @@ class FusedLocationEngine(
         }
     }
 
+    /**
+     * Re-evaluates the active merged request against current permission precision (coarse vs fine)
+     * using each consumer's unclamped requested config, updating Play Services in place without
+     * restarting the engine or losing consumer registrations.
+     */
+    suspend fun reconcileActiveRequest(): LocationEngineConfig? {
+        return consumerMutex.withLock {
+            val subscription: LocationClientSubscription?
+            val capturedGen: Long
+            val effectiveMerged: LocationEngineConfig
+            val needsUpdate: Boolean
+
+            synchronized(lock) {
+                val isEngineRunning = state == LocationEngineState.ACTIVE && activeSubscription != null
+                if (!isEngineRunning) {
+                    return@withLock null
+                }
+                val activeRequested = buildList {
+                    addAll(consumerConfigs.values)
+                    legacyStartConfig?.let(::add)
+                }
+                if (activeRequested.isEmpty()) {
+                    return@withLock null
+                }
+                effectiveMerged = resolvePermissionSafeConfig(LocationEngineConfig.merge(activeRequested))
+                subscription = activeSubscription
+                capturedGen = generation
+                needsUpdate = effectiveMerged != activeMergedConfig
+            }
+
+            if (!needsUpdate || subscription == null) {
+                return@withLock effectiveMerged
+            }
+
+            val res = try {
+                subscription.updateConfig(effectiveMerged)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+
+            if (res.isSuccess) {
+                synchronized(lock) {
+                    if (generation == capturedGen && state == LocationEngineState.ACTIVE) {
+                        activeMergedConfig = effectiveMerged
+                    }
+                }
+                effectiveMerged
+            } else {
+                val failure = res.exceptionOrNull()
+                if (failure !is SecurityException) {
+                    emitError(
+                        LocationEngineError.ProviderFailure(
+                            message = failure?.message
+                                ?: "Failed to reconcile FusedLocationProviderClient request after permission change.",
+                            cause = failure
+                        )
+                    )
+                }
+                synchronized(lock) { activeMergedConfig }
+            }
+        }
+    }
+
     suspend fun start(config: LocationEngineConfig = LocationEngineConfig()): LocationEngineStartResult {
-        val validatedConfig = try {
-            resolvePermissionSafeConfig(config.validate())
+        val requestedConfig = try {
+            config.validate()
         } catch (invalid: IllegalArgumentException) {
             val error = LocationEngineError.InvalidConfiguration(
                 message = invalid.message ?: "Invalid location engine configuration.",
@@ -343,13 +411,20 @@ class FusedLocationEngine(
             emitError(error)
             return LocationEngineStartResult.Rejected(error)
         }
-        return startInternal(validatedConfig, isConsumerManaged = false)
+        val effectiveConfig = resolvePermissionSafeConfig(requestedConfig)
+        return startInternal(
+            effectiveConfig = effectiveConfig,
+            isConsumerManaged = false,
+            legacyRequestedConfig = requestedConfig
+        )
     }
 
     private suspend fun startInternal(
-        validatedConfig: LocationEngineConfig,
-        isConsumerManaged: Boolean
+        effectiveConfig: LocationEngineConfig,
+        isConsumerManaged: Boolean,
+        legacyRequestedConfig: LocationEngineConfig? = null
     ): LocationEngineStartResult {
+        val validatedConfig = effectiveConfig
         val currentGeneration: Long
         var earlyRejectionError: LocationEngineError? = null
         var transitionedToError = false
@@ -376,9 +451,9 @@ class FusedLocationEngine(
                     generation += 1L
                     currentGeneration = generation
                     if (!isConsumerManaged) {
-                        legacyStartConfig = validatedConfig
+                        legacyStartConfig = legacyRequestedConfig ?: effectiveConfig
                     }
-                    activeMergedConfig = validatedConfig
+                    activeMergedConfig = effectiveConfig
                     transitionedToStarting = setStateLocked(LocationEngineState.STARTING)
                 }
             }

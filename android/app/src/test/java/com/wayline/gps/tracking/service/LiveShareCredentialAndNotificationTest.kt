@@ -272,6 +272,107 @@ class LiveShareCredentialAndNotificationTest {
         assertNull(userBAfterSignOut.nextCredentials)
     }
 
+    @Test
+    fun statusRegistryServiceInactiveHelpersCleanRequestedTargetsAndPreserveRouteState() {
+        NativeLiveShareStatusRegistry.resetForTesting()
+        TrackingServiceStateRegistry.resetForTesting()
+        val activeRouteSnapshot = TrackingServiceSnapshotState(
+            phase = TrackingServicePhase.RECORDING,
+            activeSessionId = "route-123",
+            sampleCount = 7
+        )
+        TrackingServiceStateRegistry.update { activeRouteSnapshot }
+
+        // 1. Both Chat & Family active -> stop Chat while service inactive preserves Family and active gpsStage
+        NativeLiveShareStatusRegistry.update {
+            LiveShareStatusSnapshot(
+                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_ACTIVE,
+                gpsError = null,
+                locationAvailable = true,
+                locationServicesEnabled = true,
+                locationPrecision = LiveShareStatusSnapshot.PRECISION_FINE,
+                chatSessionCount = 2,
+                chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_SUCCEEDED,
+                chatLastPublishedAt = "2026-12-10T10:00:00Z",
+                chatError = "temporary error",
+                familyEnabled = true,
+                familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_SUCCEEDED,
+                familyLastPublishedAt = "2026-12-10T10:00:00Z"
+            )
+        }
+        NativeLiveShareStatusRegistry.clearChatWhenServiceInactive(
+            hasPermission = true,
+            locationServicesEnabled = true,
+            locationPrecision = LiveShareStatusSnapshot.PRECISION_FINE,
+            chatStoppedByUser = true,
+            chatStoppedSessionIds = listOf("chat-a", "chat-b")
+        )
+        val afterChatStop = NativeLiveShareStatusRegistry.current()
+        assertEquals(0, afterChatStop.chatSessionCount)
+        assertEquals(LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE, afterChatStop.chatPublishStage)
+        assertNull(afterChatStop.chatLastPublishedAt)
+        assertNull(afterChatStop.chatError)
+        assertTrue(afterChatStop.chatStoppedByUser)
+        assertEquals(listOf("chat-a", "chat-b"), afterChatStop.chatStoppedSessionIds)
+        assertTrue(afterChatStop.familyEnabled)
+        assertEquals(LiveShareStatusSnapshot.GPS_STAGE_ACTIVE, afterChatStop.gpsStage)
+
+        // 2. Stop Family while Chat is already stopped -> resets gpsStage to IDLE and clears Family cleanly
+        NativeLiveShareStatusRegistry.clearFamilyWhenServiceInactive(
+            hasPermission = true,
+            locationServicesEnabled = true,
+            locationPrecision = LiveShareStatusSnapshot.PRECISION_FINE
+        )
+        val afterFamilyStop = NativeLiveShareStatusRegistry.current()
+        assertFalse(afterFamilyStop.familyEnabled)
+        assertEquals(LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE, afterFamilyStop.familyPublishStage)
+        assertNull(afterFamilyStop.familyLastPublishedAt)
+        assertNull(afterFamilyStop.familyError)
+        assertEquals(LiveShareStatusSnapshot.GPS_STAGE_IDLE, afterFamilyStop.gpsStage)
+        assertTrue(afterFamilyStop.chatStoppedByUser)
+
+        // 3. Family stop while Chat remains active preserves Chat state
+        NativeLiveShareStatusRegistry.update {
+            it.copy(
+                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_ACTIVE,
+                chatSessionCount = 1,
+                chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_SUCCEEDED,
+                familyEnabled = true,
+                familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_SUCCEEDED
+            )
+        }
+        NativeLiveShareStatusRegistry.clearFamilyWhenServiceInactive(
+            hasPermission = true,
+            locationServicesEnabled = true,
+            locationPrecision = LiveShareStatusSnapshot.PRECISION_FINE
+        )
+        val chatPreserved = NativeLiveShareStatusRegistry.current()
+        assertFalse(chatPreserved.familyEnabled)
+        assertEquals(1, chatPreserved.chatSessionCount)
+        assertEquals(LiveShareStatusSnapshot.GPS_STAGE_ACTIVE, chatPreserved.gpsStage)
+
+        // 4. clearAllWhenServiceInactive resets everything to idle (e.g. account switch / sign-out)
+        NativeLiveShareStatusRegistry.clearAllWhenServiceInactive(
+            hasPermission = true,
+            locationServicesEnabled = false,
+            locationPrecision = LiveShareStatusSnapshot.PRECISION_COARSE
+        )
+        val cleared = NativeLiveShareStatusRegistry.current()
+        assertEquals(LiveShareStatusSnapshot.GPS_STAGE_IDLE, cleared.gpsStage)
+        assertEquals(0, cleared.chatSessionCount)
+        assertFalse(cleared.familyEnabled)
+        assertFalse(cleared.chatStoppedByUser)
+        assertTrue(cleared.chatStoppedSessionIds.isEmpty())
+        assertFalse(cleared.locationServicesEnabled)
+        assertEquals(LiveShareStatusSnapshot.PRECISION_COARSE, cleared.locationPrecision)
+
+        // 5. Route TrackingServiceStateRegistry must remain completely untouched
+        assertEquals(activeRouteSnapshot, TrackingServiceStateRegistry.current())
+
+        NativeLiveShareStatusRegistry.resetForTesting()
+        TrackingServiceStateRegistry.resetForTesting()
+    }
+
     private fun fakeJwt(sub: String, expSec: Long, iatSec: Long): String {
         val header = encodeBase64Url("""{"alg":"HS256","typ":"JWT"}""")
         val payload = encodeBase64Url("""{"sub":"$sub","exp":$expSec,"iat":$iatSec}""")

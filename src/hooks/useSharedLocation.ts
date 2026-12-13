@@ -19,9 +19,11 @@ import {
 import type { GpsError, GpsPermissionStatus } from '../types/gps';
 import { subscribeAppForegroundResume } from '../utils/platform';
 import {
+  createNotificationPauseSyncCoordinator,
   createSerializedAsyncQueue,
   deriveNotificationStoppedChatSessionIds,
   ensureNativeShareLocationPermission,
+  evaluateNativeChatStatusEvent,
   mapNativeStatusToChatDiagnostics,
   resolveNativeSupabaseCredentials,
   shouldStartNativeChatLiveShare,
@@ -115,7 +117,7 @@ export function useSharedLocation(
   const nativeChatQueueRef = useRef(createSerializedAsyncQueue());
   const nativeChatGenRef = useRef(0);
   const notificationStoppedIdsRef = useRef<Set<string>>(new Set());
-  const notificationStopSyncedIdsRef = useRef<Set<string>>(new Set());
+  const pauseSyncCoordinatorRef = useRef(createNotificationPauseSyncCoordinator(currentUserId));
   const nativeChatWasBlockedRef = useRef(false);
   const currentUserIdRef = useRef<string | null>(null);
   currentUserIdRef.current = currentUserId;
@@ -132,22 +134,19 @@ export function useSharedLocation(
 
   useEffect(() => {
     notificationStoppedIdsRef.current.clear();
-    notificationStopSyncedIdsRef.current.clear();
+    pauseSyncCoordinatorRef.current.resetForUser(currentUserId);
     nativeChatWasBlockedRef.current = false;
   }, [currentUserId]);
 
   useEffect(() => {
-    const activeSet = new Set(publishableSessions.map((item) => item.sessionId));
+    const activeIds = publishableSessions.map((item) => item.sessionId);
+    const activeSet = new Set(activeIds);
     for (const id of [...notificationStoppedIdsRef.current]) {
       if (!activeSet.has(id)) {
         notificationStoppedIdsRef.current.delete(id);
       }
     }
-    for (const id of [...notificationStopSyncedIdsRef.current]) {
-      if (!activeSet.has(id)) {
-        notificationStopSyncedIdsRef.current.delete(id);
-      }
-    }
+    pauseSyncCoordinatorRef.current.pruneToActiveSessions(currentUserIdRef.current, activeIds);
   }, [publishableSessionIds]);
 
   const applyNotificationStoppedSessions = useCallback((stoppedIds: readonly string[]) => {
@@ -159,9 +158,12 @@ export function useSharedLocation(
         notificationStoppedIdsRef.current.add(id);
         added = true;
       }
-      if (supabaseClient && !notificationStopSyncedIdsRef.current.has(id)) {
-        notificationStopSyncedIdsRef.current.add(id);
-        void setLocationSharePaused(supabaseClient, id, true).catch(() => undefined);
+      if (supabaseClient && uid) {
+        void pauseSyncCoordinatorRef.current.syncSessionPause({
+          userId: uid,
+          sessionId: id,
+          sync: () => setLocationSharePaused(supabaseClient!, id, true),
+        });
       }
     }
     if (uid) {
@@ -201,7 +203,7 @@ export function useSharedLocation(
       await setLocationSharePaused(supabaseClient, session.sessionId, paused);
       if (!paused) {
         notificationStoppedIdsRef.current.delete(session.sessionId);
-        notificationStopSyncedIdsRef.current.delete(session.sessionId);
+        pauseSyncCoordinatorRef.current.clearSession(currentUserIdRef.current, session.sessionId);
         nativeChatWasBlockedRef.current = true;
       }
       setPauseError(null);
@@ -249,8 +251,18 @@ export function useSharedLocation(
   useEffect(() => {
     if (!currentUserId || publishableSessions.length === 0) return;
     let active = true;
+    const retryUnsyncedStopsOnEvent = () => {
+      if (!active) return;
+      if (notificationStoppedIdsRef.current.size > 0) {
+        applyNotificationStoppedSessions([...notificationStoppedIdsRef.current]);
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', retryUnsyncedStopsOnEvent);
+    }
     const unsubscribe = subscribeAppForegroundResume(() => {
       if (!active) return;
+      retryUnsyncedStopsOnEvent();
       if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
         void WaylineTracking.checkPermissions()
           .then((nativePerm) => {
@@ -272,8 +284,9 @@ export function useSharedLocation(
               snapshot,
               publishableSessionIdsListRef.current
             );
-            if (stoppedIds.length > 0) {
-              applyNotificationStoppedSessions(stoppedIds);
+            const combined = [...new Set([...stoppedIds, ...notificationStoppedIdsRef.current])];
+            if (combined.length > 0) {
+              applyNotificationStoppedSessions(combined);
             }
           })
           .catch(() => undefined);
@@ -297,19 +310,22 @@ export function useSharedLocation(
 
     return () => {
       active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', retryUnsyncedStopsOnEvent);
+      }
       unsubscribe();
     };
   }, [applyNotificationStoppedSessions, currentUserId, publishableSessionIds]);
 
-  const unpausedSessionCount = publishableSessions.filter(
+  const unpausedSessions = publishableSessions.filter(
     (item) =>
       !pauseStates[`${item.sessionId}:${currentUserId}`] &&
       !notificationStoppedIdsRef.current.has(item.sessionId)
-  ).length;
+  );
   const hasActiveChatSessionsRef = useRef(false);
   hasActiveChatSessionsRef.current = Boolean(currentUserId) && publishableSessions.length > 0;
-  const hasUnpausedChatSessionsRef = useRef(false);
-  hasUnpausedChatSessionsRef.current = Boolean(currentUserId) && unpausedSessionCount > 0;
+  const unpausedSessionIdsRef = useRef<string[]>([]);
+  unpausedSessionIdsRef.current = currentUserId ? unpausedSessions.map((item) => item.sessionId) : [];
 
   // Observe real native GPS/HTTP live-share stages.
   useEffect(() => {
@@ -335,26 +351,23 @@ export function useSharedLocation(
           snapshot,
           publishableSessionIdsListRef.current
         );
-        if (stoppedIds.length > 0) {
-          applyNotificationStoppedSessions(stoppedIds);
+        const idsToSync = [...new Set([...stoppedIds, ...notificationStoppedIdsRef.current])];
+        if (idsToSync.length > 0) {
+          applyNotificationStoppedSessions(idsToSync);
         }
 
-        const mapped = mapNativeStatusToChatDiagnostics({
+        const diagnosticsUpdate = evaluateNativeChatStatusEvent({
           snapshot,
           hasActiveSessions: hasActiveChatSessionsRef.current,
-          hasUnpausedSessions: hasUnpausedChatSessionsRef.current && stoppedIds.length === 0,
+          unpausedSessionIds: unpausedSessionIdsRef.current,
+          newlyStoppedIds: stoppedIds,
         });
-        if (hasUnpausedChatSessionsRef.current || stoppedIds.length > 0) {
-          setGpsStage(mapped.gpsStage);
-          setGpsError(mapped.gpsError);
-          setPublishStage(mapped.publishStage);
-          setPublishError(mapped.publishError);
-          setIsPublishing(
-            stoppedIds.length === 0 &&
-              !(snapshot.chatStoppedByUser && snapshot.chatSessionCount === 0) &&
-              snapshot.gpsStage !== 'permission_denied' &&
-              hasUnpausedChatSessionsRef.current
-          );
+        if (diagnosticsUpdate.shouldUpdate) {
+          setGpsStage(diagnosticsUpdate.gpsStage);
+          setGpsError(diagnosticsUpdate.gpsError);
+          setPublishStage(diagnosticsUpdate.publishStage);
+          setPublishError(diagnosticsUpdate.publishError);
+          setIsPublishing(diagnosticsUpdate.isPublishing);
         }
       })
     );
@@ -724,9 +737,20 @@ export function useSharedLocation(
         if (active) {
           setPauseStates((current) => {
             const next = { ...current };
+            const activeUid = currentUserIdRef.current;
             for (const result of results) {
               for (const row of result.rows) {
-                next[`${result.sessionId}:${row.userId}`] = row.isPaused;
+                if (
+                  activeUid &&
+                  row.userId === activeUid &&
+                  !row.isPaused &&
+                  notificationStoppedIdsRef.current.has(result.sessionId) &&
+                  !pauseSyncCoordinatorRef.current.isSynced(activeUid, result.sessionId)
+                ) {
+                  next[`${result.sessionId}:${row.userId}`] = true;
+                } else {
+                  next[`${result.sessionId}:${row.userId}`] = row.isPaused;
+                }
               }
             }
             return next;

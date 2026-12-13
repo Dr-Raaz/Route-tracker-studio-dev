@@ -559,7 +559,7 @@ class WaylineLocationForegroundService : Service() {
         try {
             if (isDestroyed) return
             unregisterConnectivityCallback()
-            liveLocationPublisher?.close()
+            liveLocationPublisher?.close(preservePermissionDenied = false)
             liveLocationPublisher = null
             controller.stopLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
             controller.stopLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE)
@@ -628,10 +628,13 @@ class WaylineLocationForegroundService : Service() {
 
         if (saved == null || (!desiredChatIds.isNotEmpty() && !desiredFamily)) {
             unregisterConnectivityCallback()
-            liveLocationPublisher?.close()
+            liveLocationPublisher?.close(preservePermissionDenied = !hasPerm)
             liveLocationPublisher = null
             controller.stopLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
             controller.stopLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE)
+            if (hasPerm && !isDestroyed) {
+                controller.reconcileLocationPermissionPrecision()
+            }
             NativeLiveShareStatusRegistry.update {
                 LiveShareStatusSnapshot(
                     gpsStage = if (!hasPerm) {
@@ -680,7 +683,7 @@ class WaylineLocationForegroundService : Service() {
                 saved.accessToken
             ) == LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_IDENTITY_CHANGED
         ) {
-            existingPublisher.close()
+            existingPublisher.close(preservePermissionDenied = false)
             liveLocationPublisher = null
         }
 
@@ -770,6 +773,10 @@ class WaylineLocationForegroundService : Service() {
             }
         } else {
             controller.stopLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE)
+        }
+
+        if (!isDestroyed && hasPerm) {
+            controller.reconcileLocationPermissionPrecision()
         }
     }
 

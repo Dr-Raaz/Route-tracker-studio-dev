@@ -349,6 +349,180 @@ export function mapNativeStatusToFamilyState(params: {
   };
 }
 
+export type NotificationPauseSyncOutcome =
+  | 'synced'
+  | 'already_synced'
+  | 'in_flight'
+  | 'failed'
+  | 'stale_user';
+
+export interface NotificationPauseSyncCoordinator {
+  syncSessionPause(params: {
+    userId: string | null | undefined;
+    sessionId: string;
+    sync: () => Promise<void>;
+  }): Promise<NotificationPauseSyncOutcome>;
+  isSynced(userId: string | null | undefined, sessionId: string): boolean;
+  isInFlight(userId: string | null | undefined, sessionId: string): boolean;
+  clearSession(userId: string | null | undefined, sessionId: string): void;
+  pruneToActiveSessions(userId: string | null | undefined, activeSessionIds: readonly string[]): void;
+  resetForUser(userId: string | null | undefined): void;
+}
+
+/**
+ * Coordinates durable DB pause syncing for sessions stopped from the Android notification:
+ * marks synced only after the RPC succeeds, deduplicates in-flight RPCs, isolates across
+ * account switches, and allows retry on failure.
+ */
+export function createNotificationPauseSyncCoordinator(
+  initialUserId: string | null = null
+): NotificationPauseSyncCoordinator {
+  let activeUserId: string | null = initialUserId?.trim() || null;
+  let userEpoch = 0;
+  let nextToken = 0;
+  const syncedKeys = new Set<string>();
+  const inFlightTokens = new Map<string, number>();
+  const keyVersions = new Map<string, number>();
+
+  const normalizeKey = (userId: string | null | undefined, sessionId: string): string | null => {
+    const uid = userId?.trim() || '';
+    const sid = sessionId.trim();
+    if (!uid || !sid) return null;
+    return `${uid}\0${sid}`;
+  };
+
+  return {
+    async syncSessionPause({ userId, sessionId, sync }) {
+      const uid = userId?.trim() || null;
+      const key = normalizeKey(uid, sessionId);
+      if (!uid || !key || uid !== activeUserId) {
+        return 'stale_user';
+      }
+      if (syncedKeys.has(key)) {
+        return 'already_synced';
+      }
+      if (inFlightTokens.has(key)) {
+        return 'in_flight';
+      }
+
+      const startEpoch = userEpoch;
+      const startVersion = keyVersions.get(key) ?? 0;
+      const callToken = ++nextToken;
+      inFlightTokens.set(key, callToken);
+      try {
+        await sync();
+        if (
+          userEpoch !== startEpoch ||
+          activeUserId !== uid ||
+          (keyVersions.get(key) ?? 0) !== startVersion
+        ) {
+          return 'stale_user';
+        }
+        syncedKeys.add(key);
+        return 'synced';
+      } catch {
+        return 'failed';
+      } finally {
+        if (inFlightTokens.get(key) === callToken) {
+          inFlightTokens.delete(key);
+        }
+      }
+    },
+
+    isSynced(userId, sessionId) {
+      const uid = userId?.trim() || null;
+      if (!uid || uid !== activeUserId) return false;
+      const key = normalizeKey(uid, sessionId);
+      return key !== null && syncedKeys.has(key);
+    },
+
+    isInFlight(userId, sessionId) {
+      const uid = userId?.trim() || null;
+      if (!uid || uid !== activeUserId) return false;
+      const key = normalizeKey(uid, sessionId);
+      return key !== null && inFlightTokens.has(key);
+    },
+
+    clearSession(userId, sessionId) {
+      const key = normalizeKey(userId, sessionId);
+      if (!key) return;
+      syncedKeys.delete(key);
+      inFlightTokens.delete(key);
+      keyVersions.set(key, (keyVersions.get(key) ?? 0) + 1);
+    },
+
+    pruneToActiveSessions(userId, activeSessionIds) {
+      const uid = userId?.trim() || '';
+      if (!uid) return;
+      const prefix = `${uid}\0`;
+      const activeSet = new Set(activeSessionIds.map((id) => id.trim()).filter(Boolean));
+      for (const key of [...syncedKeys]) {
+        if (key.startsWith(prefix) && !activeSet.has(key.slice(prefix.length))) {
+          syncedKeys.delete(key);
+          keyVersions.set(key, (keyVersions.get(key) ?? 0) + 1);
+        }
+      }
+      for (const key of [...inFlightTokens.keys()]) {
+        if (key.startsWith(prefix) && !activeSet.has(key.slice(prefix.length))) {
+          inFlightTokens.delete(key);
+          keyVersions.set(key, (keyVersions.get(key) ?? 0) + 1);
+        }
+      }
+    },
+
+    resetForUser(userId) {
+      activeUserId = userId?.trim() || null;
+      userEpoch += 1;
+      syncedKeys.clear();
+      inFlightTokens.clear();
+      keyVersions.clear();
+    },
+  };
+}
+
+export interface LiveShareStatusDiagnosticsUpdate {
+  shouldUpdate: boolean;
+  gpsStage: SharedLocationGpsStage;
+  gpsError: SharedLocationStageError | null;
+  publishStage: SharedLocationPublishStage;
+  publishError: SharedLocationStageError | null;
+  isPublishing: boolean;
+}
+
+export function evaluateNativeChatStatusEvent(params: {
+  snapshot: WaylineLiveShareStatusSnapshot;
+  hasActiveSessions: boolean;
+  unpausedSessionIds: readonly string[];
+  newlyStoppedIds: readonly string[];
+}): LiveShareStatusDiagnosticsUpdate {
+  const { snapshot, hasActiveSessions, unpausedSessionIds, newlyStoppedIds } = params;
+  const stoppedSet = new Set(newlyStoppedIds);
+  const remainingUnpausedIds = unpausedSessionIds.filter((id) => !stoppedSet.has(id));
+  const hasRemainingUnpaused = remainingUnpausedIds.length > 0;
+  const shouldUpdate = unpausedSessionIds.length > 0 || newlyStoppedIds.length > 0;
+
+  const mapped = mapNativeStatusToChatDiagnostics({
+    snapshot,
+    hasActiveSessions,
+    hasUnpausedSessions: hasRemainingUnpaused,
+  });
+
+  const isPublishing =
+    shouldUpdate &&
+    hasRemainingUnpaused &&
+    !(snapshot.chatStoppedByUser && snapshot.chatSessionCount === 0) &&
+    snapshot.gpsStage !== 'permission_denied';
+
+  return {
+    shouldUpdate,
+    gpsStage: mapped.gpsStage,
+    gpsError: mapped.gpsError,
+    publishStage: mapped.publishStage,
+    publishError: mapped.publishError,
+    isPublishing,
+  };
+}
+
 export function deriveNotificationStoppedChatSessionIds(
   snapshot: Pick<WaylineLiveShareStatusSnapshot, 'chatStoppedByUser' | 'chatStoppedSessionIds'> | null | undefined,
   activeSessionIds?: readonly string[]

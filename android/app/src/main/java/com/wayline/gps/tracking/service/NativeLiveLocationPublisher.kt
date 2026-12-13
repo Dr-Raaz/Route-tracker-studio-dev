@@ -1185,17 +1185,29 @@ internal class NativeLiveLocationPublisher(
     }
 
     override fun close() {
+        close(preservePermissionDenied = true)
+    }
+
+    fun close(preservePermissionDenied: Boolean) {
         val resetSnapshot: LiveShareStatusSnapshot
         synchronized(lock) {
             if (closed) return
             closed = true
+            val keepPermissionDenied = preservePermissionDenied &&
+                gpsStage == LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
             latestValidatedSample = null
             chatSessionIdsValue = emptySet()
             familyEnabledValue = false
             chatTrackers.clear()
             failedChatSessionErrors.clear()
-            gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
-            gpsError = null
+            if (keepPermissionDenied) {
+                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
+                gpsError = gpsError ?: "Location permission is required for background sharing."
+                locationAvailable = false
+            } else {
+                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
+                gpsError = null
+            }
             chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
             chatError = null
             familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE

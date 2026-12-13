@@ -405,12 +405,28 @@ open class WaylineTrackingPlugin : Plugin() {
         val appContext = context.applicationContext
         try {
             NativeLiveShareCredentialStore.clearChatSharing(appContext)
+            var notifiedService = false
             if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
                 val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
                     action = WaylineLocationForegroundService.ACTION_STOP_LIVE_SHARING
                     putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
                 }
-                runCatching { appContext.startService(serviceIntent) }
+                notifiedService = runCatching { appContext.startService(serviceIntent) }.isSuccess
+            }
+            if (!notifiedService) {
+                val hasPerm = AndroidLocationPermissionChecker(appContext).hasLocationPermission()
+                val settingsEnabled = AndroidLocationSettingsInspector(appContext).isLocationEnabled()
+                val precision = resolveLocationPrecision(appContext)
+                val stoppedState = NativeLiveShareCredentialStore.loadStoppedChatState(appContext)
+                val stoppedByUser = stoppedState?.stoppedByUser == true && stoppedState.sessionIds.isNotEmpty()
+                val stoppedIds = stoppedState?.sessionIds?.sorted().orEmpty()
+                NativeLiveShareStatusRegistry.clearChatWhenServiceInactive(
+                    hasPermission = hasPerm,
+                    locationServicesEnabled = settingsEnabled,
+                    locationPrecision = precision,
+                    chatStoppedByUser = stoppedByUser,
+                    chatStoppedSessionIds = stoppedIds
+                )
             }
             call.resolve(JSObject().put("stopped", true))
         } catch (failure: Throwable) {
@@ -489,12 +505,23 @@ open class WaylineTrackingPlugin : Plugin() {
         val appContext = context.applicationContext
         try {
             NativeLiveShareCredentialStore.clearFamilySharing(appContext)
+            var notifiedService = false
             if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
                 val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
                     action = WaylineLocationForegroundService.ACTION_STOP_FAMILY_SHARING
                     putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
                 }
-                runCatching { appContext.startService(serviceIntent) }
+                notifiedService = runCatching { appContext.startService(serviceIntent) }.isSuccess
+            }
+            if (!notifiedService) {
+                val hasPerm = AndroidLocationPermissionChecker(appContext).hasLocationPermission()
+                val settingsEnabled = AndroidLocationSettingsInspector(appContext).isLocationEnabled()
+                val precision = resolveLocationPrecision(appContext)
+                NativeLiveShareStatusRegistry.clearFamilyWhenServiceInactive(
+                    hasPermission = hasPerm,
+                    locationServicesEnabled = settingsEnabled,
+                    locationPrecision = precision
+                )
             }
             call.resolve(JSObject().put("stopped", true))
         } catch (failure: Throwable) {
@@ -532,12 +559,23 @@ open class WaylineTrackingPlugin : Plugin() {
                 call.resolve(JSObject().put("updated", true))
             }
             LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.CLEARED_IDENTITY_CHANGED -> {
+                var notifiedService = false
                 if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
                     val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
                         action = WaylineLocationForegroundService.ACTION_CLEAR_ALL_LIVE_SHARING
                         putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
                     }
-                    runCatching { appContext.startService(serviceIntent) }
+                    notifiedService = runCatching { appContext.startService(serviceIntent) }.isSuccess
+                }
+                if (!notifiedService) {
+                    val hasPerm = AndroidLocationPermissionChecker(appContext).hasLocationPermission()
+                    val settingsEnabled = AndroidLocationSettingsInspector(appContext).isLocationEnabled()
+                    val precision = resolveLocationPrecision(appContext)
+                    NativeLiveShareStatusRegistry.clearAllWhenServiceInactive(
+                        hasPermission = hasPerm,
+                        locationServicesEnabled = settingsEnabled,
+                        locationPrecision = precision
+                    )
                 }
                 call.resolve(JSObject().put("updated", false))
             }
@@ -553,12 +591,23 @@ open class WaylineTrackingPlugin : Plugin() {
         val appContext = context.applicationContext
         try {
             NativeLiveShareCredentialStore.clearAll(appContext)
+            var notifiedService = false
             if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
                 val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
                     action = WaylineLocationForegroundService.ACTION_CLEAR_ALL_LIVE_SHARING
                     putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
                 }
-                runCatching { appContext.startService(serviceIntent) }
+                notifiedService = runCatching { appContext.startService(serviceIntent) }.isSuccess
+            }
+            if (!notifiedService) {
+                val hasPerm = AndroidLocationPermissionChecker(appContext).hasLocationPermission()
+                val settingsEnabled = AndroidLocationSettingsInspector(appContext).isLocationEnabled()
+                val precision = resolveLocationPrecision(appContext)
+                NativeLiveShareStatusRegistry.clearAllWhenServiceInactive(
+                    hasPermission = hasPerm,
+                    locationServicesEnabled = settingsEnabled,
+                    locationPrecision = precision
+                )
             }
             call.resolve(JSObject().put("cleared", true))
         } catch (failure: Throwable) {

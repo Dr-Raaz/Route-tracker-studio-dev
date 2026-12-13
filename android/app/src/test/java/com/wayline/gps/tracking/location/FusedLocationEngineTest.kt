@@ -541,8 +541,128 @@ class FusedLocationEngineTest {
         }
     }
 
-    private class FixedPermissionChecker(var granted: Boolean) : LocationPermissionChecker {
+    @Test
+    fun reconcileActiveRequestUpgradesCoarseRouteSessionToFineInPlaceAndHandlesDowngradeAndRollback() = runTest {
+        val gateway = FakeLocationClientGateway()
+        val perms = FixedPermissionChecker(granted = true, fineGranted = false)
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = perms,
+            settingsInspector = FixedSettingsInspector(enabled = true)
+        )
+        val errors = mutableListOf<LocationEngineError>()
+        engine.setListener(object : LocationEngineListener {
+            override fun onLocationMeasurement(measurement: NativeLocationMeasurement) {}
+            override fun onError(error: LocationEngineError) {
+                errors.add(error)
+            }
+        })
+
+        // 1. Start ROUTE_RECORDING with coarse-only permission -> request clamped in Play Services,
+        //    but original requested fine config is preserved inside consumerConfigs.
+        val routeRequested = LocationEngineConfig(
+            intervalMillis = 5_000L,
+            minUpdateIntervalMillis = 2_500L,
+            minUpdateDistanceMeters = 0f,
+            priority = Priority.PRIORITY_HIGH_ACCURACY,
+            waitForAccurateLocation = true,
+            granularity = Granularity.GRANULARITY_FINE
+        )
+        val started = engine.acquireConsumer(TrackingConsumerId.ROUTE_RECORDING, routeRequested)
+        assertTrue(started is LocationEngineStartResult.Started)
+        assertEquals(1, gateway.registerCount)
+        assertEquals(0, gateway.updateConfigCount)
+        assertEquals(0, gateway.unregisterCount)
+        assertEquals(Granularity.GRANULARITY_PERMISSION_LEVEL, gateway.lastConfig?.granularity)
+        assertFalse(gateway.lastConfig?.waitForAccurateLocation ?: true)
+        assertEquals(Priority.PRIORITY_HIGH_ACCURACY, gateway.lastConfig?.priority)
+
+        // 2. Grant Precise Location in Settings and reconcile -> upgrades in place without restart
+        perms.fineGranted = true
+        val upgraded = engine.reconcileActiveRequest()
+        assertEquals(1, gateway.registerCount)
+        assertEquals(1, gateway.updateConfigCount)
+        assertEquals(0, gateway.unregisterCount)
+        assertTrue(engine.isActive())
+        assertEquals(setOf(TrackingConsumerId.ROUTE_RECORDING), engine.getActiveConsumerIds())
+        assertEquals(Granularity.GRANULARITY_FINE, gateway.lastConfig?.granularity)
+        assertTrue(gateway.lastConfig?.waitForAccurateLocation == true)
+        assertEquals(gateway.lastConfig, upgraded)
+
+        // Reconciling again when already fine is a no-op (no redundant Play Services call)
+        engine.reconcileActiveRequest()
+        assertEquals(1, gateway.updateConfigCount)
+
+        // 3. Acquire Chat + Family live sharing while active -> downgrade to coarse clamps safely without losing fine config
+        assertTrue(
+            engine.acquireConsumer(
+                TrackingConsumerId.CHAT_LIVE_SHARE,
+                LocationEngineConfig(
+                    intervalMillis = 4_000L,
+                    minUpdateIntervalMillis = 2_000L,
+                    priority = Priority.PRIORITY_HIGH_ACCURACY,
+                    granularity = Granularity.GRANULARITY_FINE
+                )
+            ) is LocationEngineStartResult.Started
+        )
+        assertTrue(
+            engine.acquireConsumer(
+                TrackingConsumerId.FAMILY_LIVE_SHARE,
+                LocationEngineConfig(
+                    intervalMillis = 8_000L,
+                    minUpdateIntervalMillis = 4_000L,
+                    priority = Priority.PRIORITY_HIGH_ACCURACY,
+                    granularity = Granularity.GRANULARITY_FINE
+                )
+            ) is LocationEngineStartResult.Started
+        )
+        assertEquals(
+            setOf(
+                TrackingConsumerId.ROUTE_RECORDING,
+                TrackingConsumerId.CHAT_LIVE_SHARE,
+                TrackingConsumerId.FAMILY_LIVE_SHARE
+            ),
+            engine.getActiveConsumerIds()
+        )
+
+        perms.fineGranted = false
+        val clamped = engine.reconcileActiveRequest()
+        assertEquals(Granularity.GRANULARITY_PERMISSION_LEVEL, gateway.lastConfig?.granularity)
+        assertFalse(gateway.lastConfig?.waitForAccurateLocation ?: true)
+        assertEquals(gateway.lastConfig, clamped)
+        assertEquals(4_000L, clamped?.intervalMillis)
+
+        // 4. Failed updateConfig during upgrade rolls back activeMergedConfig and preserves consumers
+        perms.fineGranted = true
+        gateway.nextUpdateError = IllegalStateException("Transient Play Services IPC error")
+        val rollbackConfig = engine.reconcileActiveRequest()
+        assertEquals(Granularity.GRANULARITY_PERMISSION_LEVEL, rollbackConfig?.granularity)
+        assertEquals(Granularity.GRANULARITY_PERMISSION_LEVEL, engine.getActiveMergedConfig()?.granularity)
+        assertTrue(errors.last() is LocationEngineError.ProviderFailure)
+        assertEquals(
+            setOf(
+                TrackingConsumerId.ROUTE_RECORDING,
+                TrackingConsumerId.CHAT_LIVE_SHARE,
+                TrackingConsumerId.FAMILY_LIVE_SHARE
+            ),
+            engine.getActiveConsumerIds()
+        )
+
+        // 5. Subsequent healthy reconcile succeeds cleanly in place without restart
+        gateway.nextUpdateError = null
+        val restored = engine.reconcileActiveRequest()
+        assertEquals(Granularity.GRANULARITY_FINE, restored?.granularity)
+        assertTrue(restored?.waitForAccurateLocation == true)
+        assertEquals(1, gateway.registerCount)
+        assertEquals(0, gateway.unregisterCount)
+    }
+
+    private class FixedPermissionChecker(
+        var granted: Boolean,
+        var fineGranted: Boolean = granted
+    ) : LocationPermissionChecker {
         override fun hasLocationPermission(): Boolean = granted
+        override fun hasFineLocationPermission(): Boolean = fineGranted
     }
 
     private class FixedSettingsInspector(var enabled: Boolean) : LocationSettingsInspector {
@@ -557,6 +677,7 @@ class FusedLocationEngineTest {
         var unregisterCount = 0
         var updateConfigCount = 0
         var lastConfig: LocationEngineConfig? = null
+        var nextUpdateError: Throwable? = null
         private var onLocationsCb: ((List<NativeLocationMeasurement>) -> Unit)? = null
         private var onAvailabilityCb: ((Boolean) -> Unit)? = null
         private var onFailureCb: ((Throwable) -> Unit)? = null
@@ -577,6 +698,7 @@ class FusedLocationEngineTest {
             return Result.success(
                 object : LocationClientSubscription {
                     override suspend fun updateConfig(config: LocationEngineConfig): Result<Unit> {
+                        nextUpdateError?.let { return Result.failure(it) }
                         updateConfigCount += 1
                         lastConfig = config
                         return Result.success(Unit)

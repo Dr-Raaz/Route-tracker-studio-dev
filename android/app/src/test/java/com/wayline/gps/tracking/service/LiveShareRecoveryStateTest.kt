@@ -180,15 +180,35 @@ class LiveShareRecoveryStateTest {
         )
         assertEquals(stopped, roundtripped)
 
-        // Starting only sess-1 removes sess-1 and clears stoppedByUser for explicit restart, keeping sess-2 stopped
+        // Starting only sess-1 removes sess-1 and keeps stoppedByUser = true for remaining sess-2
         val partialStart = LiveShareCredentialStateMachine.clearStoppedSessionsOnExplicitStart(
             currentStopped = stopped,
             incomingAccessToken = userAToken,
             startedSessionIds = setOf("sess-1")
         )
         assertNotNull(partialStart)
-        assertFalse(partialStart!!.stoppedByUser)
+        assertTrue(partialStart!!.stoppedByUser)
         assertEquals(setOf("sess-2"), partialStart.sessionIds)
+
+        // Same-user token refresh preserves remaining notification-stopped session sess-2
+        val afterRefresh = LiveShareCredentialStateMachine.applyAuthEnvelopeUpdate(
+            current = credsA.copy(sessionIds = setOf("sess-1")),
+            supabaseUrl = null,
+            publishableKey = null,
+            accessToken = fakeJwt(sub = "user-a", expSec = 5_000L, iatSec = 2_000L),
+            refreshToken = "ref-a-new"
+        )
+        assertEquals(LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.UPDATED, afterRefresh.status)
+        assertTrue(partialStart.stoppedByUser)
+        assertEquals(setOf("sess-2"), partialStart.sessionIds)
+
+        // Explicitly starting sess-2 removes the last stopped session -> returns null
+        val fullClear = LiveShareCredentialStateMachine.clearStoppedSessionsOnExplicitStart(
+            currentStopped = partialStart,
+            incomingAccessToken = userAToken,
+            startedSessionIds = setOf("sess-2")
+        )
+        assertNull(fullClear)
 
         // Switching to user-b clears user-a's stopped state cleanly
         val switchedClear = LiveShareCredentialStateMachine.clearStoppedSessionsOnExplicitStart(
@@ -203,8 +223,13 @@ class LiveShareRecoveryStateTest {
     fun publisherSeparatesLocationServicesDisabledSignalUnavailableAndPublishFailureAndRecovers() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
-        var nowWallMs = 1_760_000_100_000L
-        var nowElapsedNanos = 500_000_000_000L
+        val baseWallMs = 1_760_000_100_000L
+        val baseElapsedNanos = 500_000_000_000L
+        var manualOffsetMs = 0L
+        val clockMs: () -> Long = { baseWallMs + manualOffsetMs + testScheduler.currentTime }
+        val elapsedNanosClock: () -> Long = {
+            baseElapsedNanos + (manualOffsetMs + testScheduler.currentTime) * 1_000_000L
+        }
         var settingsEnabled = false
         var permGranted = true
         var precision = LiveShareStatusSnapshot.PRECISION_COARSE
@@ -219,8 +244,8 @@ class LiveShareRecoveryStateTest {
             initialFamilyEnabled = true,
             scope = scope,
             ioDispatcher = dispatcher,
-            clockMs = { nowWallMs },
-            elapsedNanosClock = { nowElapsedNanos },
+            clockMs = clockMs,
+            elapsedNanosClock = elapsedNanosClock,
             transport = transport,
             logger = { _, _ -> },
             onStatusChanged = {},
@@ -252,23 +277,33 @@ class LiveShareRecoveryStateTest {
 
         // 3. Temporary weak GPS while settings remain ON -> signal_unavailable with locationServicesEnabled = true
         publisher.onLocationMeasurement(
-            sampleMeasurement(nowWallMs, nowElapsedNanos).copy(accuracyMeters = 9_500.0)
+            sampleMeasurement(clockMs(), elapsedNanosClock()).copy(accuracyMeters = 9_500.0)
         )
         val weak = publisher.currentStatus()
         assertEquals(LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE, weak.gpsStage)
         assertTrue(weak.locationServicesEnabled)
 
-        // 4. Valid GPS fix + server 500 publish failure -> gpsStage is active while publishStage is failed
+        // 4. Valid GPS fix + transient server 500 publish failure -> gpsStage is active while publishStage is failed,
+        //    then virtual-time backoff retry executes and recovers to succeeded.
         transport.chatResponsesBySession["chat-1"] = ArrayDeque(
             listOf(LiveLocationPublishOutcome(httpStatus = 500, errorMessage = "Server unavailable"))
         )
-        publisher.onLocationMeasurement(sampleMeasurement(nowWallMs, nowElapsedNanos))
-        advanceUntilIdle()
+        publisher.onLocationMeasurement(sampleMeasurement(clockMs(), elapsedNanosClock()))
+        testScheduler.runCurrent()
         val uploadFailed = publisher.currentStatus()
         assertEquals(LiveShareStatusSnapshot.GPS_STAGE_ACTIVE, uploadFailed.gpsStage)
         assertNull(uploadFailed.gpsError)
         assertEquals(LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED, uploadFailed.chatPublishStage)
         assertEquals("Server unavailable", uploadFailed.chatError)
+        assertEquals(1, transport.chatCalls.size)
+
+        // Virtual time advances across backoff retry -> subsequent 200 clears failed publish state
+        advanceUntilIdle()
+        val uploadRecovered = publisher.currentStatus()
+        assertEquals(LiveShareStatusSnapshot.GPS_STAGE_ACTIVE, uploadRecovered.gpsStage)
+        assertEquals(LiveShareStatusSnapshot.PUBLISH_STAGE_SUCCEEDED, uploadRecovered.chatPublishStage)
+        assertNull(uploadRecovered.chatError)
+        assertEquals(2, transport.chatCalls.size)
 
         // 5. Permission revoked -> permission_denied
         permGranted = false
@@ -277,6 +312,121 @@ class LiveShareRecoveryStateTest {
 
         publisher.close()
         scope.cancel()
+    }
+
+    @Test
+    fun publisherRetryWorkerTerminatesCleanlyWhenSampleExpiresUnderPersistentFailures() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val baseWallMs = 1_760_000_100_000L
+        val baseElapsedNanos = 500_000_000_000L
+        val clockMs: () -> Long = { baseWallMs + testScheduler.currentTime }
+        val elapsedNanosClock: () -> Long = { baseElapsedNanos + testScheduler.currentTime * 1_000_000L }
+        val transport = FakeRecoveryTransport()
+        transport.chatResponsesBySession["chat-1"] = ArrayDeque(
+            List(20) { LiveLocationPublishOutcome(httpStatus = 500, errorMessage = "Persistent 500") }
+        )
+
+        val publisher = NativeLiveLocationPublisher(
+            supabaseUrl = "https://example.supabase.co",
+            publishableKey = "pk_test",
+            accessToken = fakeJwt("user-a", 3_000L, 1_000L),
+            refreshToken = "ref-1",
+            initialChatSessionIds = setOf("chat-1"),
+            initialFamilyEnabled = false,
+            scope = scope,
+            ioDispatcher = dispatcher,
+            clockMs = clockMs,
+            elapsedNanosClock = elapsedNanosClock,
+            transport = transport,
+            logger = { _, _ -> },
+            onStatusChanged = {}
+        )
+
+        publisher.onLocationMeasurement(sampleMeasurement(clockMs(), elapsedNanosClock()))
+        testScheduler.runCurrent()
+
+        assertEquals(1, transport.chatCalls.size)
+        assertEquals(LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED, publisher.currentStatus().chatPublishStage)
+        assertEquals("Persistent 500", publisher.currentStatus().chatError)
+
+        advanceUntilIdle()
+
+        assertTrue(transport.chatCalls.size in 2..10)
+        assertEquals(LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE, publisher.currentStatus().gpsStage)
+        assertEquals(LiveShareStatusSnapshot.PUBLISH_STAGE_WAITING_FOR_GPS, publisher.currentStatus().chatPublishStage)
+        assertEquals("Persistent 500", publisher.currentStatus().chatError)
+
+        publisher.close()
+        scope.cancel()
+    }
+
+    @Test
+    fun publisherClosePreservesPermissionDeniedAcrossTeardownAndResetsWhenExplicitlyCleared() = runTest {
+        NativeLiveShareStatusRegistry.resetForTesting()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val emitted = mutableListOf<LiveShareStatusSnapshot>()
+
+        val publisher = NativeLiveLocationPublisher(
+            supabaseUrl = "https://example.supabase.co",
+            publishableKey = "pk_test",
+            accessToken = fakeJwt("user-a", 3_000L, 1_000L),
+            refreshToken = "ref-1",
+            initialChatSessionIds = setOf("chat-1"),
+            initialFamilyEnabled = true,
+            scope = scope,
+            ioDispatcher = dispatcher,
+            logger = { _, _ -> },
+            onStatusChanged = { snapshot ->
+                emitted.add(snapshot)
+                NativeLiveShareStatusRegistry.update { snapshot }
+            }
+        )
+
+        publisher.onError(LocationEngineError.PermissionDenied("Location permission revoked during tracking."))
+        assertEquals(
+            LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED,
+            NativeLiveShareStatusRegistry.current().gpsStage
+        )
+
+        // Default teardown close() preserves permission_denied while clearing targets & publish stages
+        publisher.close()
+        val afterDestroyClose = NativeLiveShareStatusRegistry.current()
+        assertEquals(LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED, afterDestroyClose.gpsStage)
+        assertFalse(afterDestroyClose.locationAvailable)
+        assertEquals(0, afterDestroyClose.chatSessionCount)
+        assertFalse(afterDestroyClose.familyEnabled)
+        assertEquals(LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE, afterDestroyClose.chatPublishStage)
+        assertEquals(LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE, afterDestroyClose.familyPublishStage)
+
+        // Explicit clearAll resets permission_denied back to idle
+        NativeLiveShareStatusRegistry.clearAllWhenServiceInactive(
+            hasPermission = true,
+            locationServicesEnabled = true,
+            locationPrecision = LiveShareStatusSnapshot.PRECISION_FINE
+        )
+        assertEquals(LiveShareStatusSnapshot.GPS_STAGE_IDLE, NativeLiveShareStatusRegistry.current().gpsStage)
+
+        // Explicit close(preservePermissionDenied = false) resets immediately instead of emitting permission_denied
+        val publisher2 = NativeLiveLocationPublisher(
+            supabaseUrl = "https://example.supabase.co",
+            publishableKey = "pk_test",
+            accessToken = fakeJwt("user-a", 3_000L, 1_000L),
+            refreshToken = "ref-1",
+            initialChatSessionIds = setOf("chat-1"),
+            initialFamilyEnabled = false,
+            scope = scope,
+            ioDispatcher = dispatcher,
+            logger = { _, _ -> },
+            onStatusChanged = { NativeLiveShareStatusRegistry.update { it -> it } }
+        )
+        publisher2.onError(LocationEngineError.PermissionDenied("Denied"))
+        publisher2.close(preservePermissionDenied = false)
+        assertEquals(LiveShareStatusSnapshot.GPS_STAGE_IDLE, publisher2.currentStatus().gpsStage)
+
+        scope.cancel()
+        NativeLiveShareStatusRegistry.resetForTesting()
     }
 
     @Test

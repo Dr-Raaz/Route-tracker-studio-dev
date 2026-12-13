@@ -98,6 +98,88 @@ object NativeLiveShareStatusRegistry {
         _rotatedCredentials.tryEmit(LiveShareRotatedCredentials(accessToken, refreshToken))
     }
 
+    fun clearChatWhenServiceInactive(
+        hasPermission: Boolean,
+        locationServicesEnabled: Boolean,
+        locationPrecision: String,
+        chatStoppedByUser: Boolean,
+        chatStoppedSessionIds: List<String>
+    ) {
+        update { current ->
+            val familyRemains = current.familyEnabled
+            val nextGpsStage = when {
+                familyRemains -> current.gpsStage
+                !hasPermission -> LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
+                else -> LiveShareStatusSnapshot.GPS_STAGE_IDLE
+            }
+            val nextGpsError = when {
+                familyRemains -> current.gpsError
+                !hasPermission -> "Location permission is required for background sharing."
+                else -> null
+            }
+            current.copy(
+                gpsStage = nextGpsStage,
+                gpsError = nextGpsError,
+                locationAvailable = hasPermission && locationServicesEnabled,
+                locationServicesEnabled = locationServicesEnabled,
+                locationPrecision = locationPrecision,
+                chatSessionCount = 0,
+                chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE,
+                chatLastPublishedAt = null,
+                chatError = null,
+                chatStoppedByUser = chatStoppedByUser,
+                chatStoppedSessionIds = chatStoppedSessionIds
+            )
+        }
+    }
+
+    fun clearFamilyWhenServiceInactive(
+        hasPermission: Boolean,
+        locationServicesEnabled: Boolean,
+        locationPrecision: String
+    ) {
+        update { current ->
+            val chatRemains = current.chatSessionCount > 0
+            val nextGpsStage = when {
+                chatRemains -> current.gpsStage
+                !hasPermission -> LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
+                else -> LiveShareStatusSnapshot.GPS_STAGE_IDLE
+            }
+            val nextGpsError = when {
+                chatRemains -> current.gpsError
+                !hasPermission -> "Location permission is required for background sharing."
+                else -> null
+            }
+            current.copy(
+                gpsStage = nextGpsStage,
+                gpsError = nextGpsError,
+                locationAvailable = hasPermission && locationServicesEnabled,
+                locationServicesEnabled = locationServicesEnabled,
+                locationPrecision = locationPrecision,
+                familyEnabled = false,
+                familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE,
+                familyLastPublishedAt = null,
+                familyError = null
+            )
+        }
+    }
+
+    fun clearAllWhenServiceInactive(
+        hasPermission: Boolean,
+        locationServicesEnabled: Boolean,
+        locationPrecision: String
+    ) {
+        update {
+            LiveShareStatusSnapshot(
+                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE,
+                gpsError = null,
+                locationAvailable = hasPermission && locationServicesEnabled,
+                locationServicesEnabled = locationServicesEnabled,
+                locationPrecision = locationPrecision
+            )
+        }
+    }
+
     fun resetForTesting() {
         synchronized(lock) {
             _status.value = LiveShareStatusSnapshot()

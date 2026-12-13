@@ -343,7 +343,7 @@ internal object LiveShareCredentialStateMachine {
         val remaining = currentStopped.sessionIds - cleanedStarted
         if (remaining.isEmpty()) return null
         return currentStopped.copy(
-            stoppedByUser = false,
+            stoppedByUser = true,
             sessionIds = remaining
         )
     }
