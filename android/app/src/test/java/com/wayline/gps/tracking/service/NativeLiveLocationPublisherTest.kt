@@ -246,19 +246,19 @@ class NativeLiveLocationPublisherTest {
         nowWallMs += 500L
         nowElapsedNanos += 500L * 1_000_000L
         publisher.onLocationMeasurement(
-            measurement(lat = 37.8099, lng = -122.4499, timestampMs = nowWallMs, elapsedRealtimeNanos = nowElapsedNanos)
+            measurement(lat = 37.8012, lng = -122.4412, timestampMs = nowWallMs, elapsedRealtimeNanos = nowElapsedNanos)
         )
         testScheduler.runCurrent()
         assertEquals(1, transport.chatCalls.size)
 
-        // Network returns after backoff window (1500ms) -> scheduled retry sends ONLY latest 37.8099 fix, zero backlog
+        // Network returns after backoff window (1500ms) -> scheduled retry sends ONLY latest 37.8012 fix, zero backlog
         nowWallMs += 1_500L
         nowElapsedNanos += 1_500L * 1_000_000L
         advanceTimeBy(1_500L)
         advanceUntilIdle()
 
         assertEquals(2, transport.chatCalls.size)
-        assertEquals(37.8099, transport.chatCalls.last().payload.latitude, 0.00001)
+        assertEquals(37.8012, transport.chatCalls.last().payload.latitude, 0.00001)
         assertEquals(LiveShareStatusSnapshot.PUBLISH_STAGE_SUCCEEDED, publisher.currentStatus().chatPublishStage)
 
         publisher.close()

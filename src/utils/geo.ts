@@ -99,7 +99,16 @@ export function tryAcceptFilteredRoutePoint(
   rawIndex: number,
   version = 1
 ): FilteredRoutePoint | null {
-  if (!Number.isFinite(sample.latitude) || !Number.isFinite(sample.longitude)) {
+  if (
+    !Number.isFinite(sample.latitude) ||
+    !Number.isFinite(sample.longitude) ||
+    sample.latitude < -90 ||
+    sample.latitude > 90 ||
+    sample.longitude < -180 ||
+    sample.longitude > 180 ||
+    !Number.isFinite(sample.accuracy) ||
+    sample.accuracy < 0
+  ) {
     return null;
   }
 
@@ -127,11 +136,16 @@ export function tryAcceptFilteredRoutePoint(
   const dtSeconds = Math.max(0.1, (sample.timestamp - prev.timestamp) / 1000);
   const impliedSpeedMps = distMeters / dtSeconds;
 
-  // Guard against obvious GPS multipath/cold-start jumps when accuracy is poor
+  // Guard against GPS multipath/cold-start jumps, degraded-accuracy hops, and >95 m/s spikes
   const combinedUncertainty = Math.max(25, prev.accuracy + sample.accuracy);
+  const isDegradedAccuracyHop =
+    prev.accuracy <= 25 &&
+    sample.accuracy > 120 &&
+    distMeters > Math.max(80, sample.accuracy * 1.5);
   const isImpossibleJump =
-    (sample.accuracy > 150 && distMeters > combinedUncertainty * 2) ||
-    (impliedSpeedMps > 140 && distMeters > combinedUncertainty + 50);
+    (sample.accuracy > 150 && distMeters > Math.max(50, combinedUncertainty * 1.5)) ||
+    isDegradedAccuracyHop ||
+    (impliedSpeedMps > 95 && distMeters > combinedUncertainty + 35);
 
   if (isImpossibleJump) {
     return null;

@@ -1,14 +1,17 @@
 import type { GpsSample } from '../types/gps';
+import { computeBearingDegrees, haversineDistanceMeters } from '../utils/geo';
 import { clampFutureToleranceSample, validateLiveGpsSample } from '../utils/liveGpsValidation';
 
 export const LIVE_LOCATION_PUBLISH_INTERVAL_MS = 5000;
 export const LIVE_LOCATION_VIEWER_POLL_INTERVAL_MS = 3000;
 const LIVE_LOCATION_POST_ACTIVATION_WINDOW_MS = 15_000;
+const LIVE_LOCATION_MAX_PLAUSIBLE_SPEED_MPS = 95;
 
 export interface PublishSampleTrackerState {
   lastPublishedAt: number;
   lastPublishedSampleTimestamp: number;
   seenAheadTimestamps: Set<number>;
+  lastPublishedSample?: GpsSample;
 }
 
 export interface EvaluatePublishSampleOptions {
@@ -28,13 +31,22 @@ export interface EvaluatePublishSampleOptions {
 export type PublishSampleDecision =
   | { kind: 'publish'; normalizedSample: GpsSample; capturedAtIso: string }
   | { kind: 'invalid'; error: string }
-  | { kind: 'drop'; reason: 'duplicate_ahead' | 'non_monotonic' | 'throttled' | 'pre_acceptance_cached' };
+  | {
+      kind: 'drop';
+      reason:
+        | 'duplicate_ahead'
+        | 'non_monotonic'
+        | 'throttled'
+        | 'pre_acceptance_cached'
+        | 'kinematic_spike';
+    };
 
 export function createPublishSampleTrackerState(): PublishSampleTrackerState {
   return {
     lastPublishedAt: 0,
     lastPublishedSampleTimestamp: 0,
     seenAheadTimestamps: new Set<number>(),
+    lastPublishedSample: undefined,
   };
 }
 
@@ -114,6 +126,52 @@ export function evaluatePublishSample(
     return { kind: 'drop', reason: 'throttled' };
   }
 
+  const prevSample = state.lastPublishedSample;
+  if (prevSample) {
+    const distMeters = haversineDistanceMeters(
+      prevSample.latitude,
+      prevSample.longitude,
+      normalizedSample.latitude,
+      normalizedSample.longitude
+    );
+    const dtSeconds = Math.max(0.25, (normalizedSample.timestamp - prevSample.timestamp) / 1000);
+    const impliedSpeedMps = distMeters / dtSeconds;
+    const combinedUncertainty = Math.max(25, prevSample.accuracy + normalizedSample.accuracy);
+    const recentFineDegradedSpike =
+      prevSample.accuracy <= 50 &&
+      dtSeconds <= 25 &&
+      normalizedSample.accuracy > 150 &&
+      distMeters > Math.max(60, combinedUncertainty * 1.1);
+    const maxPlausibleDist = LIVE_LOCATION_MAX_PLAUSIBLE_SPEED_MPS * dtSeconds + combinedUncertainty * 1.25 + 40;
+    if (recentFineDegradedSpike || distMeters > maxPlausibleDist) {
+      return { kind: 'drop', reason: 'kinematic_spike' };
+    }
+
+    // Stabilize stationary/derived kinematics on the real GPS measurement without mutating lat/lng/timestamp
+    const stationaryRadius = Math.min(22, Math.max(4, normalizedSample.accuracy * 0.8));
+    const isStationary =
+      distMeters < stationaryRadius &&
+      (normalizedSample.speed === null || normalizedSample.speed < 0.65) &&
+      impliedSpeedMps < 0.7;
+    const derivedHeading =
+      normalizedSample.heading !== null && Number.isFinite(normalizedSample.heading)
+        ? ((normalizedSample.heading % 360) + 360) % 360
+        : !isStationary && distMeters >= Math.max(4, normalizedSample.accuracy * 0.35)
+          ? computeBearingDegrees(
+              prevSample.latitude,
+              prevSample.longitude,
+              normalizedSample.latitude,
+              normalizedSample.longitude
+            )
+          : prevSample.heading ?? null;
+
+    normalizedSample = {
+      ...normalizedSample,
+      speed: isStationary ? 0 : (normalizedSample.speed ?? impliedSpeedMps),
+      heading: isStationary ? (prevSample.heading ?? normalizedSample.heading) : derivedHeading,
+    };
+  }
+
   return {
     kind: 'publish',
     normalizedSample,
@@ -133,6 +191,7 @@ export function recordPublishedSample(
 ): void {
   state.lastPublishedAt = now;
   state.lastPublishedSampleTimestamp = normalizedSample.timestamp;
+  state.lastPublishedSample = normalizedSample;
   if (rawSample.timestamp > now) {
     state.seenAheadTimestamps.add(rawSample.timestamp);
   }

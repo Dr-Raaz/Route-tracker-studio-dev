@@ -75,10 +75,18 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
       : null;
   }, [tracking.filteredPoints, tracking.rawSamples]);
 
+  const displaySample = useMemo(() => {
+    if (isRecording && tracking.filteredPoints.length > 0) {
+      return tracking.filteredPoints[tracking.filteredPoints.length - 1].sample;
+    }
+    return tracking.latestSample;
+  }, [isRecording, tracking.filteredPoints, tracking.latestSample]);
+
   const currentCoord = useMemo(() => {
-    const cur = tracking.latestSample;
-    return cur ? { latitude: cur.latitude, longitude: cur.longitude } : null;
-  }, [tracking.latestSample]);
+    return displaySample
+      ? { latitude: displaySample.latitude, longitude: displaySample.longitude }
+      : null;
+  }, [displaySample]);
 
   const accuracyInfo = tracking.latestSample
     ? getAccuracyQuality(tracking.latestSample.accuracy)
@@ -138,7 +146,11 @@ export const LiveTrackingScreen: React.FC<LiveTrackingScreenProps> = ({
         routeCoordinates={routeCoordinates}
         startCoordinate={startCoord}
         currentCoordinate={currentCoord}
-        currentAccuracyMeters={tracking.latestSample?.accuracy ?? null}
+        currentAccuracyMeters={displaySample?.accuracy ?? null}
+        currentHeadingDegrees={displaySample?.heading ?? null}
+        currentSpeedMps={displaySample?.speed ?? null}
+        currentTimestampMs={displaySample?.timestamp ?? null}
+        isSignalLost={tracking.isSignalLost}
         followCurrentPosition={followPosition}
         onLocateCurrentPosition={() => void handleLocateCurrentPosition()}
       />

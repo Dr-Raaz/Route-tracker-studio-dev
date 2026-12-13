@@ -283,6 +283,7 @@ internal class NativeLiveLocationPublisher(
 
     private val chatTrackers = LinkedHashMap<String, LiveLocationSampleValidator.TargetPublishTracker>()
     private val familyTracker = LiveLocationSampleValidator.TargetPublishTracker()
+    private val kinematicFilter = LiveLocationKinematicFilter()
     private val revokedChatSessionIds = HashSet<String>()
     private val failedChatSessionErrors = HashMap<String, String>()
     private val retryingChatSessionIds = HashSet<String>()
@@ -533,6 +534,7 @@ internal class NativeLiveLocationPublisher(
                     chatStoppedByUserValue = false
                     chatStoppedSessionIdsValue = emptyList()
                     latestValidatedSample = null
+                    kinematicFilter.reset()
                     gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
                     gpsError = null
                     chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
@@ -611,10 +613,19 @@ internal class NativeLiveLocationPublisher(
             }
 
             is LiveLocationSampleValidator.ValidationResult.Valid -> {
+                val filteredSample = when (val filterDecision = kinematicFilter.evaluate(validation.sample)) {
+                    is LiveLocationKinematicFilter.FilterDecision.Accept -> filterDecision.sample
+                    is LiveLocationKinematicFilter.FilterDecision.Reject -> {
+                        if (filterDecision.reason != LiveLocationKinematicFilter.RejectReason.DUPLICATE_OR_OUT_OF_ORDER) {
+                            logger("Filtered live GPS sample (${filterDecision.reason}): ${filterDecision.message}", null)
+                        }
+                        return
+                    }
+                }
                 val precision = precisionProvider()
                 synchronized(lock) {
                     if (closed) return
-                    latestValidatedSample = validation.sample
+                    latestValidatedSample = filteredSample
                     latestFixSequence += 1L
                     gpsStage = LiveShareStatusSnapshot.GPS_STAGE_ACTIVE
                     gpsError = null
@@ -1243,6 +1254,7 @@ internal class NativeLiveLocationPublisher(
                 !keepPermissionDenied &&
                 gpsStage == LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
             latestValidatedSample = null
+            kinematicFilter.reset()
             chatSessionIdsValue = emptySet()
             familyEnabledValue = false
             chatTrackers.clear()

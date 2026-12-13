@@ -875,7 +875,17 @@ export function useFamily(auth: AuthState): UseFamilyResult {
     try {
       const next = await getFamilyMemberLocation(client, targetUserId);
       if (generation !== generationRef.current || targetUserId !== viewedMemberUserId) return;
-      setSnapshot(next);
+      setSnapshot((prev) => {
+        if (!next || !prev || prev.subjectUserId !== next.subjectUserId) return next;
+        if (next.latitude === null || next.longitude === null) return next;
+        if (prev.latitude === null || prev.longitude === null) return next;
+        const nextTime = next.capturedAt ? Date.parse(next.capturedAt) : Number.NaN;
+        const prevTime = prev.capturedAt ? Date.parse(prev.capturedAt) : Number.NaN;
+        if (Number.isFinite(prevTime) && Number.isFinite(nextTime) && nextTime < prevTime) {
+          return prev;
+        }
+        return next;
+      });
       setFetchedAtClientMs(Date.now());
       setSnapshotError(null);
     } catch (err) {

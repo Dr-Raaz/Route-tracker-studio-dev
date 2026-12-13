@@ -24,6 +24,17 @@ import type {
 } from '../../types/journey';
 import type { ThemeMode } from '../../types/settings';
 import { computeRouteBounds } from '../../utils/geo';
+import {
+  clearMarkerMotion,
+  createMarkerMotionState,
+  haltMarkerMotion,
+  pushMarkerTarget,
+  reconcileMarkerOnResume,
+  stepMarkerMotion,
+  type SmoothMarkerFrame,
+  type SmoothMarkerMotionState,
+  type SmoothMarkerTarget,
+} from '../../utils/markerMotion';
 
 setWorkerUrl(maplibreWorkerUrl);
 
@@ -47,6 +58,10 @@ interface JourneyMapProps {
   finishCoordinate?: GeoCoordinate | null;
   currentCoordinate?: GeoCoordinate | null;
   currentAccuracyMeters?: number | null;
+  currentHeadingDegrees?: number | null;
+  currentSpeedMps?: number | null;
+  currentTimestampMs?: number | null;
+  isSignalLost?: boolean;
   inspectedCoordinate?: GeoCoordinate | null;
   followCurrentPosition?: boolean;
   onLocateCurrentPosition?: () => void;
@@ -76,7 +91,9 @@ function createGeoJsonLine(
 }
 
 function createGeoJsonPoint(
-  coord: GeoCoordinate | [number, number] | null | undefined
+  coord: GeoCoordinate | [number, number] | null | undefined,
+  headingDegrees: number | null = null,
+  hasHeading = false
 ): GeoJsonFeatureCollection<GeoJsonPointGeometry> {
   if (!coord) {
     return { type: 'FeatureCollection', features: [] };
@@ -89,7 +106,10 @@ function createGeoJsonPoint(
     features: [
       {
         type: 'Feature',
-        properties: {},
+        properties: {
+          heading: headingDegrees ?? 0,
+          hasHeading: Boolean(hasHeading && headingDegrees !== null),
+        },
         geometry: {
           type: 'Point',
           coordinates: lngLat,
@@ -97,6 +117,53 @@ function createGeoJsonPoint(
       },
     ],
   };
+}
+
+function registerHeadingChevronImage(map: MapLibreMap): void {
+  if (typeof document === 'undefined' || map.hasImage('current-heading-chevron')) {
+    return;
+  }
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const cx = size / 2;
+  const cy = size / 2;
+
+  // Soft directional beam cone pointing North (0 deg)
+  const grad = ctx.createRadialGradient(cx, cy, 8, cx, cy, 29);
+  grad.addColorStop(0, 'rgba(37, 99, 235, 0.36)');
+  grad.addColorStop(1, 'rgba(37, 99, 235, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.arc(cx, cy, 29, -Math.PI * 0.72, -Math.PI * 0.28);
+  ctx.closePath();
+  ctx.fill();
+
+  // Crisp forward chevron just outside the 8px marker rim
+  ctx.fillStyle = '#2563EB';
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx, 5);
+  ctx.lineTo(cx + 8, 17);
+  ctx.lineTo(cx, 13.5);
+  ctx.lineTo(cx - 8, 17);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  const imageData = ctx.getImageData(0, 0, size, size);
+  map.addImage('current-heading-chevron', {
+    width: size,
+    height: size,
+    data: imageData.data,
+  });
 }
 
 function createAccuracyPolygon(
@@ -151,6 +218,10 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       finishCoordinate,
       currentCoordinate,
       currentAccuracyMeters,
+      currentHeadingDegrees = null,
+      currentSpeedMps = null,
+      currentTimestampMs = null,
+      isSignalLost = false,
       inspectedCoordinate,
       followCurrentPosition = true,
       onLocateCurrentPosition,
@@ -163,6 +234,17 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
     const mapRef = useRef<MapLibreMap | null>(null);
     const mapLoadedRef = useRef(false);
     const hasAutoCenteredRef = useRef(false);
+    const userDraggingRef = useRef(false);
+    const followPositionRef = useRef(followCurrentPosition);
+    followPositionRef.current = followCurrentPosition;
+    const modeRef = useRef(mode);
+    modeRef.current = mode;
+
+    const motionStateRef = useRef<SmoothMarkerMotionState>(createMarkerMotionState());
+    const liveRafIdRef = useRef<number | null>(null);
+    const latestLiveTargetRef = useRef<SmoothMarkerTarget | null>(null);
+    const fallbackTimestampCoordRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
+
     const onRouteClickRef = useRef(onRouteCoordinateClick);
     onRouteClickRef.current = onRouteCoordinateClick;
 
@@ -173,6 +255,44 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       typeof navigator !== 'undefined' ? !navigator.onLine : false
     );
     const tileFailureCountRef = useRef(0);
+
+    const stopLiveAnimationLoop = useCallback(() => {
+      if (liveRafIdRef.current !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(liveRafIdRef.current);
+      }
+      liveRafIdRef.current = null;
+    }, []);
+
+    const applyVisualFrame = useCallback((frame: SmoothMarkerFrame | null) => {
+      const map = mapRef.current;
+      if (!map || !mapLoadedRef.current) return;
+      const currentSrc = map.getSource('current-point') as GeoJSONSource | undefined;
+      const accSrc = map.getSource('accuracy-circle') as GeoJSONSource | undefined;
+
+      if (!frame) {
+        currentSrc?.setData(createGeoJsonPoint(null));
+        accSrc?.setData(createAccuracyPolygon(null, null));
+        return;
+      }
+
+      const coord = { latitude: frame.latitude, longitude: frame.longitude };
+      currentSrc?.setData(createGeoJsonPoint(coord, frame.headingDegrees, frame.hasHeading));
+      accSrc?.setData(createAccuracyPolygon(coord, frame.accuracyMeters));
+
+      if (modeRef.current === 'live' && followPositionRef.current) {
+        if (!hasAutoCenteredRef.current) {
+          hasAutoCenteredRef.current = true;
+          map.jumpTo({
+            center: [frame.longitude, frame.latitude],
+            zoom: 16,
+          });
+        } else if (!userDraggingRef.current && !map.isZooming()) {
+          map.jumpTo({
+            center: [frame.longitude, frame.latitude],
+          });
+        }
+      }
+    }, []);
 
     const fitBoundsInternal = useCallback(() => {
       const map = mapRef.current;
@@ -306,8 +426,16 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
         }
       });
 
+      map.on('dragstart', () => {
+        userDraggingRef.current = true;
+      });
+      map.on('dragend', () => {
+        userDraggingRef.current = false;
+      });
+
       map.on('load', () => {
         mapLoadedRef.current = true;
+        registerHeadingChevronImage(map);
 
         map.addSource('accuracy-circle', {
           type: 'geojson',
@@ -446,7 +574,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
           },
         });
 
-        // Current position / moving playback marker
+        // Current position / moving playback marker + directional heading chevron
         map.addLayer({
           id: 'current-point-halo',
           type: 'circle',
@@ -455,6 +583,23 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
             'circle-radius': 14,
             'circle-color': '#2563EB',
             'circle-opacity': 0.22,
+          },
+        });
+        map.addLayer({
+          id: 'current-point-heading',
+          type: 'symbol',
+          source: 'current-point',
+          layout: {
+            'icon-image': 'current-heading-chevron',
+            'icon-size': 0.9,
+            'icon-rotate': ['coalesce', ['get', 'heading'], 0],
+            'icon-rotation-alignment': 'map',
+            'icon-pitch-alignment': 'map',
+            'icon-allow-overlap': true,
+            'icon-ignore-placement': true,
+          },
+          paint: {
+            'icon-opacity': ['case', ['boolean', ['get', 'hasHeading'], false], 0.95, 0],
           },
         });
         map.addLayer({
@@ -507,6 +652,8 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       });
 
       return () => {
+        stopLiveAnimationLoop();
+        motionStateRef.current = clearMarkerMotion();
         mapLoadedRef.current = false;
         map.remove();
         mapRef.current = null;
@@ -629,31 +776,122 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       };
     }, [startCoordinate, finishCoordinate, inspectedCoordinate]);
 
-    // Live position and accuracy are the only map sources updated by GPS fixes.
+    // Reconcile marker cleanly when returning from background tab/webview suspension
+    useEffect(() => {
+      if (typeof document === 'undefined') return;
+      const handleVisibilityChange = () => {
+        if (document.visibilityState !== 'visible' || modeRef.current !== 'live') {
+          return;
+        }
+        stopLiveAnimationLoop();
+        const reconciled = reconcileMarkerOnResume(
+          motionStateRef.current,
+          latestLiveTargetRef.current,
+          performance.now()
+        );
+        motionStateRef.current = reconciled;
+        const { state: settled, frame } = stepMarkerMotion(reconciled, performance.now());
+        motionStateRef.current = settled;
+        applyVisualFrame(frame);
+      };
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      return () => {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      };
+    }, [applyVisualFrame, stopLiveAnimationLoop]);
+
+    // Smooth visual Layer-C interpolation for live position & heading via requestAnimationFrame.
     useEffect(() => {
       const map = mapRef.current;
       if (!map) return;
+
+      const startLoopIfAnimating = () => {
+        if (!motionStateRef.current.isAnimating || liveRafIdRef.current !== null || typeof window === 'undefined') {
+          return;
+        }
+        const tick = (frameNow: number) => {
+          if (modeRef.current !== 'live') {
+            liveRafIdRef.current = null;
+            return;
+          }
+          const nowMs = typeof performance !== 'undefined' ? performance.now() : frameNow;
+          const { state: nextState, frame } = stepMarkerMotion(motionStateRef.current, nowMs);
+          motionStateRef.current = nextState;
+          applyVisualFrame(frame);
+          if (nextState.isAnimating) {
+            liveRafIdRef.current = window.requestAnimationFrame(tick);
+          } else {
+            liveRafIdRef.current = null;
+          }
+        };
+        liveRafIdRef.current = window.requestAnimationFrame(tick);
+      };
+
       const applyLivePositionUpdates = () => {
         if (!mapLoadedRef.current) return;
-        const currentSrc = map.getSource('current-point') as GeoJSONSource | undefined;
-        const accSrc = map.getSource('accuracy-circle') as GeoJSONSource | undefined;
-        currentSrc?.setData(createGeoJsonPoint(currentCoordinate));
-        accSrc?.setData(createAccuracyPolygon(currentCoordinate, currentAccuracyMeters));
 
-        if (mode === 'live' && followCurrentPosition && currentCoordinate) {
-          if (!hasAutoCenteredRef.current) {
-            hasAutoCenteredRef.current = true;
-            map.jumpTo({
-              center: [currentCoordinate.longitude, currentCoordinate.latitude],
-              zoom: 16,
-            });
+        if (mode !== 'live') {
+          stopLiveAnimationLoop();
+          motionStateRef.current = clearMarkerMotion();
+          latestLiveTargetRef.current = null;
+          if (mode === 'details') {
+            applyVisualFrame(null);
+          }
+          return;
+        }
+
+        if (isSignalLost) {
+          stopLiveAnimationLoop();
+          motionStateRef.current = haltMarkerMotion(motionStateRef.current);
+          const { state: halted, frame } = stepMarkerMotion(motionStateRef.current, performance.now());
+          motionStateRef.current = halted;
+          applyVisualFrame(frame);
+          return;
+        }
+
+        if (!currentCoordinate) {
+          stopLiveAnimationLoop();
+          motionStateRef.current = clearMarkerMotion();
+          latestLiveTargetRef.current = null;
+          applyVisualFrame(null);
+          return;
+        }
+
+        let effectiveTs = currentTimestampMs;
+        if (!effectiveTs || !Number.isFinite(effectiveTs) || effectiveTs <= 0) {
+          const prevFallback = fallbackTimestampCoordRef.current;
+          if (
+            prevFallback &&
+            prevFallback.lat === currentCoordinate.latitude &&
+            prevFallback.lng === currentCoordinate.longitude
+          ) {
+            effectiveTs = prevFallback.ts;
           } else {
-            map.easeTo({
-              center: [currentCoordinate.longitude, currentCoordinate.latitude],
-              duration: 550,
-            });
+            effectiveTs = Date.now();
+            fallbackTimestampCoordRef.current = {
+              lat: currentCoordinate.latitude,
+              lng: currentCoordinate.longitude,
+              ts: effectiveTs,
+            };
           }
         }
+
+        const target: SmoothMarkerTarget = {
+          latitude: currentCoordinate.latitude,
+          longitude: currentCoordinate.longitude,
+          accuracyMeters: currentAccuracyMeters ?? null,
+          headingDegrees: currentHeadingDegrees ?? null,
+          speedMps: currentSpeedMps ?? null,
+          timestampMs: effectiveTs,
+        };
+        latestLiveTargetRef.current = target;
+
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const pushed = pushMarkerTarget(motionStateRef.current, target, nowMs);
+        const { state: stepped, frame } = stepMarkerMotion(pushed, nowMs);
+        motionStateRef.current = stepped;
+        applyVisualFrame(frame);
+        startLoopIfAnimating();
       };
 
       if (mapLoadedRef.current) {
@@ -669,7 +907,18 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       return () => {
         if (waitingForLoad) map.off('load', handleLoad);
       };
-    }, [mode, currentCoordinate, currentAccuracyMeters, followCurrentPosition]);
+    }, [
+      mode,
+      currentCoordinate,
+      currentAccuracyMeters,
+      currentHeadingDegrees,
+      currentSpeedMps,
+      currentTimestampMs,
+      isSignalLost,
+      followCurrentPosition,
+      applyVisualFrame,
+      stopLiveAnimationLoop,
+    ]);
 
     // Auto-fit bounds when entering details mode with a route
     useEffect(() => {

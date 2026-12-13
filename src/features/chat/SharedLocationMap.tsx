@@ -35,7 +35,11 @@ import {
   isValidCoordinatePair,
   hasSharedMarkerOffsetChanged,
 } from './sharedLocationMapHelpers';
-import { areGeoCoordinatesEqual } from '../../utils/geo';
+import {
+  SharedMarkerMotionCoordinator,
+  type KeyedSmoothMarkerTarget,
+  type SmoothMarkerFrame,
+} from '../../utils/markerMotion';
 
 setWorkerUrl(maplibreWorkerUrl);
 
@@ -185,6 +189,10 @@ export function SharedLocationMap({
   const mapElementRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<Map<string, Marker>>(new Map());
+  const markerHeadingElsRef = useRef<Map<string, HTMLElement>>(new Map());
+  const motionCoordinatorRef = useRef<SharedMarkerMotionCoordinator>(new SharedMarkerMotionCoordinator());
+  const markerRafIdRef = useRef<number | null>(null);
+  const latestTargetsRef = useRef<KeyedSmoothMarkerTarget[]>([]);
   const autoFitCountRef = useRef(0);
   const userInteractedRef = useRef(false);
   const [tilesUnavailable, setTilesUnavailable] = useState(false);
@@ -218,6 +226,11 @@ export function SharedLocationMap({
     setPendingConfirm(null);
     autoFitCountRef.current = 0;
     userInteractedRef.current = false;
+    if (markerRafIdRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(markerRafIdRef.current);
+      markerRafIdRef.current = null;
+    }
+    motionCoordinatorRef.current.resetAll();
   }, [session?.sessionId, familyMode?.peerUserId]);
 
   useEffect(() => {
@@ -341,6 +354,12 @@ export function SharedLocationMap({
     resizeObserver?.observe(container);
 
     return () => {
+      if (markerRafIdRef.current !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(markerRafIdRef.current);
+        markerRafIdRef.current = null;
+      }
+      motionCoordinatorRef.current.resetAll();
+      markerHeadingElsRef.current.clear();
       window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       markersRef.current.forEach((marker) => marker.remove());
@@ -364,6 +383,46 @@ export function SharedLocationMap({
     else map.once('load', applyTheme);
   }, [theme]);
 
+  const applySharedMarkerFrames = (frames: Map<string, SmoothMarkerFrame>) => {
+    frames.forEach((frame, userId) => {
+      const marker = markersRef.current.get(userId);
+      if (marker) {
+        const current = marker.getLngLat();
+        if (current.lat !== frame.latitude || current.lng !== frame.longitude) {
+          marker.setLngLat([frame.longitude, frame.latitude]);
+        }
+      }
+      const headingEl = markerHeadingElsRef.current.get(userId);
+      if (headingEl) {
+        if (frame.hasHeading && frame.headingDegrees !== null) {
+          headingEl.style.opacity = '1';
+          headingEl.style.transform = `rotate(${frame.headingDegrees.toFixed(1)}deg)`;
+        } else {
+          headingEl.style.opacity = '0';
+        }
+      }
+    });
+  };
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (markerRafIdRef.current !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(markerRafIdRef.current);
+        markerRafIdRef.current = null;
+      }
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      motionCoordinatorRef.current.reconcileOnResume(latestTargetsRef.current, nowMs);
+      const { frames } = motionCoordinatorRef.current.stepAll(nowMs);
+      applySharedMarkerFrames(frames);
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -376,8 +435,35 @@ export function SharedLocationMap({
       if (!visibleIds.has(userId)) {
         marker.remove();
         markersRef.current.delete(userId);
+        markerHeadingElsRef.current.delete(userId);
+        motionCoordinatorRef.current.removeUser(userId);
       }
     });
+
+    const targets: KeyedSmoothMarkerTarget[] = validLocations.map((location) => {
+      const parsedCaptured = Date.parse(location.capturedAt);
+      const parsedUpdated = Date.parse(location.updatedAt);
+      const timestampMs =
+        Number.isFinite(parsedCaptured) && parsedCaptured > 0
+          ? parsedCaptured
+          : Number.isFinite(parsedUpdated) && parsedUpdated > 0
+            ? parsedUpdated
+            : Date.now();
+      return {
+        userId: location.userId,
+        latitude: location.latitude,
+        longitude: location.longitude,
+        accuracyMeters: location.accuracyMeters,
+        headingDegrees: location.heading,
+        speedMps: location.speedMetersPerSecond,
+        timestampMs,
+      };
+    });
+    latestTargetsRef.current = targets;
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    motionCoordinatorRef.current.updateUsers(targets, nowMs);
+    const initialStep = motionCoordinatorRef.current.stepAll(nowMs);
 
     const currentOwn = validLocations.find((item) => item.userId === currentUserId);
     const currentPeer = validLocations.find((item) => item.userId !== currentUserId);
@@ -390,34 +476,41 @@ export function SharedLocationMap({
         : session?.peerDisplayName || `@${session?.peerUsername ?? 'peer'}`;
       const labelText = own ? 'You' : peerLabel;
       const offset = own ? offsets.own : offsets.peer;
+      const frame = initialStep.frames.get(location.userId);
+      const initialLng = frame ? frame.longitude : location.longitude;
+      const initialLat = frame ? frame.latitude : location.latitude;
+
       let marker = markersRef.current.get(location.userId);
       if (!marker) {
         const element = document.createElement('div');
-        element.className = 'w-5 h-5 flex items-center justify-center pointer-events-none';
+        element.className = 'w-6 h-6 flex items-center justify-center pointer-events-none relative';
         element.dataset.testid = own ? 'shared-map-marker-own' : 'shared-map-marker-peer';
+
+        const headingRing = document.createElement('div');
+        headingRing.dataset.role = 'marker-heading';
+        headingRing.className = 'absolute inset-0 flex items-start justify-center transition-opacity duration-150';
+        headingRing.style.opacity = '0';
+        const arrow = document.createElement('div');
+        arrow.className = `w-0 h-0 -mt-2 border-l-[5px] border-r-[5px] border-b-[8px] border-l-transparent border-r-transparent ${own ? 'border-b-blue-600' : 'border-b-emerald-500'} drop-shadow`;
+        headingRing.appendChild(arrow);
+
         const pin = document.createElement('div');
-        pin.className = `w-5 h-5 rounded-full border-[3px] border-white shadow-lg ${own ? 'bg-blue-600' : 'bg-emerald-500'}`;
+        pin.className = `w-5 h-5 rounded-full border-[3px] border-white shadow-lg relative z-[1] ${own ? 'bg-blue-600' : 'bg-emerald-500'}`;
         const label = document.createElement('span');
         label.className = 'absolute top-full mt-1 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-lg text-[11px] font-semibold text-white bg-slate-950/85 whitespace-nowrap shadow-md';
         label.dataset.role = 'marker-label';
         label.textContent = labelText;
-        element.append(pin, label);
+        element.append(headingRing, pin, label);
         marker = new Marker({ element, anchor: 'center', offset })
-          .setLngLat([location.longitude, location.latitude])
+          .setLngLat([initialLng, initialLat])
           .addTo(map);
         marker.getElement().style.zIndex = own ? '2' : '1';
         markersRef.current.set(location.userId, marker);
+        markerHeadingElsRef.current.set(location.userId, headingRing);
       } else {
         const labelEl = marker.getElement().querySelector('[data-role="marker-label"]');
         if (labelEl && labelEl.textContent !== labelText) {
           labelEl.textContent = labelText;
-        }
-        const markerCoordinate = marker.getLngLat();
-        if (!areGeoCoordinatesEqual(
-          { latitude: markerCoordinate.lat, longitude: markerCoordinate.lng },
-          location
-        )) {
-          marker.setLngLat([location.longitude, location.latitude]);
         }
         const markerOffset = marker.getOffset();
         if (hasSharedMarkerOffsetChanged(markerOffset, offset)) {
@@ -425,6 +518,22 @@ export function SharedLocationMap({
         }
       }
     });
+
+    applySharedMarkerFrames(initialStep.frames);
+
+    if (initialStep.hasActiveAnimations && markerRafIdRef.current === null && typeof window !== 'undefined') {
+      const tick = (frameNow: number) => {
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : frameNow;
+        const stepped = motionCoordinatorRef.current.stepAll(nowMs);
+        applySharedMarkerFrames(stepped.frames);
+        if (stepped.hasActiveAnimations) {
+          markerRafIdRef.current = window.requestAnimationFrame(tick);
+        } else {
+          markerRafIdRef.current = null;
+        }
+      };
+      markerRafIdRef.current = window.requestAnimationFrame(tick);
+    }
 
     const autoFit = decideSharedMapAutoFit({
       previousFittedCount: autoFitCountRef.current,
