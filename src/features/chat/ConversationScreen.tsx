@@ -1230,6 +1230,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                     const isLocationServicesDisabled = activeGpsStage === 'location_services_disabled';
                     const isUploadFailed =
                       activePublishStage === 'failed' || Boolean(sharedLocation.diagnostics.publishError);
+                    const isRetryingUpload =
+                      isUploadFailed && Boolean(sharedLocation.diagnostics.publishRetrying);
                     const isSignalUnavailable = activeGpsStage === 'signal_unavailable';
                     const isPausedByYou =
                       sharedLocation.isOwnLocationPaused || activePublishStage === 'paused';
@@ -1242,7 +1244,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                       : isLocationServicesDisabled
                         ? 'Location services are off'
                         : isUploadFailed
-                          ? (activeGpsStage === 'active' ? 'Location upload failed' : 'Location update issue')
+                          ? isRetryingUpload
+                            ? 'Retrying location upload'
+                            : activeGpsStage === 'active'
+                              ? 'Location upload failed'
+                              : 'Location update issue'
                           : isSignalUnavailable
                             ? 'Waiting for GPS signal'
                             : isPausedByYou
@@ -1257,7 +1263,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                             'Enable device Location in system settings to resume sharing.')
                         : isUploadFailed
                           ? (sharedLocation.diagnostics.publishError?.message ||
-                              'Could not upload your position; retrying automatically.')
+                              (isRetryingUpload
+                                ? 'Connection issue; retrying location upload automatically.'
+                                : 'Could not upload your position.'))
                           : isSignalUnavailable
                             ? (sharedLocation.diagnostics.gpsError?.message ||
                                 'GPS signal is temporarily weak or unavailable.')

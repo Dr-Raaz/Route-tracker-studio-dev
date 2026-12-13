@@ -285,7 +285,9 @@ internal class NativeLiveLocationPublisher(
     private val familyTracker = LiveLocationSampleValidator.TargetPublishTracker()
     private val revokedChatSessionIds = HashSet<String>()
     private val failedChatSessionErrors = HashMap<String, String>()
+    private val retryingChatSessionIds = HashSet<String>()
     private var familyRevoked: Boolean = false
+    private var familyRetryingValue: Boolean = false
     private var authRevoked: Boolean = false
 
     private var latestValidatedSample: LiveLocationSampleValidator.ValidatedLiveSample? = null
@@ -358,6 +360,7 @@ internal class NativeLiveLocationPublisher(
             chatTrackers.keys.retainAll(cleanedSessions)
             revokedChatSessionIds.retainAll(cleanedSessions)
             failedChatSessionErrors.keys.retainAll(cleanedSessions)
+            retryingChatSessionIds.retainAll(cleanedSessions)
             for (sessionId in cleanedSessions) {
                 val tracker = chatTrackers[sessionId]
                 if (tracker == null) {
@@ -384,6 +387,7 @@ internal class NativeLiveLocationPublisher(
             locationPrecision = precisionProvider()
 
             if (cleanedSessions.isEmpty()) {
+                retryingChatSessionIds.clear()
                 chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
                 chatError = null
             } else if (prevSessions.isEmpty() || chatPublishStage == LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE) {
@@ -396,6 +400,7 @@ internal class NativeLiveLocationPublisher(
             }
 
             if (!familyEnabled) {
+                familyRetryingValue = false
                 familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
                 familyError = null
             } else if (!prevFamily || familyPublishStage == LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE) {
@@ -521,7 +526,9 @@ internal class NativeLiveLocationPublisher(
                     chatTrackers.clear()
                     revokedChatSessionIds.clear()
                     failedChatSessionErrors.clear()
+                    retryingChatSessionIds.clear()
                     familyRevoked = false
+                    familyRetryingValue = false
                     authRevoked = false
                     chatStoppedByUserValue = false
                     chatStoppedSessionIdsValue = emptyList()
@@ -587,6 +594,7 @@ internal class NativeLiveLocationPublisher(
                     if (closed) return
                     locationServicesEnabled = settingsEnabled
                     locationPrecision = precision
+                    locationAvailable = false
                     gpsStage = if (!settingsEnabled) {
                         LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
                     } else {
@@ -720,6 +728,9 @@ internal class NativeLiveLocationPublisher(
                 return false
             }
             latestValidatedSample = null
+            locationAvailable = false
+            retryingChatSessionIds.clear()
+            familyRetryingValue = false
             gpsStage = LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
             gpsError = "GPS signal lost. Waiting for a fresh location."
             if (chatSessionIdsValue.isNotEmpty()) {
@@ -917,6 +928,7 @@ internal class NativeLiveLocationPublisher(
         }
         if (url.isBlank() || key.isBlank() || initialAccessToken.isBlank()) {
             synchronized(lock) {
+                retryingChatSessionIds.remove(sessionId)
                 if (sessionId in chatSessionIdsValue) {
                     chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
                     chatError = "Sign in again to continue sharing your location."
@@ -933,6 +945,7 @@ internal class NativeLiveLocationPublisher(
                 }
                 RefreshAttemptResult.InvalidGrant -> {
                     synchronized(lock) {
+                        retryingChatSessionIds.remove(sessionId)
                         if (sessionId in chatSessionIdsValue) {
                             chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
                             chatError = formatUserFacingPublishError(outcome, isFamily = false)
@@ -949,6 +962,7 @@ internal class NativeLiveLocationPublisher(
             synchronized(lock) {
                 tracker.recordSuccess(sample, publishTimestampMs, afterMono)
                 failedChatSessionErrors.remove(sessionId)
+                retryingChatSessionIds.remove(sessionId)
                 if (sessionId in chatSessionIdsValue) {
                     chatLastPublishedAt = capturedAtIso
                     if (failedChatSessionErrors.isEmpty()) {
@@ -972,8 +986,10 @@ internal class NativeLiveLocationPublisher(
                 if (terminalRevocation) {
                     revokedChatSessionIds.add(sessionId)
                     failedChatSessionErrors.remove(sessionId)
+                    retryingChatSessionIds.remove(sessionId)
                 } else if (sessionId in chatSessionIdsValue) {
                     failedChatSessionErrors[sessionId] = formattedError
+                    retryingChatSessionIds.add(sessionId)
                 }
                 if (sessionId in chatSessionIdsValue) {
                     if (!terminalRevocation || chatSessionIdsValue.none { it !in revokedChatSessionIds }) {
@@ -1007,6 +1023,7 @@ internal class NativeLiveLocationPublisher(
         }
         if (url.isBlank() || key.isBlank() || initialAccessToken.isBlank()) {
             synchronized(lock) {
+                familyRetryingValue = false
                 if (familyEnabledValue) {
                     familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
                     familyError = "Sign in again to continue updating your Family location."
@@ -1023,6 +1040,7 @@ internal class NativeLiveLocationPublisher(
                 }
                 RefreshAttemptResult.InvalidGrant -> {
                     synchronized(lock) {
+                        familyRetryingValue = false
                         if (familyEnabledValue) {
                             familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
                             familyError = formatUserFacingPublishError(outcome, isFamily = true)
@@ -1038,6 +1056,7 @@ internal class NativeLiveLocationPublisher(
         return if (outcome.isSuccess) {
             synchronized(lock) {
                 familyTracker.recordSuccess(sample, publishTimestampMs, afterMono)
+                familyRetryingValue = false
                 if (familyEnabledValue) {
                     familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_SUCCEEDED
                     familyLastPublishedAt = capturedAtIso
@@ -1054,6 +1073,9 @@ internal class NativeLiveLocationPublisher(
             synchronized(lock) {
                 if (terminalRevocation) {
                     familyRevoked = true
+                    familyRetryingValue = false
+                } else if (familyEnabledValue) {
+                    familyRetryingValue = true
                 }
                 if (familyEnabledValue) {
                     familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
@@ -1125,6 +1147,20 @@ internal class NativeLiveLocationPublisher(
                         null
                     )
                     synchronized(lock) {
+                        retryingChatSessionIds.clear()
+                        familyRetryingValue = false
+                        if (chatSessionIdsValue.any { it !in revokedChatSessionIds }) {
+                            chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                            if (chatError.isNullOrBlank()) {
+                                chatError = "Session expired. Reopen ChaTrack to resume live location sharing."
+                            }
+                        }
+                        if (familyEnabledValue && !familyRevoked) {
+                            familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                            if (familyError.isNullOrBlank()) {
+                                familyError = "Session expired. Reopen ChaTrack to resume Family location updates."
+                            }
+                        }
                         if (!authRevoked) {
                             authRevoked = true
                             notifySessionRevoked = true
@@ -1165,13 +1201,18 @@ internal class NativeLiveLocationPublisher(
     }
 
     private fun buildStatusLocked(): LiveShareStatusSnapshot {
+        val activeSessions = chatSessionIdsValue.sorted()
+        val hasRetryingChat = retryingChatSessionIds.any {
+            it in chatSessionIdsValue && it !in revokedChatSessionIds
+        }
+        val hasRetryingFamily = familyRetryingValue && familyEnabledValue && !familyRevoked
         return LiveShareStatusSnapshot(
             gpsStage = gpsStage,
             gpsError = gpsError,
             locationAvailable = locationAvailable,
             locationServicesEnabled = locationServicesEnabled,
             locationPrecision = locationPrecision,
-            chatSessionCount = chatSessionIdsValue.size,
+            chatSessionCount = activeSessions.size,
             chatPublishStage = chatPublishStage,
             chatLastPublishedAt = chatLastPublishedAt,
             chatError = chatError,
@@ -1180,33 +1221,49 @@ internal class NativeLiveLocationPublisher(
             familyEnabled = familyEnabledValue,
             familyPublishStage = familyPublishStage,
             familyLastPublishedAt = familyLastPublishedAt,
-            familyError = familyError
+            familyError = familyError,
+            activeChatSessionIds = activeSessions,
+            chatRetrying = hasRetryingChat,
+            familyRetrying = hasRetryingFamily
         )
     }
 
     override fun close() {
-        close(preservePermissionDenied = true)
+        close(preservePermissionDenied = true, preserveSignalUnavailable = false)
     }
 
-    fun close(preservePermissionDenied: Boolean) {
+    fun close(preservePermissionDenied: Boolean, preserveSignalUnavailable: Boolean = false) {
         val resetSnapshot: LiveShareStatusSnapshot
         synchronized(lock) {
             if (closed) return
             closed = true
             val keepPermissionDenied = preservePermissionDenied &&
                 gpsStage == LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
+            val keepSignalUnavailable = preserveSignalUnavailable &&
+                !keepPermissionDenied &&
+                gpsStage == LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
             latestValidatedSample = null
             chatSessionIdsValue = emptySet()
             familyEnabledValue = false
             chatTrackers.clear()
             failedChatSessionErrors.clear()
-            if (keepPermissionDenied) {
-                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
-                gpsError = gpsError ?: "Location permission is required for background sharing."
-                locationAvailable = false
-            } else {
-                gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
-                gpsError = null
+            retryingChatSessionIds.clear()
+            familyRetryingValue = false
+            when {
+                keepPermissionDenied -> {
+                    gpsStage = LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
+                    gpsError = gpsError ?: "Location permission is required for background sharing."
+                    locationAvailable = false
+                }
+                keepSignalUnavailable -> {
+                    gpsStage = LiveShareStatusSnapshot.GPS_STAGE_SIGNAL_UNAVAILABLE
+                    gpsError = gpsError ?: "Location provider failed during background sharing."
+                    locationAvailable = false
+                }
+                else -> {
+                    gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
+                    gpsError = null
+                }
             }
             chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
             chatError = null

@@ -47,7 +47,8 @@ class TrackingServiceController(
     private val onNotificationUpdate: (sessionName: String?, sampleCount: Int, isLocationAvailable: Boolean) -> Unit = { _, _, _ -> },
     private val onFatalInterruption: (TrackingServiceError) -> Unit = {},
     private val configStore: TrackingConfigStore = InMemoryTrackingConfigStore(),
-    private val lifecycleCoordinator: TrackingLifecycleCoordinator = TrackingLifecycleCoordinator.shared
+    private val lifecycleCoordinator: TrackingLifecycleCoordinator = TrackingLifecycleCoordinator.shared,
+    private val onLiveShareEngineTerminated: (LocationEngineError) -> Unit = {}
 ) {
     private val stateLock = Any()
     private val lifecycleMutex: Mutex
@@ -1226,18 +1227,39 @@ class TrackingServiceController(
 
             is LocationEngineError.PermissionDenied,
             is LocationEngineError.ProviderFailure -> {
-                val liveShareTargets = synchronized(stateLock) {
+                val routeTargets = synchronized(stateLock) {
                     if (phase == TrackingServicePhase.RECORDING) {
                         liveShareConsumers.values.distinctBy { System.identityHashCode(it) }
                     } else {
                         null
                     }
                 }
-                if (liveShareTargets != null) {
+                if (routeTargets != null) {
                     // Forward before beginImmediateTeardown() clears liveShareConsumers so observers
                     // still receive PermissionDenied/ProviderFailure and preserve terminal GPS stage.
-                    liveShareTargets.forEach { it.onError(error) }
+                    routeTargets.forEach { it.onError(error) }
                     handleFatalRuntimeInterruption(mapEngineError(error))
+                } else {
+                    val shouldTerminateLiveShare = !locationEngine.isActive() || error is LocationEngineError.PermissionDenied
+                    val liveShareOnlyTargets = if (shouldTerminateLiveShare) {
+                        synchronized(stateLock) {
+                            if (liveShareConsumers.isNotEmpty()) {
+                                val snapshot = liveShareConsumers.values.distinctBy { System.identityHashCode(it) }
+                                liveShareConsumers.clear()
+                                sharedEngineObserverHandle?.close()
+                                sharedEngineObserverHandle = null
+                                snapshot
+                            } else {
+                                null
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                    if (liveShareOnlyTargets != null) {
+                        liveShareOnlyTargets.forEach { it.onError(error) }
+                        onLiveShareEngineTerminated(error)
+                    }
                 }
             }
 

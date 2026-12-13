@@ -58,6 +58,7 @@ export interface FamilyScreenProps {
   permissionStatus?: GpsPermissionStatus;
   lastPublishedAt?: string | null;
   publisherError?: string | null;
+  publisherRetrying?: boolean;
   initialView?: FamilyScreenView;
   initialParentSection?: FamilyParentSection;
   onCreateOrRenameGroup: (name?: string) => Promise<FamilyGroup | null>;
@@ -94,6 +95,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
   permissionStatus = 'unknown',
   lastPublishedAt = null,
   publisherError = null,
+  publisherRetrying = false,
   initialView = 'hub',
   initialParentSection = 'overview',
   onCreateOrRenameGroup,
@@ -1155,7 +1157,9 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
                         : isSignalUnavailable
                           ? 'Waiting for GPS signal'
                           : publisherError
-                            ? 'Family location upload failed'
+                            ? publisherRetrying
+                              ? 'Retrying Family location upload'
+                              : 'Family location upload failed'
                             : publisherGpsStage === 'active'
                               ? 'Live Family location publishing active'
                               : isPublishing

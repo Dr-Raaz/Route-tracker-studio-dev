@@ -63,6 +63,7 @@ export default function App() {
   );
 
   const [activeRoute, setActiveRoute] = useState<AppRoute>('live');
+  const [openFamilySignal, setOpenFamilySignal] = useState(0);
   const [pendingPushNotification, setPendingPushNotification] = useState<AndroidPushNotificationPayload | null>(null);
   const activeRouteRef = useRef<AppRoute>(activeRoute);
   activeRouteRef.current = activeRoute;
@@ -175,7 +176,12 @@ export default function App() {
     if (auth.state.phase !== 'authenticated' || !pendingPushNotification) return;
     const destination = getAndroidPushNotificationDestination(pendingPushNotification);
     setPendingPushNotification(null);
-    if (destination) setActiveRoute(destination);
+    if (destination === 'family') {
+      setActiveRoute('profile');
+      setOpenFamilySignal((value) => value + 1);
+    } else if (destination) {
+      setActiveRoute(destination);
+    }
   }, [auth.state.phase, pendingPushNotification]);
 
   const handleBackFromConversation = useCallback(() => {
@@ -578,6 +584,7 @@ export default function App() {
           persistenceError={settingsPersistenceError}
           auth={auth.state}
           authBusy={auth.isBusy}
+          openFamilySignal={openFamilySignal}
           onUpdateSettings={updateSettings}
           onImportGpxFile={handleImportGpxFile}
           onClearAllData={clearAll}
@@ -606,6 +613,7 @@ export default function App() {
             permissionStatus: family.permissionStatus,
             lastPublishedAt: family.lastPublishedAt,
             publisherError: family.publisherError,
+            publisherRetrying: family.publisherRetrying,
             onCreateOrRenameGroup: family.createOrRenameGroup,
             onSearchCandidate: family.searchCandidate,
             onClearSearch: family.clearSearch,

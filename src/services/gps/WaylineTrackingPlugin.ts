@@ -260,15 +260,18 @@ export interface WaylineLiveShareStatusSnapshot {
   locationServicesEnabled?: boolean;
   locationPrecision?: 'fine' | 'coarse' | 'none';
   chatSessionCount: number;
+  activeChatSessionIds?: string[];
   chatPublishStage: WaylineLiveSharePublishStage;
   chatLastPublishedAt: string | null;
   chatError: string | null;
+  chatRetrying?: boolean;
   chatStoppedByUser?: boolean;
   chatStoppedSessionIds?: string[];
   familyEnabled: boolean;
   familyPublishStage: WaylineLiveSharePublishStage;
   familyLastPublishedAt: string | null;
   familyError: string | null;
+  familyRetrying?: boolean;
 }
 
 export interface WaylineLiveShareRotatedCredentials {

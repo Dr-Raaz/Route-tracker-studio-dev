@@ -879,7 +879,9 @@ export function SharedLocationMap({
                         : diagnostics.gpsError
                           ? diagnostics.gpsError.message
                           : diagnostics.publishError
-                            ? `Upload failed (${diagnostics.publishError.diagnosticTag ?? 'error'})`
+                            ? diagnostics.publishRetrying
+                              ? `Retrying upload (${diagnostics.publishError.diagnosticTag ?? 'network'})`
+                              : `Upload failed (${diagnostics.publishError.diagnosticTag ?? 'error'})`
                             : diagnostics.gpsStage === 'signal_unavailable'
                               ? 'GPS signal unavailable'
                               : diagnostics.gpsStage === 'active' && isPublishing

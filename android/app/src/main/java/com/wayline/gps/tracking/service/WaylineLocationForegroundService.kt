@@ -19,6 +19,7 @@ import com.wayline.gps.tracking.location.AndroidLocationPermissionChecker
 import com.wayline.gps.tracking.location.AndroidLocationSettingsInspector
 import com.wayline.gps.tracking.location.FusedLocationEngine
 import com.wayline.gps.tracking.location.LocationEngineConfig
+import com.wayline.gps.tracking.location.LocationEngineError
 import com.wayline.gps.tracking.location.LocationEngineStartResult
 import com.wayline.gps.tracking.location.LocationPermissionChecker
 import com.wayline.gps.tracking.location.TrackingConsumerId
@@ -66,7 +67,8 @@ class WaylineLocationForegroundService : Service() {
 
         class ClearAllLiveShare(
             startId: Int,
-            val seq: Long
+            val seq: Long,
+            val preserveAuthExpiredError: Boolean = false
         ) : QueuedCommand(startId)
 
         class RetryLiveShare(startId: Int) : QueuedCommand(startId)
@@ -148,7 +150,26 @@ class WaylineLocationForegroundService : Service() {
                 }
             },
             configStore = configStore,
-            lifecycleCoordinator = TrackingLifecycleCoordinator.shared
+            lifecycleCoordinator = TrackingLifecycleCoordinator.shared,
+            onLiveShareEngineTerminated = { error ->
+                Log.w(TAG, "Native live-sharing engine terminated cleanly: ${error.message}", error.cause)
+                runOnMainThread {
+                    if (isDestroyed) return@runOnMainThread
+                    unregisterConnectivityCallback()
+                    val preserveDenied = error is LocationEngineError.PermissionDenied
+                    val preserveSignal = !preserveDenied && error is LocationEngineError.ProviderFailure
+                    liveLocationPublisher?.close(
+                        preservePermissionDenied = preserveDenied,
+                        preserveSignalUnavailable = preserveSignal
+                    )
+                    liveLocationPublisher = null
+                    if (!isControllerActive()) {
+                        detachForegroundAndStop(stopSelfImmediately = true)
+                    } else {
+                        updateUnifiedNotification()
+                    }
+                }
+            }
         )
 
         commandWorkerJob = serviceScope.launch {
@@ -232,6 +253,16 @@ class WaylineLocationForegroundService : Service() {
                 if (shouldStayStickyAfterCommand()) START_STICKY else START_NOT_STICKY
             }
 
+            ACTION_NOTIFICATION_DISMISSED -> {
+                if (isControllerActive()) {
+                    updateUnifiedNotification()
+                    START_STICKY
+                } else {
+                    stopSelfResult(startId)
+                    START_NOT_STICKY
+                }
+            }
+
             else -> {
                 val invalidError = TrackingServiceError.InvalidStartRequest(
                     "Unsupported service action '${intent.action}'."
@@ -274,7 +305,7 @@ class WaylineLocationForegroundService : Service() {
         if (isDestroyed) return
         val seq = commandCoordinator.registerStopCommand()
         latestLiveShareCommandSeq.updateAndGet { maxOf(it, seq) }
-        commandChannel.trySend(QueuedCommand.ClearAllLiveShare(-1, seq))
+        commandChannel.trySend(QueuedCommand.ClearAllLiveShare(-1, seq, preserveAuthExpiredError = true))
     }
 
     private fun handleStartLiveSharing(startId: Int, isFamily: Boolean): Int {
@@ -558,6 +589,11 @@ class WaylineLocationForegroundService : Service() {
     private suspend fun runClearAllLiveShareCommand(cmd: QueuedCommand.ClearAllLiveShare) {
         try {
             if (isDestroyed) return
+            val priorSnapshot = if (cmd.preserveAuthExpiredError) {
+                liveLocationPublisher?.currentStatus() ?: NativeLiveShareStatusRegistry.current()
+            } else {
+                null
+            }
             unregisterConnectivityCallback()
             liveLocationPublisher?.close(preservePermissionDenied = false)
             liveLocationPublisher = null
@@ -567,11 +603,47 @@ class WaylineLocationForegroundService : Service() {
             val settingsEnabled = settingsInspector.isLocationEnabled()
             val precision = locationEngine.currentLocationPrecision()
             NativeLiveShareStatusRegistry.update {
-                LiveShareStatusSnapshot(
-                    locationAvailable = hasPerm && settingsEnabled,
-                    locationServicesEnabled = settingsEnabled,
-                    locationPrecision = precision
-                )
+                if (cmd.preserveAuthExpiredError && priorSnapshot != null) {
+                    val hadChat = priorSnapshot.chatSessionCount > 0 ||
+                        priorSnapshot.chatPublishStage == LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                    val hadFamily = priorSnapshot.familyEnabled ||
+                        priorSnapshot.familyPublishStage == LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                    LiveShareStatusSnapshot(
+                        locationAvailable = hasPerm && settingsEnabled,
+                        locationServicesEnabled = settingsEnabled,
+                        locationPrecision = precision,
+                        chatPublishStage = if (hadChat) {
+                            LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                        } else {
+                            LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
+                        },
+                        chatError = if (hadChat) {
+                            priorSnapshot.chatError
+                                ?: "Session expired. Reopen ChaTrack to resume live location sharing."
+                        } else {
+                            null
+                        },
+                        chatStoppedByUser = priorSnapshot.chatStoppedByUser,
+                        chatStoppedSessionIds = priorSnapshot.chatStoppedSessionIds,
+                        familyPublishStage = if (hadFamily) {
+                            LiveShareStatusSnapshot.PUBLISH_STAGE_FAILED
+                        } else {
+                            LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE
+                        },
+                        familyError = if (hadFamily) {
+                            priorSnapshot.familyError
+                                ?: "Session expired. Reopen ChaTrack to resume Family location updates."
+                        } else {
+                            null
+                        }
+                    )
+                } else {
+                    LiveShareStatusSnapshot(
+                        locationAvailable = hasPerm && settingsEnabled,
+                        locationServicesEnabled = settingsEnabled,
+                        locationPrecision = precision
+                    )
+                }
             }
         } finally {
             runOnMainThread {
@@ -1051,6 +1123,7 @@ class WaylineLocationForegroundService : Service() {
         const val ACTION_UPDATE_LIVE_SHARING_AUTH = "com.wayline.gps.tracking.action.UPDATE_LIVE_SHARING_AUTH"
         const val ACTION_CLEAR_ALL_LIVE_SHARING = "com.wayline.gps.tracking.action.CLEAR_ALL_LIVE_SHARING"
         const val ACTION_RETRY_LIVE_SHARING = "com.wayline.gps.tracking.action.RETRY_LIVE_SHARING"
+        const val ACTION_NOTIFICATION_DISMISSED = "com.wayline.gps.tracking.action.NOTIFICATION_DISMISSED"
 
         const val EXTRA_FROM_PLUGIN = "com.wayline.gps.tracking.extra.FROM_PLUGIN"
 

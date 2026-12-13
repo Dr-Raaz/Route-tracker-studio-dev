@@ -199,6 +199,7 @@ export interface SharedLocationDiagnostics {
   gpsError: SharedLocationStageError | null;
   publishStage: SharedLocationPublishStage;
   publishError: SharedLocationStageError | null;
+  publishRetrying?: boolean;
   retrievalStage: SharedLocationRetrievalStage;
   retrievalError: SharedLocationStageError | null;
   pauseError: SharedLocationStageError | null;
@@ -210,6 +211,7 @@ export const INITIAL_SHARED_LOCATION_DIAGNOSTICS: SharedLocationDiagnostics = {
   gpsError: null,
   publishStage: 'idle',
   publishError: null,
+  publishRetrying: false,
   retrievalStage: 'idle',
   retrievalError: null,
   pauseError: null,
@@ -291,7 +293,9 @@ export function deriveSharedLocationOverlayNotice(params: {
     const primaryTitle = diagnostics.retrievalError
       ? 'Could not load shared locations'
       : diagnostics.publishError
-        ? 'Could not upload your location'
+        ? diagnostics.publishRetrying
+          ? 'Retrying location upload'
+          : 'Could not upload your location'
         : diagnostics.gpsStage === 'location_services_disabled'
           ? 'Location services are off'
           : diagnostics.gpsStage === 'permission_denied'

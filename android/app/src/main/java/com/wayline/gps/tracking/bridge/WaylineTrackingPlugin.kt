@@ -382,6 +382,8 @@ open class WaylineTrackingPlugin : Plugin() {
                         null
                     },
                     chatSessionCount = sessionIds.size,
+                    activeChatSessionIds = sessionIds.sorted(),
+                    chatRetrying = false,
                     chatStoppedByUser = remainingStopped?.stoppedByUser == true && remainingStopped.sessionIds.isNotEmpty(),
                     chatStoppedSessionIds = remainingStopped?.sessionIds?.sorted().orEmpty()
                 )
@@ -396,7 +398,23 @@ open class WaylineTrackingPlugin : Plugin() {
         } catch (failure: Throwable) {
             WaylineLocationForegroundService.markServiceStartDispatched(false)
             NativeLiveShareCredentialStore.clearChatSharing(appContext)
-            call.reject(failure.message ?: "Could not start native background location sharing.", "LIVE_SHARE_START_FAILED")
+            val hasPerm = AndroidLocationPermissionChecker(appContext).hasLocationPermission()
+            NativeLiveShareStatusRegistry.clearChatWhenServiceInactive(
+                hasPermission = hasPerm,
+                locationServicesEnabled = settingsEnabled,
+                locationPrecision = precision,
+                chatStoppedByUser = false,
+                chatStoppedSessionIds = emptyList()
+            )
+            val code = if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                failure is android.app.ForegroundServiceStartNotAllowedException
+            ) {
+                WaylineTrackingBridgeMapper.ERROR_FOREGROUND_START_NOT_ALLOWED
+            } else {
+                "LIVE_SHARE_START_FAILED"
+            }
+            call.reject(failure.message ?: "Could not start native background location sharing.", code)
         }
     }
 
@@ -483,7 +501,8 @@ open class WaylineTrackingPlugin : Plugin() {
                     } else {
                         null
                     },
-                    familyEnabled = true
+                    familyEnabled = true,
+                    familyRetrying = false
                 )
             }
             WaylineLocationForegroundService.markServiceStartDispatched(true)
@@ -496,7 +515,21 @@ open class WaylineTrackingPlugin : Plugin() {
         } catch (failure: Throwable) {
             WaylineLocationForegroundService.markServiceStartDispatched(false)
             NativeLiveShareCredentialStore.clearFamilySharing(appContext)
-            call.reject(failure.message ?: "Could not start native Family location sharing.", "LIVE_SHARE_START_FAILED")
+            val hasPerm = AndroidLocationPermissionChecker(appContext).hasLocationPermission()
+            NativeLiveShareStatusRegistry.clearFamilyWhenServiceInactive(
+                hasPermission = hasPerm,
+                locationServicesEnabled = settingsEnabled,
+                locationPrecision = precision
+            )
+            val code = if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                failure is android.app.ForegroundServiceStartNotAllowedException
+            ) {
+                WaylineTrackingBridgeMapper.ERROR_FOREGROUND_START_NOT_ALLOWED
+            } else {
+                "LIVE_SHARE_START_FAILED"
+            }
+            call.reject(failure.message ?: "Could not start native Family location sharing.", code)
         }
     }
 

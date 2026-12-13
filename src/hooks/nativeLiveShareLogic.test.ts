@@ -8,6 +8,8 @@ import {
   ensureNativeShareLocationPermission,
   evaluateNativeChatStatusEvent,
   extractJwtClaims,
+  mapNativeStartErrorToChatState,
+  mapNativeStartErrorToFamilyState,
   mapNativeStatusToChatDiagnostics,
   mapNativeStatusToFamilyState,
   resolveNativeSupabaseCredentials,
@@ -802,5 +804,245 @@ test('evaluateNativeChatStatusEvent keeps partial restart active while unpaused 
   assert.equal(deniedWhilePartial.shouldUpdate, true);
   assert.equal(deniedWhilePartial.gpsStage, 'permission_denied');
   assert.equal(deniedWhilePartial.isPublishing, false);
+});
+
+test('shouldStartNativeChatLiveShare detects same-count session replacement and signal_unavailable loss while avoiding redundant restarts', () => {
+  // Same count (1 === 1), different session ID via activeChatSessionIds -> must start
+  assert.equal(
+    shouldStartNativeChatLiveShare({
+      sessionIds: ['s2'],
+      permissionGranted: true,
+      locationServicesEnabled: true,
+      snapshot: makeStatus({
+        gpsStage: 'active',
+        chatSessionCount: 1,
+        activeChatSessionIds: ['s1'],
+      }),
+      previouslyBlocked: false,
+    }),
+    true
+  );
+
+  // Same count, different session ID via syncedSessionIds fallback when activeChatSessionIds absent -> must start
+  assert.equal(
+    shouldStartNativeChatLiveShare({
+      sessionIds: ['s2'],
+      permissionGranted: true,
+      locationServicesEnabled: true,
+      snapshot: makeStatus({
+        gpsStage: 'active',
+        chatSessionCount: 1,
+      }),
+      previouslyBlocked: false,
+      syncedSessionIds: ['s1'],
+    }),
+    true
+  );
+
+  // Matching session set while active -> do NOT restart
+  assert.equal(
+    shouldStartNativeChatLiveShare({
+      sessionIds: ['s1', 's2'],
+      permissionGranted: true,
+      locationServicesEnabled: true,
+      snapshot: makeStatus({
+        gpsStage: 'active',
+        chatSessionCount: 2,
+        activeChatSessionIds: ['s2', 's1'],
+      }),
+      previouslyBlocked: false,
+    }),
+    false
+  );
+
+  // Fatal signal_unavailable with chatSessionCount === 0 (provider died) -> trigger restart
+  assert.equal(
+    shouldStartNativeChatLiveShare({
+      sessionIds: ['s1'],
+      permissionGranted: true,
+      locationServicesEnabled: true,
+      snapshot: makeStatus({
+        gpsStage: 'signal_unavailable',
+        chatSessionCount: 0,
+      }),
+      previouslyBlocked: false,
+    }),
+    true
+  );
+
+  // Transient signal_unavailable while chatSessionCount > 0 (service still alive waiting for GPS) -> do NOT restart
+  assert.equal(
+    shouldStartNativeChatLiveShare({
+      sessionIds: ['s1'],
+      permissionGranted: true,
+      locationServicesEnabled: true,
+      snapshot: makeStatus({
+        gpsStage: 'signal_unavailable',
+        chatSessionCount: 1,
+        activeChatSessionIds: ['s1'],
+      }),
+      previouslyBlocked: false,
+    }),
+    false
+  );
+});
+
+test('mapNativeStartErrorToChatState and mapNativeStartErrorToFamilyState classify permission, Android 14+ FGS, and unavailable errors', () => {
+  const chatPermErr = mapNativeStartErrorToChatState({
+    code: 'PERMISSION_MISSING',
+    message: 'Location permission missing',
+  });
+  assert.equal(chatPermErr.isPublishing, false);
+  assert.equal(chatPermErr.permissionStatusUpdate, 'denied');
+  assert.equal(chatPermErr.gpsStage, 'permission_denied');
+  assert.equal(chatPermErr.publishStage, 'failed');
+  assert.equal(chatPermErr.publishRetrying, false);
+
+  const chatFgsErr = mapNativeStartErrorToChatState({
+    code: 'FOREGROUND_START_NOT_ALLOWED',
+    message: 'FGS blocked from background',
+  });
+  assert.equal(chatFgsErr.isPublishing, false);
+  assert.equal(chatFgsErr.gpsStage, 'idle');
+  assert.equal(chatFgsErr.publishStage, 'failed');
+  assert.equal(chatFgsErr.publishError?.diagnosticTag, 'native · FOREGROUND_START_NOT_ALLOWED');
+  assert.equal(chatFgsErr.publishRetrying, false);
+
+  const chatGenericErr = mapNativeStartErrorToChatState({
+    code: 'SERVICE_START_FAILED',
+    message: 'Could not bind service',
+  });
+  assert.equal(chatGenericErr.gpsStage, 'signal_unavailable');
+  assert.equal(chatGenericErr.publishError?.diagnosticTag, 'native · SERVICE_START_FAILED');
+
+  const familyPermErr = mapNativeStartErrorToFamilyState(
+    { code: 'PERMISSION_MISSING', message: 'Missing' },
+    'Fallback'
+  );
+  assert.equal(familyPermErr.isPublishing, false);
+  assert.equal(familyPermErr.permissionStatusUpdate, 'denied');
+  assert.equal(familyPermErr.publisherGpsStage, 'permission_denied');
+  assert.equal(familyPermErr.publisherRetrying, false);
+
+  const familyFgsErr = mapNativeStartErrorToFamilyState(
+    { code: 'FOREGROUND_START_NOT_ALLOWED', message: 'Open app first' },
+    'Fallback'
+  );
+  assert.equal(familyFgsErr.publisherGpsStage, 'idle');
+  assert.equal(familyFgsErr.publisherError, 'Open app first');
+
+  const familyFallbackErr = mapNativeStartErrorToFamilyState(
+    { code: 'UNAVAILABLE', message: 'Plugin unavailable' },
+    'Could not start Family updates'
+  );
+  assert.equal(familyFallbackErr.publisherGpsStage, 'signal_unavailable');
+  assert.equal(familyFallbackErr.publisherError, 'Could not start Family updates');
+});
+
+test('mapNativeStatusToChatDiagnostics, evaluateNativeChatStatusEvent, and mapNativeStatusToFamilyState handle retrying, terminal failures, and family revocation', () => {
+  const retryingChat = evaluateNativeChatStatusEvent({
+    snapshot: makeStatus({
+      gpsStage: 'active',
+      chatSessionCount: 1,
+      activeChatSessionIds: ['chat-1'],
+      chatPublishStage: 'failed',
+      chatRetrying: true,
+      chatError: 'Offline — live location updates will resume when connection returns.',
+    }),
+    hasActiveSessions: true,
+    unpausedSessionIds: ['chat-1'],
+    newlyStoppedIds: [],
+  });
+  assert.equal(retryingChat.publishStage, 'failed');
+  assert.equal(retryingChat.publishRetrying, true);
+  assert.equal(retryingChat.isPublishing, true);
+
+  const terminalChat = evaluateNativeChatStatusEvent({
+    snapshot: makeStatus({
+      gpsStage: 'idle',
+      chatSessionCount: 0,
+      chatPublishStage: 'failed',
+      chatRetrying: false,
+      chatError: 'Session ended',
+    }),
+    hasActiveSessions: true,
+    unpausedSessionIds: ['chat-1'],
+    newlyStoppedIds: [],
+  });
+  assert.equal(terminalChat.publishStage, 'failed');
+  assert.equal(terminalChat.publishRetrying, false);
+  assert.equal(terminalChat.isPublishing, false);
+
+  const terminalSignalLost = evaluateNativeChatStatusEvent({
+    snapshot: makeStatus({
+      gpsStage: 'signal_unavailable',
+      gpsError: 'Location provider failed',
+      chatSessionCount: 0,
+      chatPublishStage: 'idle',
+    }),
+    hasActiveSessions: true,
+    unpausedSessionIds: ['chat-1'],
+    newlyStoppedIds: [],
+  });
+  assert.equal(terminalSignalLost.publishStage, 'waiting_for_gps');
+  assert.equal(terminalSignalLost.isPublishing, false);
+
+  const familyRevoked = mapNativeStatusToFamilyState({
+    snapshot: makeStatus({
+      gpsStage: 'active',
+      familyEnabled: false,
+      familyPublishStage: 'failed',
+      familyRetrying: false,
+      familyError: 'Family location sharing is no longer active or authorized.',
+    }),
+    hasActiveFamilyShare: true,
+  });
+  assert.equal(familyRevoked.publisherRetrying, false);
+  assert.equal(familyRevoked.familyRevokedDetected, true);
+
+  const familyRetrying = mapNativeStatusToFamilyState({
+    snapshot: makeStatus({
+      gpsStage: 'active',
+      familyEnabled: true,
+      familyPublishStage: 'failed',
+      familyRetrying: true,
+      familyError: 'Temporary server error',
+    }),
+    hasActiveFamilyShare: true,
+  });
+  assert.equal(familyRetrying.publisherRetrying, true);
+  assert.equal(familyRetrying.familyRevokedDetected, false);
+});
+
+test('ensureNativeShareLocationPermission permits approximate location without blocking and supports GPS toggle recovery', async () => {
+  const approxResult = await ensureNativeShareLocationPermission({
+    async checkPermissions() {
+      return makePerm({
+        fineLocation: 'denied',
+        coarseLocation: 'granted',
+        locationGranted: true,
+      });
+    },
+    async requestPermissions() {
+      throw new Error('Should not re-prompt when coarse location is already granted');
+    },
+  });
+  assert.equal(approxResult.granted, true);
+  assert.equal(approxResult.status, 'approximate');
+
+  assert.equal(
+    shouldStartNativeFamilyLiveShare({
+      hasActiveFamilyShare: true,
+      permissionGranted: true,
+      locationServicesEnabled: true,
+      snapshot: makeStatus({
+        gpsStage: 'location_services_disabled',
+        locationServicesEnabled: false,
+        familyEnabled: true,
+      }),
+      previouslyBlocked: false,
+    }),
+    true
+  );
 });
 

@@ -2,6 +2,7 @@ import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import type { GpsPermissionStatus } from '../types/gps';
 import {
   mapWaylinePermissionStatus,
+  normalizeWaylineError,
   type WaylineLiveShareStatusSnapshot,
   type WaylineTrackingPluginInterface,
 } from '../services/gps/WaylineTrackingPlugin';
@@ -257,6 +258,7 @@ export function mapNativeStatusToChatDiagnostics(params: {
   gpsError: SharedLocationStageError | null;
   publishStage: SharedLocationPublishStage;
   publishError: SharedLocationStageError | null;
+  publishRetrying: boolean;
 } {
   const { snapshot, hasActiveSessions, hasUnpausedSessions } = params;
   if (!hasUnpausedSessions) {
@@ -265,6 +267,7 @@ export function mapNativeStatusToChatDiagnostics(params: {
       gpsError: null,
       publishStage: hasActiveSessions ? 'paused' : 'idle',
       publishError: null,
+      publishRetrying: false,
     };
   }
 
@@ -274,6 +277,7 @@ export function mapNativeStatusToChatDiagnostics(params: {
       gpsError: null,
       publishStage: 'paused',
       publishError: null,
+      publishRetrying: false,
     };
   }
 
@@ -296,8 +300,14 @@ export function mapNativeStatusToChatDiagnostics(params: {
       }
     : null;
 
-  const publishStage: SharedLocationPublishStage =
-    snapshot.chatSessionCount === 0
+  const hasTerminalChatFailure =
+    snapshot.chatSessionCount === 0 &&
+    snapshot.chatPublishStage === 'failed' &&
+    Boolean(snapshot.chatError);
+
+  const publishStage: SharedLocationPublishStage = hasTerminalChatFailure
+    ? 'failed'
+    : snapshot.chatSessionCount === 0
       ? snapshot.gpsStage === 'active'
         ? 'publishing'
         : 'waiting_for_gps'
@@ -310,11 +320,15 @@ export function mapNativeStatusToChatDiagnostics(params: {
       }
     : null;
 
+  const publishRetrying =
+    publishStage === 'failed' && Boolean(snapshot.chatRetrying);
+
   return {
     gpsStage: snapshot.gpsStage === 'idle' ? 'acquiring' : snapshot.gpsStage,
     gpsError,
     publishStage,
     publishError,
+    publishRetrying,
   };
 }
 
@@ -325,6 +339,8 @@ export function mapNativeStatusToFamilyState(params: {
   publisherGpsStage: FamilyPublisherGpsStage;
   lastPublishedAt: string | null;
   publisherError: string | null;
+  publisherRetrying: boolean;
+  familyRevokedDetected: boolean;
 } {
   const { snapshot, hasActiveFamilyShare } = params;
   if (!hasActiveFamilyShare) {
@@ -332,6 +348,8 @@ export function mapNativeStatusToFamilyState(params: {
       publisherGpsStage: 'idle',
       lastPublishedAt: snapshot.familyLastPublishedAt,
       publisherError: null,
+      publisherRetrying: false,
+      familyRevokedDetected: false,
     };
   }
 
@@ -342,10 +360,22 @@ export function mapNativeStatusToFamilyState(params: {
         ? (snapshot.gpsError ?? 'Device location services are turned off. Enable Location in system settings.')
         : snapshot.gpsError;
 
+  const publisherRetrying =
+    snapshot.familyPublishStage === 'failed' && Boolean(snapshot.familyRetrying);
+
+  const familyRevokedDetected = Boolean(
+    !snapshot.familyEnabled &&
+    snapshot.familyPublishStage === 'failed' &&
+    snapshot.familyError &&
+    /no longer active|removed|authorized/i.test(snapshot.familyError)
+  );
+
   return {
     publisherGpsStage: snapshot.gpsStage === 'idle' ? 'acquiring' : snapshot.gpsStage,
     lastPublishedAt: snapshot.familyLastPublishedAt,
     publisherError: snapshot.familyError ?? effectiveGpsError ?? null,
+    publisherRetrying,
+    familyRevokedDetected,
   };
 }
 
@@ -486,6 +516,7 @@ export interface LiveShareStatusDiagnosticsUpdate {
   gpsError: SharedLocationStageError | null;
   publishStage: SharedLocationPublishStage;
   publishError: SharedLocationStageError | null;
+  publishRetrying: boolean;
   isPublishing: boolean;
 }
 
@@ -507,11 +538,17 @@ export function evaluateNativeChatStatusEvent(params: {
     hasUnpausedSessions: hasRemainingUnpaused,
   });
 
+  const terminalServiceStopped =
+    snapshot.chatSessionCount === 0 &&
+    ((snapshot.chatPublishStage === 'failed' && !mapped.publishRetrying) ||
+      snapshot.gpsStage === 'signal_unavailable');
+
   const isPublishing =
     shouldUpdate &&
     hasRemainingUnpaused &&
     !(snapshot.chatStoppedByUser && snapshot.chatSessionCount === 0) &&
-    snapshot.gpsStage !== 'permission_denied';
+    snapshot.gpsStage !== 'permission_denied' &&
+    !terminalServiceStopped;
 
   return {
     shouldUpdate,
@@ -519,6 +556,7 @@ export function evaluateNativeChatStatusEvent(params: {
     gpsError: mapped.gpsError,
     publishStage: mapped.publishStage,
     publishError: mapped.publishError,
+    publishRetrying: mapped.publishRetrying,
     isPublishing,
   };
 }
@@ -539,12 +577,27 @@ export function deriveNotificationStoppedChatSessionIds(
   return [...new Set(rawIds.filter((id) => activeSet.has(id)))].sort();
 }
 
+function normalizeSortedIds(ids: readonly string[]): string[] {
+  return [...new Set(ids.map((id) => id.trim()).filter((id) => id.length > 0))].sort();
+}
+
+function areIdSetsEqual(a: readonly string[], b: readonly string[]): boolean {
+  const normA = normalizeSortedIds(a);
+  const normB = normalizeSortedIds(b);
+  if (normA.length !== normB.length) return false;
+  for (let i = 0; i < normA.length; i += 1) {
+    if (normA[i] !== normB[i]) return false;
+  }
+  return true;
+}
+
 export function shouldStartNativeChatLiveShare(params: {
   sessionIds: readonly string[];
   permissionGranted: boolean;
   locationServicesEnabled: boolean;
   snapshot: WaylineLiveShareStatusSnapshot | null;
   previouslyBlocked: boolean;
+  syncedSessionIds?: readonly string[] | null;
 }): boolean {
   const {
     sessionIds,
@@ -552,6 +605,7 @@ export function shouldStartNativeChatLiveShare(params: {
     locationServicesEnabled,
     snapshot,
     previouslyBlocked,
+    syncedSessionIds,
   } = params;
   if (!permissionGranted || sessionIds.length === 0) {
     return false;
@@ -565,7 +619,20 @@ export function shouldStartNativeChatLiveShare(params: {
   if (snapshot.chatSessionCount !== sessionIds.length) {
     return true;
   }
-  if (snapshot.gpsStage === 'permission_denied' || snapshot.gpsStage === 'idle') {
+  if (Array.isArray(snapshot.activeChatSessionIds)) {
+    if (!areIdSetsEqual(sessionIds, snapshot.activeChatSessionIds)) {
+      return true;
+    }
+  } else if (syncedSessionIds && syncedSessionIds.length > 0) {
+    if (!areIdSetsEqual(sessionIds, syncedSessionIds)) {
+      return true;
+    }
+  }
+  if (
+    snapshot.gpsStage === 'permission_denied' ||
+    snapshot.gpsStage === 'idle' ||
+    (snapshot.gpsStage === 'signal_unavailable' && snapshot.chatSessionCount === 0)
+  ) {
     return true;
   }
   if (locationServicesEnabled && snapshot.gpsStage === 'location_services_disabled') {
@@ -607,6 +674,93 @@ export function shouldStartNativeFamilyLiveShare(params: {
     return true;
   }
   return false;
+}
+
+export function mapNativeStartErrorToChatState(error: unknown): {
+  isPublishing: false;
+  permissionStatusUpdate?: GpsPermissionStatus;
+  gpsStage: SharedLocationGpsStage;
+  gpsError: SharedLocationStageError | null;
+  publishStage: SharedLocationPublishStage;
+  publishError: SharedLocationStageError | null;
+  publishRetrying: false;
+} {
+  const gps = normalizeWaylineError(error);
+  if (gps.code === 'PERMISSION_DENIED' || gps.nativeCode === 'PERMISSION_MISSING') {
+    return {
+      isPublishing: false,
+      permissionStatusUpdate: 'denied',
+      gpsStage: 'permission_denied',
+      gpsError: {
+        message: 'Location permission is blocked. Allow location access in Android settings to share your position.',
+        diagnosticTag: 'gps · PERMISSION_DENIED',
+      },
+      publishStage: 'failed',
+      publishError: null,
+      publishRetrying: false,
+    };
+  }
+  if (gps.nativeCode === 'FOREGROUND_START_NOT_ALLOWED') {
+    return {
+      isPublishing: false,
+      gpsStage: 'idle',
+      gpsError: null,
+      publishStage: 'failed',
+      publishError: {
+        message: gps.message || 'Open the app in the foreground to start background live location sharing.',
+        diagnosticTag: 'native · FOREGROUND_START_NOT_ALLOWED',
+      },
+      publishRetrying: false,
+    };
+  }
+  return {
+    isPublishing: false,
+    gpsStage: 'signal_unavailable',
+    gpsError: null,
+    publishStage: 'failed',
+    publishError: {
+      message: gps.message || 'Could not start native background location sharing.',
+      diagnosticTag: gps.nativeCode ? `native · ${gps.nativeCode}` : 'native · start',
+    },
+    publishRetrying: false,
+  };
+}
+
+export function mapNativeStartErrorToFamilyState(
+  error: unknown,
+  fallbackMessage: string
+): {
+  isPublishing: false;
+  permissionStatusUpdate?: GpsPermissionStatus;
+  publisherGpsStage: FamilyPublisherGpsStage;
+  publisherError: string;
+  publisherRetrying: false;
+} {
+  const gps = normalizeWaylineError(error);
+  if (gps.code === 'PERMISSION_DENIED' || gps.nativeCode === 'PERMISSION_MISSING') {
+    return {
+      isPublishing: false,
+      permissionStatusUpdate: 'denied',
+      publisherGpsStage: 'permission_denied',
+      publisherError: 'Location permission is needed to update your Family location.',
+      publisherRetrying: false,
+    };
+  }
+  if (gps.nativeCode === 'FOREGROUND_START_NOT_ALLOWED') {
+    return {
+      isPublishing: false,
+      publisherGpsStage: 'idle',
+      publisherError:
+        gps.message || 'Open the app in the foreground to start Family live location updates.',
+      publisherRetrying: false,
+    };
+  }
+  return {
+    isPublishing: false,
+    publisherGpsStage: 'signal_unavailable',
+    publisherError: fallbackMessage,
+    publisherRetrying: false,
+  };
 }
 
 export async function applyNativeRotatedCredentialsToSupabase(params: {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -61,6 +61,7 @@ export interface FamilyProfileSectionProps {
   permissionStatus?: GpsPermissionStatus;
   lastPublishedAt?: string | null;
   publisherError?: string | null;
+  publisherRetrying?: boolean;
   initialView?: FamilyScreenView;
   onCreateOrRenameGroup: (name?: string) => Promise<FamilyGroup | null>;
   onSearchCandidate: (username: string) => Promise<void>;
@@ -83,6 +84,7 @@ interface MyProfileScreenProps {
   persistenceError: string | null;
   auth: AuthState;
   authBusy: boolean;
+  openFamilySignal?: number;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onImportGpxFile: (xmlText: string, fileName: string) => Promise<void>;
   onClearAllData: () => Promise<void>;
@@ -218,6 +220,7 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
   persistenceError,
   auth,
   authBusy,
+  openFamilySignal = 0,
   onUpdateSettings,
   onImportGpxFile,
   onClearAllData,
@@ -232,6 +235,15 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
 }) => {
   const [section, setSection] = useState<ProfileSection>('overview');
   const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const lastHandledFamilySignalRef = useRef(0);
+
+  useEffect(() => {
+    if (openFamilySignal > 0 && openFamilySignal !== lastHandledFamilySignalRef.current) {
+      lastHandledFamilySignalRef.current = openFamilySignal;
+      setIsEditingProfile(false);
+      setSection('family');
+    }
+  }, [openFamilySignal]);
 
   useAndroidBackHandler(() => {
     if (isEditingProfile) {
@@ -267,6 +279,7 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({
         permissionStatus={family?.permissionStatus}
         lastPublishedAt={family?.lastPublishedAt ?? null}
         publisherError={family?.publisherError ?? null}
+        publisherRetrying={family?.publisherRetrying ?? false}
         initialView={family?.initialView}
         onCreateOrRenameGroup={family?.onCreateOrRenameGroup ?? (async () => null)}
         onSearchCandidate={family?.onSearchCandidate ?? (async () => undefined)}

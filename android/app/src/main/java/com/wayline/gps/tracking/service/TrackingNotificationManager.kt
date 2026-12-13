@@ -111,6 +111,15 @@ object TrackingNotificationStateFormatter {
             stopTarget = stopTarget
         )
     }
+
+    fun resolveNotificationType(state: TrackingNotificationState): String? {
+        return when {
+            state.isRouteRecording -> TrackingNotificationManager.NOTIFICATION_TYPE_TRACKING_ROUTE
+            state.isChatLiveSharing -> TrackingNotificationManager.NOTIFICATION_TYPE_LIVE_SHARE_CHAT
+            state.isFamilyLiveSharing -> TrackingNotificationManager.NOTIFICATION_TYPE_LIVE_SHARE_FAMILY
+            else -> null
+        }
+    }
 }
 
 /**
@@ -165,15 +174,35 @@ class TrackingNotificationManager(
 
         val spec = TrackingNotificationStateFormatter.format(state)
 
+        val notificationType = TrackingNotificationStateFormatter.resolveNotificationType(state)
+        val openRequestCode = when (notificationType) {
+            NOTIFICATION_TYPE_LIVE_SHARE_CHAT -> REQUEST_CODE_OPEN_CHAT
+            NOTIFICATION_TYPE_LIVE_SHARE_FAMILY -> REQUEST_CODE_OPEN_FAMILY
+            else -> REQUEST_CODE_OPEN_APP
+        }
+
         val launchIntent = Intent(appContext, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_LAUNCHER)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (notificationType != null) {
+                putExtra(EXTRA_NOTIFICATION_TYPE, notificationType)
+            }
         }
         val contentPendingIntent = PendingIntent.getActivity(
             appContext,
-            REQUEST_CODE_OPEN_APP,
+            openRequestCode,
             launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val deleteIntent = Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+            action = WaylineLocationForegroundService.ACTION_NOTIFICATION_DISMISSED
+        }
+        val deletePendingIntent = PendingIntent.getService(
+            appContext,
+            REQUEST_CODE_NOTIFICATION_DISMISSED,
+            deleteIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -189,6 +218,7 @@ class TrackingNotificationManager(
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(contentPendingIntent)
+            .setDeleteIntent(deletePendingIntent)
 
         when (spec.stopTarget) {
             TrackingNotificationStopTarget.STOP_ROUTE_TRACKING -> {
@@ -272,9 +302,16 @@ class TrackingNotificationManager(
     companion object {
         const val CHANNEL_ID = "wayline_tracking_active"
         const val NOTIFICATION_ID = 2401
+        const val EXTRA_NOTIFICATION_TYPE = "wayline_notification_type"
+        const val NOTIFICATION_TYPE_TRACKING_ROUTE = "tracking_route"
+        const val NOTIFICATION_TYPE_LIVE_SHARE_CHAT = "live_share_chat"
+        const val NOTIFICATION_TYPE_LIVE_SHARE_FAMILY = "live_share_family"
         private const val REQUEST_CODE_OPEN_APP = 24010
         private const val REQUEST_CODE_STOP_TRACKING = 24011
         private const val REQUEST_CODE_STOP_CHAT_LIVE_SHARING = 24012
+        private const val REQUEST_CODE_OPEN_CHAT = 24013
+        private const val REQUEST_CODE_OPEN_FAMILY = 24014
+        private const val REQUEST_CODE_NOTIFICATION_DISMISSED = 24015
         private val NOTIFICATION_ACCENT_COLOR = Color.parseColor("#2563EB")
     }
 }

@@ -22,7 +22,10 @@ data class LiveShareStatusSnapshot(
     val familyEnabled: Boolean = false,
     val familyPublishStage: String = PUBLISH_STAGE_IDLE,
     val familyLastPublishedAt: String? = null,
-    val familyError: String? = null
+    val familyError: String? = null,
+    val activeChatSessionIds: List<String> = emptyList(),
+    val chatRetrying: Boolean = false,
+    val familyRetrying: Boolean = false
 ) {
     fun toWireMap(): Map<String, Any?> = linkedMapOf(
         "gpsStage" to gpsStage,
@@ -31,15 +34,18 @@ data class LiveShareStatusSnapshot(
         "locationServicesEnabled" to locationServicesEnabled,
         "locationPrecision" to locationPrecision,
         "chatSessionCount" to chatSessionCount,
+        "activeChatSessionIds" to activeChatSessionIds,
         "chatPublishStage" to chatPublishStage,
         "chatLastPublishedAt" to chatLastPublishedAt,
         "chatError" to chatError,
+        "chatRetrying" to chatRetrying,
         "chatStoppedByUser" to chatStoppedByUser,
         "chatStoppedSessionIds" to chatStoppedSessionIds,
         "familyEnabled" to familyEnabled,
         "familyPublishStage" to familyPublishStage,
         "familyLastPublishedAt" to familyLastPublishedAt,
-        "familyError" to familyError
+        "familyError" to familyError,
+        "familyRetrying" to familyRetrying
     )
 
     companion object {
@@ -124,9 +130,11 @@ object NativeLiveShareStatusRegistry {
                 locationServicesEnabled = locationServicesEnabled,
                 locationPrecision = locationPrecision,
                 chatSessionCount = 0,
+                activeChatSessionIds = emptyList(),
                 chatPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE,
                 chatLastPublishedAt = null,
                 chatError = null,
+                chatRetrying = false,
                 chatStoppedByUser = chatStoppedByUser,
                 chatStoppedSessionIds = chatStoppedSessionIds
             )
@@ -159,7 +167,8 @@ object NativeLiveShareStatusRegistry {
                 familyEnabled = false,
                 familyPublishStage = LiveShareStatusSnapshot.PUBLISH_STAGE_IDLE,
                 familyLastPublishedAt = null,
-                familyError = null
+                familyError = null,
+                familyRetrying = false
             )
         }
     }

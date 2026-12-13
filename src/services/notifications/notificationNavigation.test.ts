@@ -19,6 +19,12 @@ test('other location-sharing notifications also open Chat', () => {
   assert.equal(getAndroidPushNotificationDestination({ type: 'location_ended' }), 'chat');
 });
 
+test('foreground tracking and live-sharing notification taps route to live, chat, and family', () => {
+  assert.equal(getAndroidPushNotificationDestination({ type: 'tracking_route' }), 'live');
+  assert.equal(getAndroidPushNotificationDestination({ type: 'live_share_chat' }), 'chat');
+  assert.equal(getAndroidPushNotificationDestination({ type: 'live_share_family' }), 'family');
+});
+
 test('unknown or empty notification payloads are ignored', () => {
   assert.equal(getAndroidPushNotificationDestination({ type: 'unknown' }), null);
   assert.equal(getAndroidPushNotificationDestination({}), null);

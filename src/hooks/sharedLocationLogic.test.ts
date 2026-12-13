@@ -233,6 +233,27 @@ test('deriveSharedLocationOverlayNotice distinguishes upload error, retrieval er
   assert.equal(uploadFailed.title, 'Could not upload your location');
   assert.match(uploadFailed.description, /publish_live_location · 42702/);
 
+  const uploadRetrying = deriveSharedLocationOverlayNotice({
+    isLoading: false,
+    isOwnLocationPaused: false,
+    permissionStatus: 'granted',
+    diagnostics: {
+      ...INITIAL_SHARED_LOCATION_DIAGNOSTICS,
+      gpsStage: 'active',
+      publishStage: 'failed',
+      publishRetrying: true,
+      publishError: {
+        message: 'Offline — live location updates will resume when connection returns.',
+        diagnosticTag: 'native · publish',
+      },
+      retrievalStage: 'empty',
+      hasCompletedInitialRead: true,
+    },
+  });
+  assert.equal(uploadRetrying.tone, 'error');
+  assert.equal(uploadRetrying.title, 'Retrying location upload');
+  assert.match(uploadRetrying.description, /Offline/);
+
   const readFailed = deriveSharedLocationOverlayNotice({
     isLoading: false,
     isOwnLocationPaused: false,

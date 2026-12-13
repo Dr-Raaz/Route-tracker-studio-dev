@@ -42,6 +42,7 @@ import {
 import {
   createSerializedAsyncQueue,
   ensureNativeShareLocationPermission,
+  mapNativeStartErrorToFamilyState,
   mapNativeStatusToFamilyState,
   resolveNativeSupabaseCredentials,
   shouldStartNativeFamilyLiveShare,
@@ -101,6 +102,7 @@ export interface UseFamilyResult {
   permissionStatus: GpsPermissionStatus;
   lastPublishedAt: string | null;
   publisherError: string | null;
+  publisherRetrying: boolean;
   viewer: FamilyViewerState;
   createOrRenameGroup: (name?: string) => Promise<FamilyGroup | null>;
   searchCandidate: (username: string) => Promise<void>;
@@ -145,6 +147,7 @@ export function useFamily(auth: AuthState): UseFamilyResult {
   const [webRetryRevision, setWebRetryRevision] = useState(0);
   const [lastPublishedAt, setLastPublishedAt] = useState<string | null>(null);
   const [publisherError, setPublisherError] = useState<string | null>(null);
+  const [publisherRetrying, setPublisherRetrying] = useState(false);
 
   // Parent live map viewer state
   const [viewedMemberUserId, setViewedMemberUserId] = useState<string | null>(null);
@@ -175,6 +178,9 @@ export function useFamily(auth: AuthState): UseFamilyResult {
   const nativeFamilyGenRef = useRef(0);
   const hasActiveFamilyShareRef = useRef(false);
   const nativeFamilyWasBlockedRef = useRef(false);
+  const activeUserIdRef = useRef<string | null>(null);
+  activeUserIdRef.current = activeUserId;
+  const lastRevocationRefreshAtRef = useRef(0);
 
   const refreshLists = useCallback(async () => {
     const client = supabaseClient;
@@ -216,6 +222,7 @@ export function useFamily(auth: AuthState): UseFamilyResult {
     nativeFamilyWasBlockedRef.current = false;
     setLastPublishedAt(null);
     setPublisherError(null);
+    setPublisherRetrying(false);
     setViewedMemberUserId(null);
     setSnapshot(null);
     setFetchedAtClientMs(null);
@@ -409,7 +416,7 @@ export function useFamily(auth: AuthState): UseFamilyResult {
 
     void listeners.register('liveShareStatusChanged', () =>
       WaylineTracking.addListener('liveShareStatusChanged', (snapshot) => {
-        if (!active) return;
+        if (!active || !activeUserIdRef.current) return;
         if (typeof snapshot.locationServicesEnabled === 'boolean') {
           setLocationServicesEnabled(snapshot.locationServicesEnabled);
         }
@@ -425,12 +432,23 @@ export function useFamily(auth: AuthState): UseFamilyResult {
           snapshot,
           hasActiveFamilyShare: true,
         });
-        setIsPublishing(mapped.publisherGpsStage !== 'permission_denied');
+        if (mapped.familyRevokedDetected) {
+          const now = Date.now();
+          if (now - lastRevocationRefreshAtRef.current >= 5000) {
+            lastRevocationRefreshAtRef.current = now;
+            void refreshLists().catch(() => undefined);
+          }
+        }
+        const terminalFailure =
+          mapped.familyRevokedDetected ||
+          (snapshot.gpsStage === 'signal_unavailable' && !snapshot.familyEnabled);
+        setIsPublishing(mapped.publisherGpsStage !== 'permission_denied' && !terminalFailure);
         setPublisherGpsStage(mapped.publisherGpsStage);
         if (mapped.lastPublishedAt) {
           setLastPublishedAt(mapped.lastPublishedAt);
         }
         setPublisherError(mapped.publisherError);
+        setPublisherRetrying(mapped.publisherRetrying);
       })
     );
 
@@ -438,50 +456,82 @@ export function useFamily(auth: AuthState): UseFamilyResult {
       active = false;
       void listeners.removeAll();
     };
-  }, []);
+  }, [refreshLists]);
 
-  // Refresh permissions, OS Location services, memberships, and native status when returning from OS Settings.
+  // Refresh permissions, OS Location services, memberships, and native status when returning from OS Settings or connectivity recovery.
   useEffect(() => {
     if (!eligible || !supabaseClient || !activeUserId) return;
     let active = true;
+    const expectedUid = activeUserId;
+    const expectedGen = generationRef.current;
+    const isStale = () =>
+      !active || activeUserIdRef.current !== expectedUid || generationRef.current !== expectedGen;
+
+    const syncNativeStatusSnapshot = () => {
+      void WaylineTracking.getLiveSharingStatus()
+        .then((snapshot) => {
+          if (isStale()) return;
+          if (typeof snapshot.locationServicesEnabled === 'boolean') {
+            setLocationServicesEnabled(snapshot.locationServicesEnabled);
+          }
+          if (hasActiveFamilyShareRef.current) {
+            const mapped = mapNativeStatusToFamilyState({
+              snapshot,
+              hasActiveFamilyShare: true,
+            });
+            const terminalFailure =
+              mapped.familyRevokedDetected ||
+              (snapshot.gpsStage === 'signal_unavailable' && !snapshot.familyEnabled);
+            setIsPublishing(mapped.publisherGpsStage !== 'permission_denied' && !terminalFailure);
+            setPublisherGpsStage(mapped.publisherGpsStage);
+            if (mapped.lastPublishedAt) {
+              setLastPublishedAt(mapped.lastPublishedAt);
+            }
+            setPublisherError(mapped.publisherError);
+            setPublisherRetrying(mapped.publisherRetrying);
+            if (mapped.familyRevokedDetected) {
+              const now = Date.now();
+              if (now - lastRevocationRefreshAtRef.current >= 5000) {
+                lastRevocationRefreshAtRef.current = now;
+                void refreshLists().catch(() => undefined);
+              }
+            }
+          }
+        })
+        .catch(() => undefined);
+    };
+
+    const handleAndroidOnline = () => {
+      if (isStale()) return;
+      if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+        syncNativeStatusSnapshot();
+        setNativeResumeVersion((value) => value + 1);
+      }
+      void refreshLists().catch(() => undefined);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleAndroidOnline);
+    }
+
     const unsubscribe = subscribeAppForegroundResume(() => {
-      if (!active) return;
+      if (isStale()) return;
       if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
         void WaylineTracking.checkPermissions()
           .then((nativePerm) => {
-            if (!active) return;
+            if (isStale()) return;
             setPermissionStatus(mapWaylinePermissionStatus(nativePerm));
             setLocationServicesEnabled(nativePerm.locationServicesEnabled);
             setNativeResumeVersion((value) => value + 1);
           })
           .catch(() => {
-            if (active) setNativeResumeVersion((value) => value + 1);
+            if (!isStale()) setNativeResumeVersion((value) => value + 1);
           });
-        void WaylineTracking.getLiveSharingStatus()
-          .then((snapshot) => {
-            if (!active) return;
-            if (typeof snapshot.locationServicesEnabled === 'boolean') {
-              setLocationServicesEnabled(snapshot.locationServicesEnabled);
-            }
-            if (hasActiveFamilyShareRef.current) {
-              const mapped = mapNativeStatusToFamilyState({
-                snapshot,
-                hasActiveFamilyShare: true,
-              });
-              setIsPublishing(mapped.publisherGpsStage !== 'permission_denied');
-              setPublisherGpsStage(mapped.publisherGpsStage);
-              if (mapped.lastPublishedAt) {
-                setLastPublishedAt(mapped.lastPublishedAt);
-              }
-              setPublisherError(mapped.publisherError);
-            }
-          })
-          .catch(() => undefined);
+        syncNativeStatusSnapshot();
       } else {
         void platformSharedLocationProvider
           .checkPermission()
           .then((status) => {
-            if (!active) return;
+            if (isStale()) return;
             const prev = permissionStatusRef.current;
             setPermissionStatus(status);
             if (
@@ -498,6 +548,9 @@ export function useFamily(auth: AuthState): UseFamilyResult {
 
     return () => {
       active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleAndroidOnline);
+      }
       unsubscribe();
     };
   }, [activeUserId, eligible, refreshLists]);
@@ -507,12 +560,20 @@ export function useFamily(auth: AuthState): UseFamilyResult {
     if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
       let active = true;
       const gen = ++nativeFamilyGenRef.current;
+      const expectedUid = activeUserId;
+      const expectedUserGen = generationRef.current;
+      const isStale = () =>
+        !active ||
+        gen !== nativeFamilyGenRef.current ||
+        activeUserIdRef.current !== expectedUid ||
+        generationRef.current !== expectedUserGen;
 
       if (!eligible || !supabaseClient || !activeUserId) {
         nativeFamilyWasBlockedRef.current = false;
         setIsPublishing(false);
         setPublisherGpsStage('idle');
         setPublisherError(null);
+        setPublisherRetrying(false);
         return () => {
           active = false;
         };
@@ -530,6 +591,7 @@ export function useFamily(auth: AuthState): UseFamilyResult {
         setIsPublishing(false);
         setPublisherGpsStage('idle');
         setPublisherError(null);
+        setPublisherRetrying(false);
         void nativeFamilyQueueRef.current.enqueue(async () => {
           if (gen !== nativeFamilyGenRef.current) return;
           await WaylineTracking.stopFamilyLiveSharing().catch(() => undefined);
@@ -541,15 +603,15 @@ export function useFamily(auth: AuthState): UseFamilyResult {
 
       void nativeFamilyQueueRef.current.enqueue(async () => {
         try {
-          if (!active || gen !== nativeFamilyGenRef.current) return;
+          if (isStale()) return;
 
           const existingStatus = await WaylineTracking.getLiveSharingStatus().catch(() => null);
-          if (!active || gen !== nativeFamilyGenRef.current) return;
+          if (isStale()) return;
 
           const perm = await ensureNativeShareLocationPermission(WaylineTracking);
-          if (!active || gen !== nativeFamilyGenRef.current) return;
+          if (isStale()) return;
           const permDetail = await WaylineTracking.checkPermissions().catch(() => null);
-          if (!active || gen !== nativeFamilyGenRef.current) return;
+          if (isStale()) return;
 
           const effectiveLocationServicesEnabled =
             permDetail?.locationServicesEnabled ??
@@ -561,10 +623,11 @@ export function useFamily(auth: AuthState): UseFamilyResult {
           if (!perm.granted) {
             nativeFamilyWasBlockedRef.current = true;
             await WaylineTracking.stopFamilyLiveSharing().catch(() => undefined);
-            if (!active || gen !== nativeFamilyGenRef.current) return;
+            if (isStale()) return;
             setIsPublishing(false);
             setPublisherGpsStage('permission_denied');
             setPublisherError('Location permission is needed to update your Family location.');
+            setPublisherRetrying(false);
             return;
           }
 
@@ -577,36 +640,21 @@ export function useFamily(auth: AuthState): UseFamilyResult {
           });
 
           if (shouldStart) {
-            setIsPublishing(true);
-            if (
-              !existingStatus ||
-              existingStatus.gpsStage === 'idle' ||
-              existingStatus.gpsStage === 'permission_denied'
-            ) {
-              setPublisherGpsStage(
-                effectiveLocationServicesEnabled ? 'acquiring' : 'location_services_disabled'
-              );
-              setPublisherError(
-                effectiveLocationServicesEnabled
-                  ? null
-                  : 'Device location services are turned off. Enable Location in system settings.'
-              );
-            }
-
             const authBundle = await resolveNativeSupabaseCredentials({
               client: supabaseClient!,
               plugin: WaylineTracking,
               supabaseUrl: import.meta.env.VITE_SUPABASE_URL,
               publishableKey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+              expectedUserId: expectedUid,
             });
-            if (!active || gen !== nativeFamilyGenRef.current) return;
+            if (isStale()) return;
 
             await WaylineTracking.startFamilyLiveSharing(authBundle);
-            if (!active || gen !== nativeFamilyGenRef.current) return;
+            if (isStale()) return;
           }
 
           const statusSnapshot = await WaylineTracking.getLiveSharingStatus().catch(() => existingStatus);
-          if (!active || gen !== nativeFamilyGenRef.current || !statusSnapshot) return;
+          if (isStale() || !statusSnapshot) return;
 
           if (typeof statusSnapshot.locationServicesEnabled === 'boolean') {
             setLocationServicesEnabled(statusSnapshot.locationServicesEnabled);
@@ -615,24 +663,41 @@ export function useFamily(auth: AuthState): UseFamilyResult {
             !perm.granted ||
             statusSnapshot.gpsStage === 'permission_denied' ||
             statusSnapshot.gpsStage === 'location_services_disabled' ||
+            statusSnapshot.gpsStage === 'signal_unavailable' ||
             !effectiveLocationServicesEnabled;
 
           const mapped = mapNativeStatusToFamilyState({
             snapshot: statusSnapshot,
             hasActiveFamilyShare: true,
           });
-          setIsPublishing(mapped.publisherGpsStage !== 'permission_denied');
+          const terminalFailure =
+            mapped.familyRevokedDetected ||
+            (statusSnapshot.gpsStage === 'signal_unavailable' && !statusSnapshot.familyEnabled);
+          setIsPublishing(mapped.publisherGpsStage !== 'permission_denied' && !terminalFailure);
           setPublisherGpsStage(mapped.publisherGpsStage);
           if (mapped.lastPublishedAt) {
             setLastPublishedAt(mapped.lastPublishedAt);
           }
           setPublisherError(mapped.publisherError);
+          setPublisherRetrying(mapped.publisherRetrying);
+          if (mapped.familyRevokedDetected) {
+            const now = Date.now();
+            if (now - lastRevocationRefreshAtRef.current >= 5000) {
+              lastRevocationRefreshAtRef.current = now;
+              void refreshLists().catch(() => undefined);
+            }
+          }
         } catch (err) {
-          if (!active || gen !== nativeFamilyGenRef.current) return;
+          if (isStale()) return;
           nativeFamilyWasBlockedRef.current = true;
-          setIsPublishing(false);
-          setPublisherGpsStage('signal_unavailable');
-          setPublisherError(toUserFacingFamilyError(err));
+          const mappedError = mapNativeStartErrorToFamilyState(err, toUserFacingFamilyError(err));
+          if (mappedError.permissionStatusUpdate) {
+            setPermissionStatus(mappedError.permissionStatusUpdate);
+          }
+          setIsPublishing(mappedError.isPublishing);
+          setPublisherGpsStage(mappedError.publisherGpsStage);
+          setPublisherError(mappedError.publisherError);
+          setPublisherRetrying(mappedError.publisherRetrying);
         }
       });
 
@@ -1300,6 +1365,7 @@ export function useFamily(auth: AuthState): UseFamilyResult {
     permissionStatus,
     lastPublishedAt,
     publisherError,
+    publisherRetrying,
     viewer: {
       viewedMemberUserId,
       viewedMember,
