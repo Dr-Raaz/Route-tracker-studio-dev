@@ -81,23 +81,40 @@ export function createNativeSampleDeliverer(
 
 
 function mapGeolocationPosition(pos: GeolocationPosition): GpsSample {
+  const validTimestamp =
+    Number.isFinite(pos.timestamp) && pos.timestamp > 0 ? pos.timestamp : null;
   return {
     latitude: pos.coords.latitude,
     longitude: pos.coords.longitude,
-    timestamp: pos.timestamp || Date.now(),
-    accuracy: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : 25,
+    timestamp: validTimestamp ?? Date.now(),
+    ...(validTimestamp !== null ? { capturedAt: validTimestamp } : {}),
+    accuracy:
+      Number.isFinite(pos.coords.accuracy) && pos.coords.accuracy >= 0
+        ? pos.coords.accuracy
+        : -1,
     altitude:
       pos.coords.altitude !== null && Number.isFinite(pos.coords.altitude)
         ? pos.coords.altitude
+        : null,
+    verticalAccuracy:
+      pos.coords.altitudeAccuracy !== null &&
+      Number.isFinite(pos.coords.altitudeAccuracy) &&
+      pos.coords.altitudeAccuracy >= 0
+        ? pos.coords.altitudeAccuracy
         : null,
     speed:
       pos.coords.speed !== null && Number.isFinite(pos.coords.speed) && pos.coords.speed >= 0
         ? pos.coords.speed
         : null,
     heading:
-      pos.coords.heading !== null && Number.isFinite(pos.coords.heading) && pos.coords.heading >= 0
+      pos.coords.heading !== null &&
+      Number.isFinite(pos.coords.heading) &&
+      pos.coords.heading >= 0 &&
+      pos.coords.heading <= 360
         ? pos.coords.heading
         : null,
+    provider: 'browser-geolocation',
+    source: 'gps',
   };
 }
 
@@ -207,29 +224,80 @@ export class BrowserGeolocationProvider implements GpsProvider {
 
 export const browserGeolocationProvider = new BrowserGeolocationProvider();
 
+function resolveFiniteNonNegative(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function resolveValidHeading(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 360
+    ? value
+    : null;
+}
+
 function mapNativePosition(position: {
   latitude: number;
   longitude: number;
   accuracy: number | null | undefined;
   altitude: number | null;
+  altitudeAccuracy?: number | null;
+  verticalAccuracy?: number | null;
   speed: number | null;
+  speedAccuracy?: number | null;
   bearing?: number | null;
+  bearingAccuracy?: number | null;
   heading?: number | null;
   time?: number | null;
+  elapsedRealtimeNanos?: number | null;
+  provider?: string | null;
+  source?: string | null;
+  isMock?: boolean | null;
+  isFromMockProvider?: boolean | null;
 }): GpsSample {
+  const validTime =
+    typeof position.time === 'number' && Number.isFinite(position.time) && position.time > 0
+      ? position.time
+      : null;
+  const verticalAccuracy =
+    resolveFiniteNonNegative(position.verticalAccuracy) ??
+    resolveFiniteNonNegative(position.altitudeAccuracy);
+  const speedAccuracy = resolveFiniteNonNegative(position.speedAccuracy);
+  const bearingAccuracy = resolveFiniteNonNegative(position.bearingAccuracy);
+  const elapsedRealtimeNanos = resolveFiniteNonNegative(position.elapsedRealtimeNanos);
+  const isMock =
+    typeof position.isMock === 'boolean'
+      ? position.isMock
+      : typeof position.isFromMockProvider === 'boolean'
+        ? position.isFromMockProvider
+        : undefined;
+
   return {
     latitude: position.latitude,
     longitude: position.longitude,
-    timestamp: Number.isFinite(position.time) && position.time! > 0 ? position.time! : Date.now(),
+    timestamp: validTime ?? Date.now(),
+    ...(validTime !== null ? { capturedAt: validTime } : {}),
     accuracy:
       typeof position.accuracy === 'number' && Number.isFinite(position.accuracy) && position.accuracy >= 0
         ? position.accuracy
-        : 25,
-    altitude: Number.isFinite(position.altitude) ? position.altitude : null,
-    speed: Number.isFinite(position.speed) && position.speed! >= 0 ? position.speed : null,
-    heading: Number.isFinite(position.bearing) && position.bearing! >= 0
-      ? position.bearing!
-      : Number.isFinite(position.heading) && position.heading! >= 0 ? position.heading! : null,
+        : -1,
+    altitude:
+      typeof position.altitude === 'number' && Number.isFinite(position.altitude)
+        ? position.altitude
+        : null,
+    verticalAccuracy,
+    speed: resolveFiniteNonNegative(position.speed),
+    ...(speedAccuracy !== null ? { speedAccuracy } : {}),
+    heading: resolveValidHeading(position.bearing) ?? resolveValidHeading(position.heading),
+    ...(bearingAccuracy !== null ? { bearingAccuracy } : {}),
+    ...(elapsedRealtimeNanos !== null ? { elapsedRealtimeNanos } : {}),
+    provider:
+      typeof position.provider === 'string' && position.provider.trim().length > 0
+        ? position.provider.trim()
+        : 'capacitor-native',
+    source:
+      typeof position.source === 'string' && position.source.trim().length > 0
+        ? position.source.trim()
+        : 'gps',
+    ...(isMock !== undefined ? { isMock } : {}),
   };
 }
 
@@ -312,6 +380,7 @@ export class CapacitorNativeGpsProvider implements GpsProvider {
         longitude: position.coords.longitude,
         accuracy: position.coords.accuracy,
         altitude: position.coords.altitude,
+        altitudeAccuracy: position.coords.altitudeAccuracy,
         speed: position.coords.speed,
         heading: position.coords.heading,
         time: position.timestamp,
@@ -386,6 +455,7 @@ export class CapacitorNativeGpsProvider implements GpsProvider {
             longitude: position.coords.longitude,
             accuracy: position.coords.accuracy,
             altitude: position.coords.altitude,
+            altitudeAccuracy: position.coords.altitudeAccuracy,
             speed: position.coords.speed,
             heading: position.coords.heading,
             time: position.timestamp,
@@ -566,6 +636,7 @@ async function defaultAndroidForegroundWatch(
             longitude: position.coords.longitude,
             accuracy: position.coords.accuracy,
             altitude: position.coords.altitude,
+            altitudeAccuracy: position.coords.altitudeAccuracy,
             speed: position.coords.speed,
             heading: position.coords.heading,
             time: position.timestamp,

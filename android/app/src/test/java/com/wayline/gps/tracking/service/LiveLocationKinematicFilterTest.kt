@@ -311,6 +311,75 @@ class LiveLocationKinematicFilterTest {
         scope.cancel()
     }
 
+    @Test
+    fun kinematicFilterPreservesRichGpsMetadataWithoutFalsifyingAccuracy() {
+        val filter = LiveLocationKinematicFilter()
+        val nowWall = 1_760_000_000_000L
+        val richFirst = NativeLocationMeasurement(
+            latitude = 59.9139,
+            longitude = 10.7522,
+            timestampMs = nowWall,
+            capturedAtMs = nowWall + 150L,
+            elapsedRealtimeNanos = 123_456_789_000L,
+            accuracyMeters = 14.5,
+            altitudeMeters = 22.0,
+            verticalAccuracyMeters = 3.2,
+            speedMps = 0.2,
+            speedAccuracyMps = 0.35,
+            bearingDegrees = 120.0,
+            bearingAccuracyDegrees = 6.5,
+            provider = "fused",
+            isMock = true
+        )
+        val firstValid = (LiveLocationSampleValidator.validateMeasurement(
+            richFirst,
+            nowWall + 500L,
+            richFirst.elapsedRealtimeNanos!!
+        ) as LiveLocationSampleValidator.ValidationResult.Valid).sample
+
+        val firstDecision = filter.evaluate(firstValid) as LiveLocationKinematicFilter.FilterDecision.Accept
+        assertEquals(14.5, firstDecision.sample.measurement.accuracyMeters, 0.0)
+        assertEquals(3.2, firstDecision.sample.measurement.verticalAccuracyMeters!!, 0.0)
+        assertEquals(0.35, firstDecision.sample.measurement.speedAccuracyMps!!, 0.0)
+        assertEquals(6.5, firstDecision.sample.measurement.bearingAccuracyDegrees!!, 0.0)
+        assertEquals(123_456_789_000L, firstDecision.sample.measurement.elapsedRealtimeNanos)
+        assertEquals(nowWall + 150L, firstDecision.sample.measurement.capturedAtMs)
+        assertEquals("fused", firstDecision.sample.measurement.provider)
+        assertTrue(firstDecision.sample.measurement.isMock)
+
+        val richMoving = richFirst.copy(
+            latitude = 59.9144,
+            longitude = 10.7530,
+            timestampMs = nowWall + 5_000L,
+            capturedAtMs = nowWall + 5_100L,
+            elapsedRealtimeNanos = 128_456_789_000L,
+            accuracyMeters = 9.0,
+            verticalAccuracyMeters = 2.4,
+            speedMps = 3.8,
+            speedAccuracyMps = 0.22,
+            bearingDegrees = 48.0,
+            bearingAccuracyDegrees = 4.1,
+            isMock = false
+        )
+        val secondValid = (LiveLocationSampleValidator.validateMeasurement(
+            richMoving,
+            nowWall + 5_500L,
+            richMoving.elapsedRealtimeNanos!!
+        ) as LiveLocationSampleValidator.ValidationResult.Valid).sample
+
+        val secondDecision = filter.evaluate(secondValid) as LiveLocationKinematicFilter.FilterDecision.Accept
+        assertEquals(59.9144, secondDecision.sample.measurement.latitude, 0.0)
+        assertEquals(10.7530, secondDecision.sample.measurement.longitude, 0.0)
+        assertEquals(9.0, secondDecision.sample.measurement.accuracyMeters, 0.0)
+        assertEquals(2.4, secondDecision.sample.measurement.verticalAccuracyMeters!!, 0.0)
+        assertEquals(0.22, secondDecision.sample.measurement.speedAccuracyMps!!, 0.0)
+        assertEquals(4.1, secondDecision.sample.measurement.bearingAccuracyDegrees!!, 0.0)
+        assertEquals(128_456_789_000L, secondDecision.sample.measurement.elapsedRealtimeNanos)
+        assertEquals(nowWall + 5_100L, secondDecision.sample.measurement.capturedAtMs)
+        assertEquals("fused", secondDecision.sample.measurement.provider)
+        assertFalse(secondDecision.sample.measurement.isMock)
+    }
+
     private fun validated(
         lat: Double,
         lng: Double,

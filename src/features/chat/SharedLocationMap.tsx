@@ -5,6 +5,7 @@ import {
   Map as MapLibreMap,
   Marker,
   setWorkerUrl,
+  type GeoJSONSource,
   type LngLatBoundsLike,
 } from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
@@ -40,6 +41,15 @@ import {
   type KeyedSmoothMarkerTarget,
   type SmoothMarkerFrame,
 } from '../../utils/markerMotion';
+import {
+  ACCURACY_FILL_PAINT,
+  ACCURACY_STROKE_PAINT,
+  DEFAULT_ACCURACY_STALE_AGE_MS,
+  computeAccuracyCircleRenderKey,
+  createAccuracyCirclesFeatureCollection,
+  resolveSharedParticipantAccuracyCircles,
+  type SharedAccuracyParticipantInput,
+} from '../map/accuracyVisualization';
 
 setWorkerUrl(maplibreWorkerUrl);
 
@@ -193,6 +203,10 @@ export function SharedLocationMap({
   const motionCoordinatorRef = useRef<SharedMarkerMotionCoordinator>(new SharedMarkerMotionCoordinator());
   const markerRafIdRef = useRef<number | null>(null);
   const latestTargetsRef = useRef<KeyedSmoothMarkerTarget[]>([]);
+  const latestAccuracyParticipantsRef = useRef<SharedAccuracyParticipantInput[]>([]);
+  const latestRenderedFramesRef = useRef<Map<string, SmoothMarkerFrame>>(new Map());
+  const lastAccuracyRenderKeyRef = useRef<string>('');
+  const accuracyExpiryTimerRef = useRef<number | null>(null);
   const autoFitCountRef = useRef(0);
   const userInteractedRef = useRef(false);
   const [tilesUnavailable, setTilesUnavailable] = useState(false);
@@ -223,6 +237,25 @@ export function SharedLocationMap({
   const hasSeededChatMessagesRef = useRef(false);
   const seenChatMessageIdsRef = useRef(new Set<string>());
 
+  const syncSharedAccuracyCircles = (
+    frames?: Map<string, SmoothMarkerFrame>
+  ) => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+    const accSrc = map.getSource('shared-accuracy-circles') as GeoJSONSource | undefined;
+    if (!accSrc) return;
+
+    const specs = resolveSharedParticipantAccuracyCircles({
+      participants: latestAccuracyParticipantsRef.current,
+      renderedCoordinates: frames ?? latestRenderedFramesRef.current,
+      nowMs: Date.now(),
+    });
+    const renderKey = computeAccuracyCircleRenderKey(specs);
+    if (renderKey === lastAccuracyRenderKeyRef.current) return;
+    accSrc.setData(createAccuracyCirclesFeatureCollection(specs));
+    lastAccuracyRenderKeyRef.current = renderKey;
+  };
+
   useEffect(() => {
     setPendingConfirm(null);
     autoFitCountRef.current = 0;
@@ -232,7 +265,19 @@ export function SharedLocationMap({
       window.cancelAnimationFrame(markerRafIdRef.current);
       markerRafIdRef.current = null;
     }
+    if (accuracyExpiryTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(accuracyExpiryTimerRef.current);
+      accuracyExpiryTimerRef.current = null;
+    }
     motionCoordinatorRef.current.resetAll();
+    latestAccuracyParticipantsRef.current = [];
+    latestRenderedFramesRef.current = new Map();
+    const map = mapRef.current;
+    if (map && map.isStyleLoaded()) {
+      const accSrc = map.getSource('shared-accuracy-circles') as GeoJSONSource | undefined;
+      accSrc?.setData(createAccuracyCirclesFeatureCollection([]));
+    }
+    lastAccuracyRenderKeyRef.current = 'empty';
   }, [session?.sessionId, familyMode?.peerUserId]);
 
   useEffect(() => {
@@ -360,6 +405,10 @@ export function SharedLocationMap({
         window.cancelAnimationFrame(markerRafIdRef.current);
         markerRafIdRef.current = null;
       }
+      if (accuracyExpiryTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(accuracyExpiryTimerRef.current);
+        accuracyExpiryTimerRef.current = null;
+      }
       motionCoordinatorRef.current.resetAll();
       markerHeadingElsRef.current.clear();
       window.cancelAnimationFrame(rafId);
@@ -386,6 +435,7 @@ export function SharedLocationMap({
   }, [theme]);
 
   const applySharedMarkerFrames = (frames: Map<string, SmoothMarkerFrame>) => {
+    latestRenderedFramesRef.current = frames;
     frames.forEach((frame, userId) => {
       const marker = markersRef.current.get(userId);
       if (marker) {
@@ -404,6 +454,7 @@ export function SharedLocationMap({
         }
       }
     });
+    syncSharedAccuracyCircles(frames);
   };
 
   useEffect(() => {
@@ -442,15 +493,17 @@ export function SharedLocationMap({
       }
     });
 
+    const accuracyParticipants: SharedAccuracyParticipantInput[] = [];
     const targets: KeyedSmoothMarkerTarget[] = validLocations.map((location) => {
       const parsedCaptured = Date.parse(location.capturedAt);
       const parsedUpdated = Date.parse(location.updatedAt);
-      const timestampMs =
+      const authoritativeTimestampMs =
         Number.isFinite(parsedCaptured) && parsedCaptured > 0
           ? parsedCaptured
           : Number.isFinite(parsedUpdated) && parsedUpdated > 0
             ? parsedUpdated
-            : Date.now();
+            : null;
+      const timestampMs = authoritativeTimestampMs ?? Date.now();
       const userPaused = familyMode
         ? location.userId !== currentUserId &&
           Boolean(familyMode.isLocationPaused ?? familyMode.classification.status === 'paused')
@@ -458,6 +511,20 @@ export function SharedLocationMap({
             (location.userId === currentUserId && isOwnLocationPaused) ||
               (session && pauseStates[`${session.sessionId}:${location.userId}`])
           );
+      const participantStatus =
+        familyMode && location.userId !== currentUserId
+          ? familyMode.classification.status
+          : null;
+      accuracyParticipants.push({
+        userId: location.userId,
+        isOwn: location.userId === currentUserId,
+        latitude: location.latitude,
+        longitude: location.longitude,
+        accuracyMeters: location.accuracyMeters,
+        timestampMs: authoritativeTimestampMs,
+        isPaused: userPaused,
+        status: participantStatus,
+      });
       return {
         userId: location.userId,
         latitude: location.latitude,
@@ -470,6 +537,32 @@ export function SharedLocationMap({
       };
     });
     latestTargetsRef.current = targets;
+    latestAccuracyParticipantsRef.current = accuracyParticipants;
+
+    if (accuracyExpiryTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(accuracyExpiryTimerRef.current);
+      accuracyExpiryTimerRef.current = null;
+    }
+    const wallNowMs = Date.now();
+    let earliestExpiryDelayMs: number | null = null;
+    for (const participant of accuracyParticipants) {
+      if (
+        !participant.isPaused &&
+        typeof participant.timestampMs === 'number' &&
+        participant.timestampMs > 0
+      ) {
+        const delayMs = participant.timestampMs + DEFAULT_ACCURACY_STALE_AGE_MS - wallNowMs;
+        if (delayMs > 0 && (earliestExpiryDelayMs === null || delayMs < earliestExpiryDelayMs)) {
+          earliestExpiryDelayMs = delayMs;
+        }
+      }
+    }
+    if (earliestExpiryDelayMs !== null && typeof window !== 'undefined') {
+      accuracyExpiryTimerRef.current = window.setTimeout(() => {
+        accuracyExpiryTimerRef.current = null;
+        syncSharedAccuracyCircles();
+      }, earliestExpiryDelayMs + 50);
+    }
 
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     motionCoordinatorRef.current.updateUsers(targets, nowMs);
@@ -581,14 +674,34 @@ export function SharedLocationMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const installRouteLayer = () => {
+    const installSharedOverlays = () => {
+      if (!map.getSource('shared-accuracy-circles')) {
+        map.addSource('shared-accuracy-circles', {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+        });
+        map.addLayer({
+          id: 'shared-accuracy-fill',
+          type: 'fill',
+          source: 'shared-accuracy-circles',
+          paint: ACCURACY_FILL_PAINT,
+        });
+        map.addLayer({
+          id: 'shared-accuracy-stroke',
+          type: 'line',
+          source: 'shared-accuracy-circles',
+          paint: ACCURACY_STROKE_PAINT,
+        });
+        lastAccuracyRenderKeyRef.current = 'empty';
+      }
       if (!map.getSource('shared-road-route')) {
         map.addSource('shared-road-route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
         map.addLayer({ id: 'shared-road-route-casing', type: 'line', source: 'shared-road-route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 8, 'line-opacity': 0.85 } });
         map.addLayer({ id: 'shared-road-route-line', type: 'line', source: 'shared-road-route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#2563eb', 'line-width': 5 } });
       }
+      syncSharedAccuracyCircles();
     };
-    if (map.isStyleLoaded()) installRouteLayer(); else map.once('load', installRouteLayer);
+    if (map.isStyleLoaded()) installSharedOverlays(); else map.once('load', installSharedOverlays);
   }, []);
 
   const ownLocation = locations.find((item) => item.userId === currentUserId);

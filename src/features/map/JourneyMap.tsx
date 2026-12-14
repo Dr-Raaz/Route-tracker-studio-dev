@@ -20,7 +20,6 @@ import type {
   GeoJsonFeatureCollection,
   GeoJsonLineStringGeometry,
   GeoJsonPointGeometry,
-  GeoJsonPolygonGeometry,
 } from '../../types/journey';
 import type { ThemeMode } from '../../types/settings';
 import { computeRouteBounds } from '../../utils/geo';
@@ -35,6 +34,14 @@ import {
   type SmoothMarkerMotionState,
   type SmoothMarkerTarget,
 } from '../../utils/markerMotion';
+import {
+  ACCURACY_FILL_PAINT,
+  ACCURACY_STROKE_PAINT,
+  DEFAULT_ACCURACY_STALE_AGE_MS,
+  computeAccuracyCircleRenderKey,
+  createAccuracyCirclesFeatureCollection,
+  resolveAccuracyCircleSpec,
+} from './accuracyVisualization';
 import { decideLiveCameraFollow } from './cameraFollow';
 
 setWorkerUrl(maplibreWorkerUrl);
@@ -168,44 +175,6 @@ function registerHeadingChevronImage(map: MapLibreMap): void {
   });
 }
 
-function createAccuracyPolygon(
-  coord: GeoCoordinate | null | undefined,
-  radiusMeters: number | null | undefined
-): GeoJsonFeatureCollection<GeoJsonPolygonGeometry> {
-  if (!coord || !radiusMeters || radiusMeters <= 0) {
-    return { type: 'FeatureCollection', features: [] };
-  }
-  const steps = 40;
-  const latRad = (coord.latitude * Math.PI) / 180;
-  const metersPerDegLat = 111132.954;
-  const metersPerDegLng = 111132.954 * Math.max(0.1, Math.cos(latRad));
-
-  const ring: [number, number][] = [];
-  for (let i = 0; i <= steps; i++) {
-    const angle = (i / steps) * Math.PI * 2;
-    const dx = Math.cos(angle) * radiusMeters;
-    const dy = Math.sin(angle) * radiusMeters;
-    ring.push([
-      coord.longitude + dx / metersPerDegLng,
-      coord.latitude + dy / metersPerDegLat,
-    ]);
-  }
-
-  return {
-    type: 'FeatureCollection',
-    features: [
-      {
-        type: 'Feature',
-        properties: {},
-        geometry: {
-          type: 'Polygon',
-          coordinates: [ring],
-        },
-      },
-    ],
-  };
-}
-
 const DEFAULT_CENTER: [number, number] = [-122.444, 37.805];
 const EMPTY_ROUTE_COORDINATES: [number, number][] = [];
 
@@ -253,6 +222,21 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
     const liveRafIdRef = useRef<number | null>(null);
     const latestLiveTargetRef = useRef<SmoothMarkerTarget | null>(null);
     const fallbackTimestampCoordRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
+    const authoritativeAccuracyRef = useRef<{
+      accuracyMeters: number | null | undefined;
+      timestampMs: number | null | undefined;
+      isSignalLost: boolean;
+    }>({
+      accuracyMeters: currentAccuracyMeters,
+      timestampMs: currentTimestampMs,
+      isSignalLost,
+    });
+    authoritativeAccuracyRef.current = {
+      accuracyMeters: currentAccuracyMeters,
+      timestampMs: currentTimestampMs,
+      isSignalLost,
+    };
+    const lastAccuracyRenderKeyRef = useRef<string>('');
 
     const onRouteClickRef = useRef(onRouteCoordinateClick);
     onRouteClickRef.current = onRouteCoordinateClick;
@@ -272,21 +256,55 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       liveRafIdRef.current = null;
     }, []);
 
+    const clearAccuracyCircle = useCallback(() => {
+      const map = mapRef.current;
+      if (!map || !mapLoadedRef.current) return;
+      if (lastAccuracyRenderKeyRef.current === 'empty') return;
+      const accSrc = map.getSource('accuracy-circle') as GeoJSONSource | undefined;
+      accSrc?.setData(createAccuracyCirclesFeatureCollection([]));
+      lastAccuracyRenderKeyRef.current = 'empty';
+    }, []);
+
+    const syncAccuracyCircle = useCallback(
+      (lat: number, lng: number) => {
+        const map = mapRef.current;
+        if (!map || !mapLoadedRef.current) return;
+        const auth = authoritativeAccuracyRef.current;
+        const spec =
+          modeRef.current === 'live'
+            ? resolveAccuracyCircleSpec({
+                latitude: lat,
+                longitude: lng,
+                accuracyMeters: auth.accuracyMeters,
+                timestampMs: auth.timestampMs,
+                nowMs: Date.now(),
+                isSignalLost: auth.isSignalLost,
+                role: 'self',
+              })
+            : null;
+        const renderKey = computeAccuracyCircleRenderKey([spec]);
+        if (renderKey === lastAccuracyRenderKeyRef.current) return;
+        const accSrc = map.getSource('accuracy-circle') as GeoJSONSource | undefined;
+        accSrc?.setData(createAccuracyCirclesFeatureCollection([spec]));
+        lastAccuracyRenderKeyRef.current = renderKey;
+      },
+      []
+    );
+
     const applyVisualFrame = useCallback((frame: SmoothMarkerFrame | null) => {
       const map = mapRef.current;
       if (!map || !mapLoadedRef.current) return;
       const currentSrc = map.getSource('current-point') as GeoJSONSource | undefined;
-      const accSrc = map.getSource('accuracy-circle') as GeoJSONSource | undefined;
 
       if (!frame) {
         currentSrc?.setData(createGeoJsonPoint(null));
-        accSrc?.setData(createAccuracyPolygon(null, null));
+        clearAccuracyCircle();
         return;
       }
 
       const coord = { latitude: frame.latitude, longitude: frame.longitude };
       currentSrc?.setData(createGeoJsonPoint(coord, frame.headingDegrees, frame.hasHeading));
-      accSrc?.setData(createAccuracyPolygon(coord, frame.accuracyMeters));
+      syncAccuracyCircle(frame.latitude, frame.longitude);
 
       const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const center = map.getCenter();
@@ -320,7 +338,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
           center: followAction.center,
         });
       }
-    }, []);
+    }, [clearAccuracyCircle, syncAccuracyCircle]);
 
     const fitBoundsInternal = useCallback(() => {
       const map = mapRef.current;
@@ -523,25 +541,20 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
           data: { type: 'FeatureCollection', features: [] },
         });
 
-        // GPS accuracy radius fill & stroke
+        lastAccuracyRenderKeyRef.current = 'empty';
+
+        // GPS accuracy radius fill & stroke (tiered good/fair/poor styling, visual cap applied)
         map.addLayer({
           id: 'accuracy-fill',
           type: 'fill',
           source: 'accuracy-circle',
-          paint: {
-            'fill-color': '#2563EB',
-            'fill-opacity': 0.12,
-          },
+          paint: ACCURACY_FILL_PAINT,
         });
         map.addLayer({
           id: 'accuracy-stroke',
           type: 'line',
           source: 'accuracy-circle',
-          paint: {
-            'line-color': '#3B82F6',
-            'line-width': 1.25,
-            'line-opacity': 0.4,
-          },
+          paint: ACCURACY_STROKE_PAINT,
         });
 
         // Reference route (full route behind playback or main route in details)
@@ -891,6 +904,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
           stopLiveAnimationLoop();
           motionStateRef.current = clearMarkerMotion();
           latestLiveTargetRef.current = null;
+          clearAccuracyCircle();
           if (mode === 'details') {
             applyVisualFrame(null);
           }
@@ -903,6 +917,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
           const { state: halted, frame } = stepMarkerMotion(motionStateRef.current, performance.now());
           motionStateRef.current = halted;
           applyVisualFrame(frame);
+          clearAccuracyCircle();
           return;
         }
 
@@ -973,8 +988,34 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       currentTimestampMs,
       isSignalLost,
       applyVisualFrame,
+      clearAccuracyCircle,
       stopLiveAnimationLoop,
     ]);
+
+    // Auto-clear accuracy visualization once an authoritative fix ages past DEFAULT_ACCURACY_STALE_AGE_MS
+    useEffect(() => {
+      if (
+        mode !== 'live' ||
+        isSignalLost ||
+        !currentCoordinate ||
+        typeof currentTimestampMs !== 'number' ||
+        !Number.isFinite(currentTimestampMs) ||
+        currentTimestampMs <= 0
+      ) {
+        return;
+      }
+      const remainingMs = currentTimestampMs + DEFAULT_ACCURACY_STALE_AGE_MS - Date.now();
+      if (remainingMs <= 0) {
+        clearAccuracyCircle();
+        return;
+      }
+      const timerId = window.setTimeout(() => {
+        clearAccuracyCircle();
+      }, remainingMs + 50);
+      return () => {
+        window.clearTimeout(timerId);
+      };
+    }, [mode, isSignalLost, currentCoordinate, currentTimestampMs, currentAccuracyMeters, clearAccuracyCircle]);
 
     // Smoothly pan to current marker when user explicitly re-enables Following mode
     useEffect(() => {

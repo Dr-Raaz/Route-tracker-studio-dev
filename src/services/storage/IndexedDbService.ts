@@ -135,7 +135,15 @@ function sameSample(a: GpsSample, b: GpsSample): boolean {
     a.accuracy === b.accuracy &&
     a.altitude === b.altitude &&
     a.speed === b.speed &&
-    a.heading === b.heading
+    a.heading === b.heading &&
+    (a.capturedAt ?? undefined) === (b.capturedAt ?? undefined) &&
+    (a.elapsedRealtimeNanos ?? undefined) === (b.elapsedRealtimeNanos ?? undefined) &&
+    (a.verticalAccuracy ?? undefined) === (b.verticalAccuracy ?? undefined) &&
+    (a.speedAccuracy ?? undefined) === (b.speedAccuracy ?? undefined) &&
+    (a.bearingAccuracy ?? undefined) === (b.bearingAccuracy ?? undefined) &&
+    (a.provider ?? undefined) === (b.provider ?? undefined) &&
+    (a.source ?? undefined) === (b.source ?? undefined) &&
+    (a.isMock ?? undefined) === (b.isMock ?? undefined)
   );
 }
 

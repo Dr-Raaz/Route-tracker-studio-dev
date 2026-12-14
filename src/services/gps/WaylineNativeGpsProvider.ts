@@ -106,20 +106,26 @@ async function defaultInitialPositionFetcher(): Promise<GpsSample> {
     maximumAge: 0,
     enableLocationFallback: true,
   });
+  const validTimestamp =
+    Number.isFinite(position.timestamp) && position.timestamp > 0 ? position.timestamp : null;
   return {
     latitude: position.coords.latitude,
     longitude: position.coords.longitude,
-    timestamp:
-      Number.isFinite(position.timestamp) && position.timestamp > 0
-        ? position.timestamp
-        : Date.now(),
+    timestamp: validTimestamp ?? Date.now(),
+    ...(validTimestamp !== null ? { capturedAt: validTimestamp } : {}),
     accuracy:
       Number.isFinite(position.coords.accuracy) && position.coords.accuracy >= 0
         ? position.coords.accuracy
-        : 9999,
+        : -1,
     altitude:
       position.coords.altitude !== null && Number.isFinite(position.coords.altitude)
         ? position.coords.altitude
+        : null,
+    verticalAccuracy:
+      typeof position.coords.altitudeAccuracy === 'number' &&
+      Number.isFinite(position.coords.altitudeAccuracy) &&
+      position.coords.altitudeAccuracy >= 0
+        ? position.coords.altitudeAccuracy
         : null,
     speed:
       position.coords.speed !== null &&
@@ -130,9 +136,12 @@ async function defaultInitialPositionFetcher(): Promise<GpsSample> {
     heading:
       position.coords.heading !== null &&
       Number.isFinite(position.coords.heading) &&
-      position.coords.heading >= 0
+      position.coords.heading >= 0 &&
+      position.coords.heading <= 360
         ? position.coords.heading
         : null,
+    provider: 'fused',
+    source: 'gps',
   };
 }
 

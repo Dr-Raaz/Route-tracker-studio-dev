@@ -2,10 +2,18 @@ export interface GpsSample {
   latitude: number;
   longitude: number;
   timestamp: number; // Unix epoch ms
-  accuracy: number; // meters
+  accuracy: number; // meters (-1 when unavailable)
   altitude: number | null;
   speed: number | null; // m/s
   heading: number | null; // degrees 0..360
+  capturedAt?: number; // Original capture epoch ms when reported separately
+  elapsedRealtimeNanos?: number | null;
+  verticalAccuracy?: number | null; // meters
+  speedAccuracy?: number | null; // m/s
+  bearingAccuracy?: number | null; // degrees
+  provider?: string;
+  source?: string;
+  isMock?: boolean;
 }
 
 export type GpsPermissionStatus =

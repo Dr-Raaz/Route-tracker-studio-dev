@@ -435,12 +435,17 @@ export function normalizeWaylineError(error: unknown, now = Date.now()): GpsErro
     : { code, message, timestamp: now };
 }
 
+function finiteNonNegativeOrNull(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 export function mapWaylineSampleToGpsSample(sample: WaylinePersistedSample): GpsSample {
   return {
     latitude: sample.latitude,
     longitude: sample.longitude,
     timestamp: sample.timestamp,
-    accuracy: Number.isFinite(sample.accuracy) ? sample.accuracy : -1,
+    accuracy:
+      Number.isFinite(sample.accuracy) && sample.accuracy >= 0 ? sample.accuracy : -1,
     altitude:
       sample.altitude !== null && Number.isFinite(sample.altitude) ? sample.altitude : null,
     speed:
@@ -454,6 +459,30 @@ export function mapWaylineSampleToGpsSample(sample: WaylinePersistedSample): Gps
       sample.bearing <= 360
         ? sample.bearing
         : null,
+    ...(typeof sample.capturedAt === 'number' &&
+    Number.isFinite(sample.capturedAt) &&
+    sample.capturedAt > 0
+      ? { capturedAt: sample.capturedAt }
+      : {}),
+    ...(sample.elapsedRealtimeNanos !== undefined
+      ? { elapsedRealtimeNanos: finiteNonNegativeOrNull(sample.elapsedRealtimeNanos) }
+      : {}),
+    ...(sample.verticalAccuracy !== undefined
+      ? { verticalAccuracy: finiteNonNegativeOrNull(sample.verticalAccuracy) }
+      : {}),
+    ...(sample.speedAccuracy !== undefined
+      ? { speedAccuracy: finiteNonNegativeOrNull(sample.speedAccuracy) }
+      : {}),
+    ...(sample.bearingAccuracy !== undefined
+      ? { bearingAccuracy: finiteNonNegativeOrNull(sample.bearingAccuracy) }
+      : {}),
+    ...(typeof sample.provider === 'string' && sample.provider.trim().length > 0
+      ? { provider: sample.provider.trim() }
+      : {}),
+    ...(typeof sample.source === 'string' && sample.source.trim().length > 0
+      ? { source: sample.source.trim() }
+      : {}),
+    ...(typeof sample.isMock === 'boolean' ? { isMock: sample.isMock } : {}),
   };
 }
 
