@@ -2,13 +2,6 @@
 name: Build Android debug and signed release APK
 
 on:
-  push:
-    branches:
-      - android-apk-test-v2
-      - feat/native-background-live-sharing
-      - feat/map-performance-optimization
-      - feature/fcm-push-notifications
-      - feature/push-notification-privacy-icon
   workflow_dispatch:
 
 permissions:
