@@ -42,6 +42,14 @@ import {
   type SmoothMarkerFrame,
 } from '../../utils/markerMotion';
 import {
+  clearFamilyMarkerSource,
+  ensureFamilyLabelBadgeImages,
+  FAMILY_MARKERS_SOURCE_ID,
+  installFamilyMarkerLayers,
+  reconcileFamilyMarkerSource,
+  resolveFamilyMarkerDescriptors,
+} from './familyMapMarkers';
+import {
   ACCURACY_FILL_PAINT,
   ACCURACY_STROKE_PAINT,
   DEFAULT_ACCURACY_STALE_AGE_MS,
@@ -195,6 +203,13 @@ export function SharedLocationMap({
   renderChatContent,
   onChatPopupOpenChange,
 }: SharedLocationMapProps) {
+  const isFamilyMode = Boolean(familyMode);
+  const isFamilyModeRef = useRef(isFamilyMode);
+  isFamilyModeRef.current = isFamilyMode;
+  const familyModeRef = useRef(familyMode);
+  familyModeRef.current = familyMode;
+  const currentUserIdRef = useRef(currentUserId);
+  currentUserIdRef.current = currentUserId;
   const mapElementRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<Map<string, Marker>>(new Map());
@@ -202,6 +217,9 @@ export function SharedLocationMap({
   const motionCoordinatorRef = useRef<SharedMarkerMotionCoordinator>(new SharedMarkerMotionCoordinator());
   const markerRafIdRef = useRef<number | null>(null);
   const latestTargetsRef = useRef<KeyedSmoothMarkerTarget[]>([]);
+  const latestValidLocationsRef = useRef<LiveLocation[]>([]);
+  const latestFamilyFramesRef = useRef<Map<string, SmoothMarkerFrame>>(new Map());
+  const lastFamilyMarkersRenderKeyRef = useRef<string>('empty');
   const latestAccuracyParticipantsRef = useRef<SharedAccuracyParticipantInput[]>([]);
   const lastAccuracyRenderKeyRef = useRef<string>('');
   const accuracyExpiryTimerRef = useRef<number | null>(null);
@@ -235,9 +253,54 @@ export function SharedLocationMap({
   const hasSeededChatMessagesRef = useRef(false);
   const seenChatMessageIdsRef = useRef(new Set<string>());
 
+  const syncFamilyLocationMarkers = (frames?: ReadonlyMap<string, SmoothMarkerFrame>) => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const activeFamilyMode = familyModeRef.current;
+    if (!activeFamilyMode) {
+      if (lastFamilyMarkersRenderKeyRef.current !== 'empty') {
+        clearFamilyMarkerSource(map);
+        lastFamilyMarkersRenderKeyRef.current = 'empty';
+      }
+      return;
+    }
+
+    let source = map.getSource(FAMILY_MARKERS_SOURCE_ID) as GeoJSONSource | undefined;
+    if (!source) {
+      if (!map.isStyleLoaded()) return;
+      installFamilyMarkerLayers(map);
+      lastFamilyMarkersRenderKeyRef.current = 'empty';
+      source = map.getSource(FAMILY_MARKERS_SOURCE_ID) as GeoJSONSource | undefined;
+      if (!source) return;
+    }
+
+    const resolvedFrames = frames ?? latestFamilyFramesRef.current;
+    const peerLabel =
+      activeFamilyMode.peerDisplayName || `@${activeFamilyMode.peerUsername || 'member'}`;
+    const isPeerPaused = Boolean(
+      activeFamilyMode.isLocationPaused ?? activeFamilyMode.classification.status === 'paused'
+    );
+    const descriptors = resolveFamilyMarkerDescriptors({
+      locations: latestValidLocationsRef.current,
+      frames: resolvedFrames,
+      currentUserId: currentUserIdRef.current,
+      peerUserId: activeFamilyMode.peerUserId,
+      peerLabel,
+      isPeerPaused,
+    });
+    ensureFamilyLabelBadgeImages(map, descriptors);
+    const { nextRenderKey } = reconcileFamilyMarkerSource({
+      source,
+      previousRenderKey: lastFamilyMarkersRenderKeyRef.current,
+      descriptors,
+    });
+    lastFamilyMarkersRenderKeyRef.current = nextRenderKey;
+  };
+
   const syncSharedAccuracyCircles = () => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map) return;
     const accSrc = map.getSource('shared-accuracy-circles') as GeoJSONSource | undefined;
     if (!accSrc) return;
 
@@ -267,9 +330,13 @@ export function SharedLocationMap({
       accuracyExpiryTimerRef.current = null;
     }
     motionCoordinatorRef.current.resetAll();
+    latestValidLocationsRef.current = [];
+    latestFamilyFramesRef.current = new Map();
+    lastFamilyMarkersRenderKeyRef.current = 'empty';
     latestAccuracyParticipantsRef.current = [];
     const map = mapRef.current;
-    if (map && map.isStyleLoaded()) {
+    if (map) {
+      clearFamilyMarkerSource(map);
       const accSrc = map.getSource('shared-accuracy-circles') as GeoJSONSource | undefined;
       const { nextRenderKey } = reconcileAccuracyCircleSource({
         source: accSrc,
@@ -373,6 +440,7 @@ export function SharedLocationMap({
       },
     });
     mapRef.current = map;
+    (container as HTMLDivElement & { __maplibreMap?: MapLibreMap }).__maplibreMap = map;
     map.once('load', () => {
       map.resize();
     });
@@ -412,11 +480,15 @@ export function SharedLocationMap({
         accuracyExpiryTimerRef.current = null;
       }
       motionCoordinatorRef.current.resetAll();
+      latestValidLocationsRef.current = [];
+      latestFamilyFramesRef.current = new Map();
+      lastFamilyMarkersRenderKeyRef.current = 'empty';
       markerHeadingElsRef.current.clear();
       window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       markersRef.current.forEach((marker) => marker.remove());
       markersRef.current.clear();
+      delete (container as HTMLDivElement & { __maplibreMap?: MapLibreMap }).__maplibreMap;
       map.remove();
       mapRef.current = null;
     };
@@ -437,6 +509,12 @@ export function SharedLocationMap({
   }, [theme]);
 
   const applySharedMarkerFrames = (frames: Map<string, SmoothMarkerFrame>) => {
+    if (isFamilyModeRef.current) {
+      latestFamilyFramesRef.current = new Map(frames);
+      syncFamilyLocationMarkers(frames);
+      return;
+    }
+
     frames.forEach((frame, userId) => {
       const marker = markersRef.current.get(userId);
       if (marker) {
@@ -480,18 +558,39 @@ export function SharedLocationMap({
     const map = mapRef.current;
     if (!map) return;
 
-    const validLocations = locations.filter((location) =>
+    const rawValidLocations = locations.filter((location) =>
       isValidCoordinatePair(location.latitude, location.longitude)
     );
-    const visibleIds = new Set(validLocations.map((location) => location.userId));
-    markersRef.current.forEach((marker, userId) => {
-      if (!visibleIds.has(userId)) {
-        marker.remove();
-        markersRef.current.delete(userId);
-        markerHeadingElsRef.current.delete(userId);
-        motionCoordinatorRef.current.removeUser(userId);
+    let validLocations = rawValidLocations;
+
+    if (isFamilyMode) {
+      if (markersRef.current.size > 0) {
+        markersRef.current.forEach((marker) => marker.remove());
+        markersRef.current.clear();
+        markerHeadingElsRef.current.clear();
       }
-    });
+      const allowedFamilyIds = new Set<string>();
+      if (currentUserId) allowedFamilyIds.add(currentUserId);
+      if (familyMode?.peerUserId) allowedFamilyIds.add(familyMode.peerUserId);
+      validLocations = rawValidLocations.filter((location) => {
+        const keep = allowedFamilyIds.has(location.userId);
+        if (!keep) {
+          motionCoordinatorRef.current.removeUser(location.userId);
+        }
+        return keep;
+      });
+    } else {
+      const visibleIds = new Set(validLocations.map((location) => location.userId));
+      markersRef.current.forEach((marker, userId) => {
+        if (!visibleIds.has(userId)) {
+          marker.remove();
+          markersRef.current.delete(userId);
+          markerHeadingElsRef.current.delete(userId);
+          motionCoordinatorRef.current.removeUser(userId);
+        }
+      });
+    }
+    latestValidLocationsRef.current = validLocations;
 
     const accuracyParticipants: SharedAccuracyParticipantInput[] = [];
     const targets: KeyedSmoothMarkerTarget[] = validLocations.map((location) => {
@@ -569,59 +668,59 @@ export function SharedLocationMap({
     motionCoordinatorRef.current.updateUsers(targets, nowMs);
     const initialStep = motionCoordinatorRef.current.stepAll(nowMs);
 
-    const currentOwn = validLocations.find((item) => item.userId === currentUserId);
-    const currentPeer = validLocations.find((item) => item.userId !== currentUserId);
-    const offsets = computeOverlappingMarkerOffsets(currentOwn, currentPeer);
+    if (!isFamilyMode) {
+      const currentOwn = validLocations.find((item) => item.userId === currentUserId);
+      const currentPeer = validLocations.find((item) => item.userId !== currentUserId);
+      const offsets = computeOverlappingMarkerOffsets(currentOwn, currentPeer);
 
-    validLocations.forEach((location) => {
-      const own = location.userId === currentUserId;
-      const peerLabel = familyMode
-        ? familyMode.peerDisplayName || `@${familyMode.peerUsername}`
-        : session?.peerDisplayName || `@${session?.peerUsername ?? 'peer'}`;
-      const labelText = own ? 'You' : peerLabel;
-      const offset = own ? offsets.own : offsets.peer;
-      const frame = initialStep.frames.get(location.userId);
-      const initialLng = frame ? frame.longitude : location.longitude;
-      const initialLat = frame ? frame.latitude : location.latitude;
+      validLocations.forEach((location) => {
+        const own = location.userId === currentUserId;
+        const peerLabel = session?.peerDisplayName || `@${session?.peerUsername ?? 'peer'}`;
+        const labelText = own ? 'You' : peerLabel;
+        const offset = own ? offsets.own : offsets.peer;
+        const frame = initialStep.frames.get(location.userId);
+        const initialLng = frame ? frame.longitude : location.longitude;
+        const initialLat = frame ? frame.latitude : location.latitude;
 
-      let marker = markersRef.current.get(location.userId);
-      if (!marker) {
-        const element = document.createElement('div');
-        element.className = 'w-6 h-6 flex items-center justify-center pointer-events-none relative';
-        element.dataset.testid = own ? 'shared-map-marker-own' : 'shared-map-marker-peer';
+        let marker = markersRef.current.get(location.userId);
+        if (!marker) {
+          const element = document.createElement('div');
+          element.className = 'w-6 h-6 flex items-center justify-center pointer-events-none relative';
+          element.dataset.testid = own ? 'shared-map-marker-own' : 'shared-map-marker-peer';
 
-        const headingRing = document.createElement('div');
-        headingRing.dataset.role = 'marker-heading';
-        headingRing.className = 'absolute inset-0 flex items-start justify-center transition-opacity duration-150';
-        headingRing.style.opacity = '0';
-        const arrow = document.createElement('div');
-        arrow.className = `w-0 h-0 -mt-2 border-l-[5px] border-r-[5px] border-b-[8px] border-l-transparent border-r-transparent ${own ? 'border-b-blue-600' : 'border-b-emerald-500'} drop-shadow`;
-        headingRing.appendChild(arrow);
+          const headingRing = document.createElement('div');
+          headingRing.dataset.role = 'marker-heading';
+          headingRing.className = 'absolute inset-0 flex items-start justify-center transition-opacity duration-150';
+          headingRing.style.opacity = '0';
+          const arrow = document.createElement('div');
+          arrow.className = `w-0 h-0 -mt-2 border-l-[5px] border-r-[5px] border-b-[8px] border-l-transparent border-r-transparent ${own ? 'border-b-blue-600' : 'border-b-emerald-500'} drop-shadow`;
+          headingRing.appendChild(arrow);
 
-        const pin = document.createElement('div');
-        pin.className = `w-5 h-5 rounded-full border-[3px] border-white shadow-lg relative z-[1] ${own ? 'bg-blue-600' : 'bg-emerald-500'}`;
-        const label = document.createElement('span');
-        label.className = 'absolute top-full mt-1 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-lg text-[11px] font-semibold text-white bg-slate-950/85 whitespace-nowrap shadow-md';
-        label.dataset.role = 'marker-label';
-        label.textContent = labelText;
-        element.append(headingRing, pin, label);
-        marker = new Marker({ element, anchor: 'center', offset })
-          .setLngLat([initialLng, initialLat])
-          .addTo(map);
-        marker.getElement().style.zIndex = own ? '2' : '1';
-        markersRef.current.set(location.userId, marker);
-        markerHeadingElsRef.current.set(location.userId, headingRing);
-      } else {
-        const labelEl = marker.getElement().querySelector('[data-role="marker-label"]');
-        if (labelEl && labelEl.textContent !== labelText) {
-          labelEl.textContent = labelText;
+          const pin = document.createElement('div');
+          pin.className = `w-5 h-5 rounded-full border-[3px] border-white shadow-lg relative z-[1] ${own ? 'bg-blue-600' : 'bg-emerald-500'}`;
+          const label = document.createElement('span');
+          label.className = 'absolute top-full mt-1 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-lg text-[11px] font-semibold text-white bg-slate-950/85 whitespace-nowrap shadow-md';
+          label.dataset.role = 'marker-label';
+          label.textContent = labelText;
+          element.append(headingRing, pin, label);
+          marker = new Marker({ element, anchor: 'center', offset })
+            .setLngLat([initialLng, initialLat])
+            .addTo(map);
+          marker.getElement().style.zIndex = own ? '2' : '1';
+          markersRef.current.set(location.userId, marker);
+          markerHeadingElsRef.current.set(location.userId, headingRing);
+        } else {
+          const labelEl = marker.getElement().querySelector('[data-role="marker-label"]');
+          if (labelEl && labelEl.textContent !== labelText) {
+            labelEl.textContent = labelText;
+          }
+          const markerOffset = marker.getOffset();
+          if (hasSharedMarkerOffsetChanged(markerOffset, offset)) {
+            marker.setOffset(offset);
+          }
         }
-        const markerOffset = marker.getOffset();
-        if (hasSharedMarkerOffsetChanged(markerOffset, offset)) {
-          marker.setOffset(offset);
-        }
-      }
-    });
+      });
+    }
 
     applySharedMarkerFrames(initialStep.frames);
 
@@ -663,7 +762,9 @@ export function SharedLocationMap({
     familyMode?.classification.status,
     familyMode?.isLocationPaused,
     familyMode?.peerDisplayName,
+    familyMode?.peerUserId,
     familyMode?.peerUsername,
+    isFamilyMode,
     isOwnLocationPaused,
     locations,
     pauseStates,
@@ -700,9 +801,23 @@ export function SharedLocationMap({
         map.addLayer({ id: 'shared-road-route-casing', type: 'line', source: 'shared-road-route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 8, 'line-opacity': 0.85 } });
         map.addLayer({ id: 'shared-road-route-line', type: 'line', source: 'shared-road-route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#2563eb', 'line-width': 5 } });
       }
+      if (isFamilyModeRef.current) {
+        installFamilyMarkerLayers(map);
+        lastFamilyMarkersRenderKeyRef.current = 'empty';
+      }
       syncSharedAccuracyCircles();
+      syncFamilyLocationMarkers();
     };
-    if (map.isStyleLoaded()) installSharedOverlays(); else map.once('load', installSharedOverlays);
+    if (map.isStyleLoaded()) {
+      installSharedOverlays();
+    } else {
+      map.once('style.load', installSharedOverlays);
+      map.once('load', installSharedOverlays);
+    }
+    return () => {
+      map.off('style.load', installSharedOverlays);
+      map.off('load', installSharedOverlays);
+    };
   }, []);
 
   const ownLocation = locations.find((item) => item.userId === currentUserId);
