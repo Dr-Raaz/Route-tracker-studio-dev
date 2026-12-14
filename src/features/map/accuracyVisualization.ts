@@ -2,6 +2,11 @@ import type {
   GeoJsonFeatureCollection,
   GeoJsonPolygonGeometry,
 } from '../../types/journey';
+import {
+  LIVE_GPS_FUTURE_TOLERANCE_MS,
+  LIVE_GPS_MAX_ACCURACY_METERS,
+  LIVE_GPS_MAX_AGE_MS,
+} from '../../utils/liveGpsValidation';
 
 export type AccuracyTier = 'good' | 'fair' | 'poor';
 export type AccuracyParticipantRole = 'self' | 'own' | 'peer';
@@ -10,7 +15,7 @@ export type AccuracyParticipantRole = 'self' | 'own' | 'peer';
  * Matches LIVE_GPS_MAX_ACCURACY_METERS and Android LocationSampleMapper.UNKNOWN_ACCURACY_METERS (9999)
  * exclusion: measurements strictly worse than 5,000 m or unknown sentinel are never drawn as valid fixes.
  */
-export const MAX_VALID_ACCURACY_METERS = 5_000;
+export const MAX_VALID_ACCURACY_METERS = LIVE_GPS_MAX_ACCURACY_METERS;
 
 /**
  * Visual safeguard capping enormous valid accuracies (e.g., kilometer-wide cell-tower fixes)
@@ -19,7 +24,10 @@ export const MAX_VALID_ACCURACY_METERS = 5_000;
 export const MAX_DISPLAY_ACCURACY_METERS = 250;
 
 /** Fixes older than 2 minutes without a fresh update are treated as stale and stop showing a live uncertainty ring. */
-export const DEFAULT_ACCURACY_STALE_AGE_MS = 120_000;
+export const DEFAULT_ACCURACY_STALE_AGE_MS = LIVE_GPS_MAX_AGE_MS;
+
+/** Matches live-GPS future clock-skew tolerance (+30 seconds). */
+export const DEFAULT_ACCURACY_FUTURE_TOLERANCE_MS = LIVE_GPS_FUTURE_TOLERANCE_MS;
 
 export interface AccuracyTierStyle {
   fillColor: string;
@@ -61,9 +69,10 @@ export interface ResolveAccuracyCircleInput {
   latitude: number | null | undefined;
   longitude: number | null | undefined;
   accuracyMeters: number | null | undefined;
-  timestampMs?: number | null;
+  timestampMs: number | null | undefined;
   nowMs?: number;
   maxAgeMs?: number;
+  maxFutureToleranceMs?: number;
   isSignalLost?: boolean;
   isPaused?: boolean;
   status?: string | null;
@@ -101,7 +110,8 @@ export function isValidAccuracyMeasurement(accuracyMeters: number | null | undef
 
 /**
  * Pure resolution of a GPS accuracy visualization spec from authoritative fix state.
- * Never mutates the caller's raw accuracy or coordinates.
+ * Requires a valid, finite, positive timestamp within the accepted freshness window
+ * and never mutates raw accuracy or coordinates.
  */
 export function resolveAccuracyCircleSpec(
   input: ResolveAccuracyCircleInput
@@ -132,15 +142,21 @@ export function resolveAccuracyCircleSpec(
     return null;
   }
 
-  if (input.timestampMs !== null && input.timestampMs !== undefined) {
-    if (!Number.isFinite(input.timestampMs) || input.timestampMs <= 0) {
-      return null;
-    }
-    const nowMs = input.nowMs ?? Date.now();
-    const maxAgeMs = input.maxAgeMs ?? DEFAULT_ACCURACY_STALE_AGE_MS;
-    if (nowMs - input.timestampMs > maxAgeMs) {
-      return null;
-    }
+  if (
+    typeof input.timestampMs !== 'number' ||
+    !Number.isFinite(input.timestampMs) ||
+    input.timestampMs <= 0
+  ) {
+    return null;
+  }
+
+  const nowMs = input.nowMs ?? Date.now();
+  const maxAgeMs = input.maxAgeMs ?? DEFAULT_ACCURACY_STALE_AGE_MS;
+  const maxFutureToleranceMs =
+    input.maxFutureToleranceMs ?? DEFAULT_ACCURACY_FUTURE_TOLERANCE_MS;
+  const ageMs = nowMs - input.timestampMs;
+  if (ageMs > maxAgeMs || ageMs < -maxFutureToleranceMs) {
+    return null;
   }
 
   const reportedAccuracyMeters = input.accuracyMeters;
@@ -210,8 +226,8 @@ export function createAccuracyCirclesFeatureCollection(
 }
 
 /**
- * Produces a stable dirty-check key so stationary ticks and settled animations do
- * not rebuild or upload identical GeoJSON accuracy polygons on every frame.
+ * Produces a stable dirty-check key so unchanged authoritative state and cleared states
+ * do not rebuild or upload identical GeoJSON accuracy polygons redundantly.
  */
 export function computeAccuracyCircleRenderKey(
   specs: readonly (ResolvedAccuracyCircleSpec | null | undefined)[]
@@ -224,6 +240,52 @@ export function computeAccuracyCircleRenderKey(
         `${spec.role}:${spec.userId ?? ''}:${spec.latitude.toFixed(6)},${spec.longitude.toFixed(6)}:${spec.renderedRadiusMeters.toFixed(1)}:${spec.tier}:${spec.isCapped ? 1 : 0}`
     )
     .join('|');
+}
+
+export interface GeoJsonPolygonSourceLike {
+  setData(data: GeoJsonFeatureCollection<GeoJsonPolygonGeometry>): void;
+}
+
+export function reconcileAccuracyCircleSource(params: {
+  source: GeoJsonPolygonSourceLike | undefined;
+  previousRenderKey: string;
+  specs: readonly (ResolvedAccuracyCircleSpec | null | undefined)[];
+}): { nextRenderKey: string; updated: boolean } {
+  if (!params.source) {
+    return { nextRenderKey: params.previousRenderKey, updated: false };
+  }
+  const nextRenderKey = computeAccuracyCircleRenderKey(params.specs);
+  if (nextRenderKey === params.previousRenderKey) {
+    return { nextRenderKey, updated: false };
+  }
+  params.source.setData(createAccuracyCirclesFeatureCollection(params.specs));
+  return { nextRenderKey, updated: true };
+}
+
+export function resolveJourneyAccuracyCircleSpec(params: {
+  mode: 'live' | 'details' | 'playback';
+  coordinate: { latitude: number; longitude: number } | null | undefined;
+  accuracyMeters: number | null | undefined;
+  timestampMs: number | null | undefined;
+  isSignalLost?: boolean;
+  nowMs?: number;
+  maxAgeMs?: number;
+  maxFutureToleranceMs?: number;
+}): ResolvedAccuracyCircleSpec | null {
+  if (params.mode !== 'live' || !params.coordinate) {
+    return null;
+  }
+  return resolveAccuracyCircleSpec({
+    latitude: params.coordinate.latitude,
+    longitude: params.coordinate.longitude,
+    accuracyMeters: params.accuracyMeters,
+    timestampMs: params.timestampMs,
+    nowMs: params.nowMs,
+    maxAgeMs: params.maxAgeMs,
+    maxFutureToleranceMs: params.maxFutureToleranceMs,
+    isSignalLost: params.isSignalLost,
+    role: 'self',
+  });
 }
 
 export const ACCURACY_FILL_PAINT = {
@@ -301,23 +363,27 @@ export interface SharedAccuracyParticipantInput {
   status?: string | null;
 }
 
+/**
+ * Resolves independent accuracy circles strictly anchored at each participant's
+ * authoritative GPS measurement coordinates (never interpolated display frames).
+ */
 export function resolveSharedParticipantAccuracyCircles(params: {
   participants: readonly SharedAccuracyParticipantInput[];
-  renderedCoordinates?: ReadonlyMap<string, { latitude: number; longitude: number }>;
   nowMs?: number;
   maxAgeMs?: number;
+  maxFutureToleranceMs?: number;
 }): ResolvedAccuracyCircleSpec[] {
   const nowMs = params.nowMs ?? Date.now();
   const specs: ResolvedAccuracyCircleSpec[] = [];
   for (const participant of params.participants) {
-    const rendered = params.renderedCoordinates?.get(participant.userId);
     const spec = resolveAccuracyCircleSpec({
-      latitude: rendered?.latitude ?? participant.latitude,
-      longitude: rendered?.longitude ?? participant.longitude,
+      latitude: participant.latitude,
+      longitude: participant.longitude,
       accuracyMeters: participant.accuracyMeters,
       timestampMs: participant.timestampMs,
       nowMs,
       maxAgeMs: params.maxAgeMs,
+      maxFutureToleranceMs: params.maxFutureToleranceMs,
       isPaused: participant.isPaused,
       status: participant.status,
       role: participant.isOwn ? 'own' : 'peer',
@@ -329,4 +395,3 @@ export function resolveSharedParticipantAccuracyCircles(params: {
   }
   return specs;
 }
-

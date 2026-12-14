@@ -45,8 +45,7 @@ import {
   ACCURACY_FILL_PAINT,
   ACCURACY_STROKE_PAINT,
   DEFAULT_ACCURACY_STALE_AGE_MS,
-  computeAccuracyCircleRenderKey,
-  createAccuracyCirclesFeatureCollection,
+  reconcileAccuracyCircleSource,
   resolveSharedParticipantAccuracyCircles,
   type SharedAccuracyParticipantInput,
 } from '../map/accuracyVisualization';
@@ -204,7 +203,6 @@ export function SharedLocationMap({
   const markerRafIdRef = useRef<number | null>(null);
   const latestTargetsRef = useRef<KeyedSmoothMarkerTarget[]>([]);
   const latestAccuracyParticipantsRef = useRef<SharedAccuracyParticipantInput[]>([]);
-  const latestRenderedFramesRef = useRef<Map<string, SmoothMarkerFrame>>(new Map());
   const lastAccuracyRenderKeyRef = useRef<string>('');
   const accuracyExpiryTimerRef = useRef<number | null>(null);
   const autoFitCountRef = useRef(0);
@@ -237,9 +235,7 @@ export function SharedLocationMap({
   const hasSeededChatMessagesRef = useRef(false);
   const seenChatMessageIdsRef = useRef(new Set<string>());
 
-  const syncSharedAccuracyCircles = (
-    frames?: Map<string, SmoothMarkerFrame>
-  ) => {
+  const syncSharedAccuracyCircles = () => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
     const accSrc = map.getSource('shared-accuracy-circles') as GeoJSONSource | undefined;
@@ -247,13 +243,14 @@ export function SharedLocationMap({
 
     const specs = resolveSharedParticipantAccuracyCircles({
       participants: latestAccuracyParticipantsRef.current,
-      renderedCoordinates: frames ?? latestRenderedFramesRef.current,
       nowMs: Date.now(),
     });
-    const renderKey = computeAccuracyCircleRenderKey(specs);
-    if (renderKey === lastAccuracyRenderKeyRef.current) return;
-    accSrc.setData(createAccuracyCirclesFeatureCollection(specs));
-    lastAccuracyRenderKeyRef.current = renderKey;
+    const { nextRenderKey } = reconcileAccuracyCircleSource({
+      source: accSrc,
+      previousRenderKey: lastAccuracyRenderKeyRef.current,
+      specs,
+    });
+    lastAccuracyRenderKeyRef.current = nextRenderKey;
   };
 
   useEffect(() => {
@@ -271,13 +268,18 @@ export function SharedLocationMap({
     }
     motionCoordinatorRef.current.resetAll();
     latestAccuracyParticipantsRef.current = [];
-    latestRenderedFramesRef.current = new Map();
     const map = mapRef.current;
     if (map && map.isStyleLoaded()) {
       const accSrc = map.getSource('shared-accuracy-circles') as GeoJSONSource | undefined;
-      accSrc?.setData(createAccuracyCirclesFeatureCollection([]));
+      const { nextRenderKey } = reconcileAccuracyCircleSource({
+        source: accSrc,
+        previousRenderKey: lastAccuracyRenderKeyRef.current,
+        specs: [],
+      });
+      lastAccuracyRenderKeyRef.current = nextRenderKey;
+    } else {
+      lastAccuracyRenderKeyRef.current = 'empty';
     }
-    lastAccuracyRenderKeyRef.current = 'empty';
   }, [session?.sessionId, familyMode?.peerUserId]);
 
   useEffect(() => {
@@ -435,7 +437,6 @@ export function SharedLocationMap({
   }, [theme]);
 
   const applySharedMarkerFrames = (frames: Map<string, SmoothMarkerFrame>) => {
-    latestRenderedFramesRef.current = frames;
     frames.forEach((frame, userId) => {
       const marker = markersRef.current.get(userId);
       if (marker) {
@@ -454,7 +455,6 @@ export function SharedLocationMap({
         }
       }
     });
-    syncSharedAccuracyCircles(frames);
   };
 
   useEffect(() => {
@@ -538,6 +538,7 @@ export function SharedLocationMap({
     });
     latestTargetsRef.current = targets;
     latestAccuracyParticipantsRef.current = accuracyParticipants;
+    syncSharedAccuracyCircles();
 
     if (accuracyExpiryTimerRef.current !== null && typeof window !== 'undefined') {
       window.clearTimeout(accuracyExpiryTimerRef.current);

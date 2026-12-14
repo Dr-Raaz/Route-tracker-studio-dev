@@ -38,9 +38,8 @@ import {
   ACCURACY_FILL_PAINT,
   ACCURACY_STROKE_PAINT,
   DEFAULT_ACCURACY_STALE_AGE_MS,
-  computeAccuracyCircleRenderKey,
-  createAccuracyCirclesFeatureCollection,
-  resolveAccuracyCircleSpec,
+  reconcileAccuracyCircleSource,
+  resolveJourneyAccuracyCircleSpec,
 } from './accuracyVisualization';
 import { decideLiveCameraFollow } from './cameraFollow';
 
@@ -223,15 +222,18 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
     const latestLiveTargetRef = useRef<SmoothMarkerTarget | null>(null);
     const fallbackTimestampCoordRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
     const authoritativeAccuracyRef = useRef<{
+      coordinate: GeoCoordinate | null | undefined;
       accuracyMeters: number | null | undefined;
       timestampMs: number | null | undefined;
       isSignalLost: boolean;
     }>({
+      coordinate: currentCoordinate,
       accuracyMeters: currentAccuracyMeters,
       timestampMs: currentTimestampMs,
       isSignalLost,
     });
     authoritativeAccuracyRef.current = {
+      coordinate: currentCoordinate,
       accuracyMeters: currentAccuracyMeters,
       timestampMs: currentTimestampMs,
       isSignalLost,
@@ -256,40 +258,26 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       liveRafIdRef.current = null;
     }, []);
 
-    const clearAccuracyCircle = useCallback(() => {
+    const syncAuthoritativeAccuracyCircle = useCallback(() => {
       const map = mapRef.current;
       if (!map || !mapLoadedRef.current) return;
-      if (lastAccuracyRenderKeyRef.current === 'empty') return;
+      const auth = authoritativeAccuracyRef.current;
+      const spec = resolveJourneyAccuracyCircleSpec({
+        mode: modeRef.current,
+        coordinate: auth.coordinate,
+        accuracyMeters: auth.accuracyMeters,
+        timestampMs: auth.timestampMs,
+        isSignalLost: auth.isSignalLost,
+        nowMs: Date.now(),
+      });
       const accSrc = map.getSource('accuracy-circle') as GeoJSONSource | undefined;
-      accSrc?.setData(createAccuracyCirclesFeatureCollection([]));
-      lastAccuracyRenderKeyRef.current = 'empty';
+      const { nextRenderKey } = reconcileAccuracyCircleSource({
+        source: accSrc,
+        previousRenderKey: lastAccuracyRenderKeyRef.current,
+        specs: [spec],
+      });
+      lastAccuracyRenderKeyRef.current = nextRenderKey;
     }, []);
-
-    const syncAccuracyCircle = useCallback(
-      (lat: number, lng: number) => {
-        const map = mapRef.current;
-        if (!map || !mapLoadedRef.current) return;
-        const auth = authoritativeAccuracyRef.current;
-        const spec =
-          modeRef.current === 'live'
-            ? resolveAccuracyCircleSpec({
-                latitude: lat,
-                longitude: lng,
-                accuracyMeters: auth.accuracyMeters,
-                timestampMs: auth.timestampMs,
-                nowMs: Date.now(),
-                isSignalLost: auth.isSignalLost,
-                role: 'self',
-              })
-            : null;
-        const renderKey = computeAccuracyCircleRenderKey([spec]);
-        if (renderKey === lastAccuracyRenderKeyRef.current) return;
-        const accSrc = map.getSource('accuracy-circle') as GeoJSONSource | undefined;
-        accSrc?.setData(createAccuracyCirclesFeatureCollection([spec]));
-        lastAccuracyRenderKeyRef.current = renderKey;
-      },
-      []
-    );
 
     const applyVisualFrame = useCallback((frame: SmoothMarkerFrame | null) => {
       const map = mapRef.current;
@@ -298,13 +286,11 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
 
       if (!frame) {
         currentSrc?.setData(createGeoJsonPoint(null));
-        clearAccuracyCircle();
         return;
       }
 
       const coord = { latitude: frame.latitude, longitude: frame.longitude };
       currentSrc?.setData(createGeoJsonPoint(coord, frame.headingDegrees, frame.hasHeading));
-      syncAccuracyCircle(frame.latitude, frame.longitude);
 
       const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const center = map.getCenter();
@@ -338,7 +324,7 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
           center: followAction.center,
         });
       }
-    }, [clearAccuracyCircle, syncAccuracyCircle]);
+    }, []);
 
     const fitBoundsInternal = useCallback(() => {
       const map = mapRef.current;
@@ -904,7 +890,6 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
           stopLiveAnimationLoop();
           motionStateRef.current = clearMarkerMotion();
           latestLiveTargetRef.current = null;
-          clearAccuracyCircle();
           if (mode === 'details') {
             applyVisualFrame(null);
           }
@@ -917,7 +902,6 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
           const { state: halted, frame } = stepMarkerMotion(motionStateRef.current, performance.now());
           motionStateRef.current = halted;
           applyVisualFrame(frame);
-          clearAccuracyCircle();
           return;
         }
 
@@ -988,34 +972,70 @@ export const JourneyMap = memo(forwardRef<JourneyMapHandle, JourneyMapProps>(
       currentTimestampMs,
       isSignalLost,
       applyVisualFrame,
-      clearAccuracyCircle,
       stopLiveAnimationLoop,
     ]);
 
-    // Auto-clear accuracy visualization once an authoritative fix ages past DEFAULT_ACCURACY_STALE_AGE_MS
+    // Sync authoritative accuracy circle strictly from authoritative GPS fix state (decoupled from 60 Hz marker RAF)
     useEffect(() => {
-      if (
-        mode !== 'live' ||
-        isSignalLost ||
-        !currentCoordinate ||
-        typeof currentTimestampMs !== 'number' ||
-        !Number.isFinite(currentTimestampMs) ||
-        currentTimestampMs <= 0
-      ) {
-        return;
-      }
-      const remainingMs = currentTimestampMs + DEFAULT_ACCURACY_STALE_AGE_MS - Date.now();
-      if (remainingMs <= 0) {
-        clearAccuracyCircle();
-        return;
-      }
-      const timerId = window.setTimeout(() => {
-        clearAccuracyCircle();
-      }, remainingMs + 50);
-      return () => {
-        window.clearTimeout(timerId);
+      const map = mapRef.current;
+      if (!map) return;
+
+      let cancelled = false;
+      const runSync = () => {
+        if (cancelled || !mapLoadedRef.current) return;
+        syncAuthoritativeAccuracyCircle();
       };
-    }, [mode, isSignalLost, currentCoordinate, currentTimestampMs, currentAccuracyMeters, clearAccuracyCircle]);
+
+      let timerId: number | null = null;
+      if (
+        mode === 'live' &&
+        !isSignalLost &&
+        currentCoordinate &&
+        typeof currentTimestampMs === 'number' &&
+        Number.isFinite(currentTimestampMs) &&
+        currentTimestampMs > 0 &&
+        typeof window !== 'undefined'
+      ) {
+        const remainingMs = currentTimestampMs + DEFAULT_ACCURACY_STALE_AGE_MS - Date.now();
+        if (remainingMs > 0) {
+          timerId = window.setTimeout(() => {
+            timerId = null;
+            runSync();
+          }, remainingMs + 50);
+        }
+      }
+
+      if (mapLoadedRef.current) {
+        runSync();
+        return () => {
+          cancelled = true;
+          if (timerId !== null && typeof window !== 'undefined') {
+            window.clearTimeout(timerId);
+          }
+        };
+      }
+
+      let waitingForLoad = true;
+      const handleLoad = () => {
+        waitingForLoad = false;
+        runSync();
+      };
+      map.once('load', handleLoad);
+      return () => {
+        cancelled = true;
+        if (waitingForLoad) map.off('load', handleLoad);
+        if (timerId !== null && typeof window !== 'undefined') {
+          window.clearTimeout(timerId);
+        }
+      };
+    }, [
+      mode,
+      isSignalLost,
+      currentCoordinate,
+      currentTimestampMs,
+      currentAccuracyMeters,
+      syncAuthoritativeAccuracyCircle,
+    ]);
 
     // Smoothly pan to current marker when user explicitly re-enables Following mode
     useEffect(() => {
