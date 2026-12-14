@@ -1,9 +1,6 @@
 name: Run Android Room instrumented tests
 
 on:
-  push:
-    branches:
-      - android-apk-test-v2
   workflow_dispatch:
 
 permissions:
