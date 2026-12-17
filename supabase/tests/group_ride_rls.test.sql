@@ -4,7 +4,7 @@ set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(51);
+select plan(76);
 
 -- Seed 21 verified users with profiles (leader + 20 candidate riders),
 -- plus 1 verified user without profile, 1 unverified user, and 1 outsider stranger.
@@ -83,7 +83,7 @@ select is(
   '8: group_ride_participants no longer has invitation_id column'
 );
 
--- 9-14: Anon access blocked on tables & RPCs
+-- 9-17: Anon access blocked on tables, RPCs, and helper functions
 set local role anon;
 select throws_ok($$select * from public.group_rides$$, '42501', null, '9: anon cannot read group_rides');
 select throws_ok($$select * from public.group_ride_participants$$, '42501', null, '10: anon cannot read group_ride_participants');
@@ -91,33 +91,57 @@ select throws_ok($$select * from public.group_ride_location_latest$$, '42501', n
 select throws_ok($$select * from public.create_group_ride('Anon Ride', 'motorcycle', null, null)$$, '42501', null, '12: anon cannot create_group_ride');
 select throws_ok($$select * from public.list_my_group_rides()$$, '42501', null, '13: anon cannot list_my_group_rides');
 select throws_ok($$select * from public.start_group_ride('99999999-9999-4999-8999-999999999999')$$, '42501', null, '14: anon cannot start_group_ride');
+select throws_ok($$select public._group_ride_rls_is_active_participant('99999999-9999-4999-8999-999999999999')$$, '42501', null, '15: anon cannot execute _group_ride_rls_is_active_participant');
+select throws_ok($$select public._group_ride_rls_can_read_locations('99999999-9999-4999-8999-999999999999')$$, '42501', null, '16: anon cannot execute _group_ride_rls_can_read_locations');
+select throws_ok($$select public._group_ride_is_active_participant('99999999-9999-4999-8999-999999999999', '70000000-0000-4000-8000-000000000001')$$, '42501', null, '17: anon cannot execute private two-argument membership helper');
 
--- 15-17: Unverified & profile-less authenticated users rejected
+-- 18-20: Unverified & profile-less authenticated users rejected
 set local role authenticated;
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000092';
-select throws_ok($$select * from public.create_group_ride('Unverified Ride', 'car', null, null)$$, '42501', null, '15: unverified user cannot create_group_ride');
-select throws_ok($$select * from public.list_my_group_rides()$$, '42501', null, '16: unverified user cannot list_my_group_rides');
+select throws_ok($$select * from public.create_group_ride('Unverified Ride', 'car', null, null)$$, '42501', null, '18: unverified user cannot create_group_ride');
+select throws_ok($$select * from public.list_my_group_rides()$$, '42501', null, '19: unverified user cannot list_my_group_rides');
 
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000091';
-select throws_ok($$select * from public.create_group_ride('No Profile Ride', 'car', null, null)$$, '42501', null, '17: profile-less user cannot create_group_ride');
+select throws_ok($$select * from public.create_group_ride('No Profile Ride', 'car', null, null)$$, '42501', null, '20: profile-less user cannot create_group_ride');
 
--- 18-20: Direct authenticated client table reads/writes denied by privilege lockdown
+-- 21-30: Direct authenticated client table access denied & helper privilege isolation
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000001';
-select throws_ok($$select * from public.group_ride_location_latest$$, '42501', null, '18: authenticated user cannot select group_ride_location_latest directly by default');
-select throws_ok($$insert into public.group_rides (name, transport_category, owner_user_id, leader_user_id) values ('Bypass', 'car', '70000000-0000-4000-8000-000000000001', '70000000-0000-4000-8000-000000000001')$$, '42501', null, '19: authenticated user cannot insert group_rides directly');
-select throws_ok($$insert into public.group_ride_participants (ride_id, user_id, role, transport_category) values ('99999999-9999-4999-8999-999999999999', '70000000-0000-4000-8000-000000000001', 'rider', 'car')$$, '42501', null, '20: authenticated user cannot insert group_ride_participants directly');
+select throws_ok($$select * from public.group_rides$$, '42501', null, '21: authenticated user cannot select group_rides directly by default');
+select throws_ok($$select * from public.group_ride_participants$$, '42501', null, '22: authenticated user cannot select group_ride_participants directly by default');
+select throws_ok($$select * from public.group_ride_events$$, '42501', null, '23: authenticated user cannot select group_ride_events directly by default');
+select throws_ok($$select * from public.group_ride_location_latest$$, '42501', null, '24: authenticated user cannot select group_ride_location_latest directly by default');
+select throws_ok($$insert into public.group_rides (name, transport_category, owner_user_id, leader_user_id) values ('Bypass', 'car', '70000000-0000-4000-8000-000000000001', '70000000-0000-4000-8000-000000000001')$$, '42501', null, '25: authenticated user cannot insert group_rides directly');
+select throws_ok($$insert into public.group_ride_participants (ride_id, user_id, role, transport_category) values ('99999999-9999-4999-8999-999999999999', '70000000-0000-4000-8000-000000000001', 'rider', 'car')$$, '42501', null, '26: authenticated user cannot insert group_ride_participants directly');
+select ok(
+  pg_catalog.has_function_privilege('authenticated', 'public._group_ride_rls_is_active_participant(uuid)', 'EXECUTE'),
+  '27: authenticated has EXECUTE privilege on _group_ride_rls_is_active_participant'
+);
+select ok(
+  pg_catalog.has_function_privilege('authenticated', 'public._group_ride_rls_can_read_locations(uuid)', 'EXECUTE'),
+  '28: authenticated has EXECUTE privilege on _group_ride_rls_can_read_locations'
+);
+select ok(
+  not pg_catalog.has_function_privilege('authenticated', 'public._group_ride_is_active_participant(uuid, uuid)', 'EXECUTE'),
+  '29: authenticated does not have EXECUTE privilege on private two-argument _group_ride_is_active_participant'
+);
+select throws_ok(
+  $$select public._group_ride_is_active_participant('99999999-9999-4999-8999-999999999999', '70000000-0000-4000-8000-000000000002')$$,
+  '42501', null,
+  '30: authenticated user cannot call private two-argument helper to inspect arbitrary membership'
+);
 
 -- Temp holder for generated ride IDs
 set local role postgres;
 create temp table gr_test_ctx (
   ride_id uuid,
+  handoff_ride_id uuid,
   stranger_ride_id uuid,
   cancel_ride_id uuid
 );
 grant select, insert, update on table gr_test_ctx to authenticated;
 insert into gr_test_ctx (ride_id) values (null);
 
--- 21-23: Ride creation -> creator becomes leader, lobby state, restricted joining policy, 20 cap
+-- 31-33: Ride creation -> creator becomes leader, lobby state, restricted joining policy, 20 cap
 set local role authenticated;
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000001';
 
@@ -129,91 +153,113 @@ set ride_id = (
 select is(
   (select status || ':' || joining_policy || ':' || max_participants::text from public.list_my_group_rides() where ride_id = (select ride_id from gr_test_ctx)),
   'lobby:restricted:20',
-  '21: ride created in lobby status with restricted joining policy and cap 20'
+  '31: ride created in lobby status with restricted joining policy and cap 20'
 );
 
 select is(
   (select leader_user_id from public.list_my_group_rides() where ride_id = (select ride_id from gr_test_ctx)),
   '70000000-0000-4000-8000-000000000001'::uuid,
-  '22: creator automatically becomes ride leader'
+  '32: creator automatically becomes ride leader'
 );
 
 select is(
   (select pg_catalog.jsonb_array_length(participants) from public.list_my_group_rides() where ride_id = (select ride_id from gr_test_ctx)),
   1,
-  '23: newly created lobby has exactly 1 active participant (leader)'
+  '33: newly created lobby has exactly 1 active participant (leader)'
 );
 
 -- Seed Rider 2 and Rider 3 as active participants inside the primary test ride via privileged role
--- (new friend/group joining RPCs belong to the upcoming phase).
+-- (leader User 1 remains active in ride_id).
 set local role postgres;
 insert into public.group_ride_participants (ride_id, user_id, role, transport_category, status, readiness)
 values
   ((select ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000002', 'rider', 'motorcycle', 'active', 'waiting'),
   ((select ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000003', 'rider', 'motorcycle', 'active', 'waiting');
 
--- 24-27: Non-participant & non-leader access controls
+-- 34-37: Non-participant & non-leader access controls
 set local role authenticated;
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000090';
 
 select throws_ok(
   $$select * from public.get_group_ride_details((select ride_id from gr_test_ctx))$$,
   '42501', null,
-  '24: non-participant cannot inspect ride details'
+  '34: non-participant cannot inspect ride details'
 );
 
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000002';
 select throws_ok(
   $$select * from public.update_group_ride_roles((select ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000003', null, false)$$,
   '42501', null,
-  '25: non-leader cannot assign sweep'
+  '35: non-leader cannot assign sweep'
 );
 select throws_ok(
   $$select * from public.start_group_ride((select ride_id from gr_test_ctx))$$,
   '42501', null,
-  '26: non-leader cannot start ride'
+  '36: non-leader cannot start ride'
 );
 
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000001';
 select throws_ok(
   $$select * from public.update_group_ride_roles((select ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000090', null, false)$$,
   '23514', null,
-  '27: non-participant cannot be assigned as sweep'
+  '37: non-participant cannot be assigned as sweep'
 );
 
--- 28-32: Sweep assignment, leadership transfer, orphan-leader prevention, readiness
+-- 38-39: Sweep assignment & orphan-leader prevention on primary ride (leader stays active)
 select is(
   (select sweep_user_id from public.update_group_ride_roles((select ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000002', null, false)),
   '70000000-0000-4000-8000-000000000002'::uuid,
-  '28: leader assigns Rider 2 as sweep'
+  '38: leader assigns Rider 2 as sweep'
 );
 
 select throws_ok(
   $$select * from public.leave_group_ride((select ride_id from gr_test_ctx))$$,
   'P0001', null,
-  '29: leader with other active riders must transfer leadership before leaving'
+  '39: leader with other active riders must transfer leadership before leaving'
 );
 
+-- 40-42: Leadership transfer & former-leader leave on dedicated handoff ride
+update gr_test_ctx
+set handoff_ride_id = (
+  select ride_id from public.create_group_ride('Leadership Handoff Run', 'motorcycle', null, null)
+);
+
+set local role postgres;
+insert into public.group_ride_participants (ride_id, user_id, role, transport_category, status, readiness)
+values
+  ((select handoff_ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000003', 'rider', 'motorcycle', 'active', 'ready');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000001';
+
 select is(
-  (select leader_user_id from public.update_group_ride_roles((select ride_id from gr_test_ctx), null, '70000000-0000-4000-8000-000000000003', false)),
+  (select leader_user_id from public.update_group_ride_roles((select handoff_ride_id from gr_test_ctx), null, '70000000-0000-4000-8000-000000000003', false)),
   '70000000-0000-4000-8000-000000000003'::uuid,
-  '30: leader transfers leadership to Rider 3'
+  '40: leader transfers leadership to Rider 3 on handoff ride'
 );
 
 select is(
-  (select ride_status from public.leave_group_ride((select ride_id from gr_test_ctx))),
+  (select ride_status from public.leave_group_ride((select handoff_ride_id from gr_test_ctx))),
   'lobby',
-  '31: former leader leaves without orphaning lobby'
+  '41: former leader leaves without orphaning lobby'
 );
 
+select is(
+  public._group_ride_rls_is_active_participant((select handoff_ride_id from gr_test_ctx)),
+  false,
+  '42: former leader with status=left is excluded by _group_ride_rls_is_active_participant'
+);
+
+-- 43: Readiness update on primary ride
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000002';
 select is(
   public.set_group_ride_readiness((select ride_id from gr_test_ctx), 'ready'),
   true,
-  '32: active participant updates readiness to ready'
+  '43: active participant updates readiness to ready'
 );
 
--- 33-34: Database-level 20-participant cap trigger saturation & 21st rider rejection
+-- 44-45: Database-level 20-participant cap trigger saturation & 21st rider rejection
+-- Preserves existing Leader (User 1), Rider 2, and Rider 3; adds ONLY distinct Riders 4..20.
 set local role postgres;
 do $$
 declare
@@ -222,9 +268,6 @@ declare
   v_ride_id uuid;
 begin
   select ride_id into v_ride_id from gr_test_ctx;
-  -- Currently Rider 2 and Rider 3 are active (2 active). Add Riders 1 & 4..20 -> 20 total.
-  insert into public.group_ride_participants (ride_id, user_id, role, transport_category, status, readiness)
-  values (v_ride_id, '70000000-0000-4000-8000-000000000001', 'rider', 'motorcycle', 'active', 'waiting');
 
   for v_idx in 4..20 loop
     v_uid := ('70000000-0000-4000-8000-' || lpad(v_idx::text, 12, '0'))::uuid;
@@ -235,11 +278,11 @@ end;
 $$;
 
 set local role authenticated;
-set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000003';
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000001';
 select is(
   (select pg_catalog.jsonb_array_length(participants) from public.get_group_ride_details((select ride_id from gr_test_ctx))),
   20,
-  '33: ride holds exactly 20 active participants including leader'
+  '44: ride holds exactly 20 distinct active participants including leader'
 );
 
 set local role postgres;
@@ -247,18 +290,17 @@ select throws_ok(
   $$insert into public.group_ride_participants (ride_id, user_id, role, transport_category, status, readiness) values ((select ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000021', 'rider', 'motorcycle', 'active', 'waiting')$$,
   'P0001',
   'This Group Ride is full (maximum 20 participants including the leader).',
-  '34: 21st active participant is strictly rejected at the database level'
+  '45: 21st active participant is strictly rejected at the database level'
 );
 
--- 35: Mock GPS rejection check
+-- 46: Mock GPS rejection check
 select throws_ok(
-  $$insert into public.group_ride_location_latest (ride_id, user_id, latitude, longitude, is_mock, captured_at) values ((select ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000003', 37.77, -122.41, true, now())$$,
+  $$insert into public.group_ride_location_latest (ride_id, user_id, latitude, longitude, is_mock, captured_at) values ((select ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000001', 37.77, -122.41, true, now())$$,
   '23514', null,
-  '35: group_ride_location_latest rejects mock coordinates'
+  '46: group_ride_location_latest rejects mock coordinates'
 );
 
--- 36-43: Live Location Privacy RLS across lobby -> active -> completed & cancelled + unauthorized user isolation
--- Seed valid latest locations in primary ride (currently in 'lobby') and in Stranger's active ride.
+-- 47-72: RLS Helper Execution & Live Location Privacy across lobby -> active -> completed & cancelled
 set local role authenticated;
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000090';
 update gr_test_ctx
@@ -270,45 +312,118 @@ begin
   perform * from public.start_group_ride((select stranger_ride_id from gr_test_ctx));
 end $$;
 
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000003';
+do $$
+begin
+  perform * from public.start_group_ride((select handoff_ride_id from gr_test_ctx));
+end $$;
+
 set local role postgres;
 insert into public.group_ride_location_latest (ride_id, user_id, latitude, longitude, is_mock, captured_at)
 values
-  ((select ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000003', 37.7749, -122.4194, false, now()),
+  ((select ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000001', 37.7749, -122.4194, false, now()),
   ((select ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000002', 37.7755, -122.4201, false, now()),
-  ((select stranger_ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000090', 34.0522, -118.2437, false, now());
+  ((select stranger_ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000090', 34.0522, -118.2437, false, now()),
+  ((select handoff_ride_id from gr_test_ctx), '70000000-0000-4000-8000-000000000003', 37.7810, -122.4110, false, now());
 
--- Grant temporary SELECT inside this rolled-back test transaction to exercise the RLS policy directly.
+-- Direct execution of safe RLS helpers under authenticated role
+set local role authenticated;
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000002';
+select is(
+  public._group_ride_rls_is_active_participant((select ride_id from gr_test_ctx)),
+  true,
+  '47: _group_ride_rls_is_active_participant executes under authenticated for active participant'
+);
+select is(
+  public._group_ride_rls_can_read_locations((select ride_id from gr_test_ctx)),
+  false,
+  '48: _group_ride_rls_can_read_locations returns false while ride is still in lobby status'
+);
+
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000090';
+select is(
+  public._group_ride_rls_is_active_participant((select ride_id from gr_test_ctx)),
+  false,
+  '49: _group_ride_rls_is_active_participant returns false for nonparticipant'
+);
+
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000092';
+select is(
+  public._group_ride_rls_is_active_participant((select ride_id from gr_test_ctx)),
+  false,
+  '50: _group_ride_rls_is_active_participant returns false for unverified user'
+);
+
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000091';
+select is(
+  public._group_ride_rls_is_active_participant((select ride_id from gr_test_ctx)),
+  false,
+  '51: _group_ride_rls_is_active_participant returns false for profile-less verified user'
+);
+
+-- Grant temporary SELECT inside this rolled-back test transaction to exercise all four RLS policies directly.
+set local role postgres;
+grant select on table public.group_rides to authenticated;
+grant select on table public.group_ride_participants to authenticated;
+grant select on table public.group_ride_events to authenticated;
 grant select on table public.group_ride_location_latest to authenticated;
 
 set local role authenticated;
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000002';
 select is(
+  (select count(*)::integer from public.group_rides),
+  1,
+  '52: authenticated participant RLS policy on group_rides executes and scopes to active membership'
+);
+select is(
+  (select count(*)::integer from public.group_ride_participants where ride_id = (select ride_id from gr_test_ctx)),
+  20,
+  '53: authenticated participant RLS policy on group_ride_participants executes cleanly'
+);
+select ok(
+  (select count(*) >= 1 from public.group_ride_events where ride_id = (select ride_id from gr_test_ctx)),
+  '54: authenticated participant RLS policy on group_ride_events executes cleanly'
+);
+select is(
   (select count(*)::integer from public.group_ride_location_latest where ride_id = (select ride_id from gr_test_ctx)),
   0,
-  '36: active participant cannot read group_ride_location_latest while ride is still in lobby status'
+  '55: active participant cannot read group_ride_location_latest while ride is still in lobby status'
 );
 
 -- Start primary ride (lobby -> active)
-set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000003';
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000001';
 select is(
   (select status from public.start_group_ride((select ride_id from gr_test_ctx))),
   'active',
-  '37: leader starts ride (lobby -> active)'
+  '56: leader starts ride (lobby -> active)'
 );
 
--- Active participant CAN read locations during an active ride (including leader location)
+-- Active participants CAN read locations during an active ride
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000002';
+select is(
+  public._group_ride_rls_can_read_locations((select ride_id from gr_test_ctx)),
+  true,
+  '57: _group_ride_rls_can_read_locations executes under authenticated and returns true during active ride'
+);
 select is(
   (select count(*)::integer from public.group_ride_location_latest where ride_id = (select ride_id from gr_test_ctx)),
   2,
-  '38: active participant can read participant locations during an active ride'
+  '58: active participant can read participant locations during an active ride'
+);
+
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000001';
+select is(
+  (select count(*)::integer from public.group_ride_location_latest where ride_id = (select ride_id from gr_test_ctx)),
+  2,
+  '59: active leader can read participant locations during an active ride'
 );
 
 -- Active participant in Ride A CANNOT read locations of another active ride (Ride B)
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000002';
 select is(
   (select count(*)::integer from public.group_ride_location_latest where ride_id = (select stranger_ride_id from gr_test_ctx)),
   0,
-  '39: active participant cannot access another ride''s location rows'
+  '60: active participant cannot access another ride''s location rows'
 );
 
 -- Nonparticipant (verified user in another ride) CANNOT read locations of primary ride
@@ -316,7 +431,7 @@ set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000090';
 select is(
   (select count(*)::integer from public.group_ride_location_latest where ride_id = (select ride_id from gr_test_ctx)),
   0,
-  '40: nonparticipant cannot read group_ride_location_latest for active ride'
+  '61: nonparticipant cannot read group_ride_location_latest for active ride'
 );
 
 -- Unverified user CANNOT read any participant location
@@ -324,39 +439,59 @@ set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000092';
 select is(
   (select count(*)::integer from public.group_ride_location_latest),
   0,
-  '41: unauthorized/unverified user cannot read any participant location'
+  '62: unauthorized/unverified user cannot read any participant location'
 );
 
--- 42-46: Completion & post-completion privacy lockdown
-set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000003';
+-- Profile-less user CANNOT read any participant location
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000091';
+select is(
+  (select count(*)::integer from public.group_ride_location_latest),
+  0,
+  '63: profile-less user cannot read any participant location'
+);
+
+-- Former participant who left handoff ride CANNOT read locations even while handoff ride is active
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000001';
+select is(
+  (select count(*)::integer from public.group_ride_location_latest where ride_id = (select handoff_ride_id from gr_test_ctx)),
+  0,
+  '64: former participant who left cannot read locations of active ride'
+);
+
+-- Lifecycle completion & post-completion privacy lockdown
 select throws_ok(
   $$select * from public.start_group_ride((select ride_id from gr_test_ctx))$$,
   'P0001', null,
-  '42: cannot start ride that is already active'
+  '65: cannot start ride that is already active'
 );
 
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000002';
 select throws_ok(
   $$select * from public.end_group_ride((select ride_id from gr_test_ctx))$$,
   '42501', null,
-  '43: non-leader cannot end active ride'
+  '66: non-leader cannot end active ride'
 );
 
-set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000003';
+set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000001';
 select is(
   (select status from public.end_group_ride((select ride_id from gr_test_ctx))),
   'completed',
-  '44: leader ends active ride (active -> completed)'
+  '67: leader ends active ride (active -> completed)'
 );
 
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000002';
 select is(
+  public._group_ride_rls_can_read_locations((select ride_id from gr_test_ctx)),
+  false,
+  '68: _group_ride_rls_can_read_locations returns false after ride completion'
+);
+select is(
   (select count(*)::integer from public.group_ride_location_latest where ride_id = (select ride_id from gr_test_ctx)),
   0,
-  '45: active participant cannot read locations after ride is completed'
+  '69: active participant cannot read locations after ride is completed'
 );
 
--- 46-48: Cancellation & post-cancellation privacy lockdown + preserved records
+-- Cancellation & post-cancellation privacy lockdown
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000001';
 update gr_test_ctx
 set cancel_ride_id = (
@@ -373,29 +508,38 @@ set local role authenticated;
 select is(
   (select status from public.end_group_ride((select cancel_ride_id from gr_test_ctx))),
   'cancelled',
-  '46: leader ending lobby ride transitions status cleanly to cancelled'
+  '70: leader ending lobby ride transitions status cleanly to cancelled'
 );
 
 set local request.jwt.claim.sub = '70000000-0000-4000-8000-000000000002';
 select is(
+  public._group_ride_rls_can_read_locations((select cancel_ride_id from gr_test_ctx)),
+  false,
+  '71: _group_ride_rls_can_read_locations returns false after ride cancellation'
+);
+select is(
   (select count(*)::integer from public.group_ride_location_latest where ride_id = (select cancel_ride_id from gr_test_ctx)),
   0,
-  '47: active participant cannot read locations after ride is cancelled'
+  '72: active participant cannot read locations after ride is cancelled'
 );
 
+-- Restore strict table privilege lockdown and verify preserved records
 set local role postgres;
+revoke select on table public.group_rides from authenticated;
+revoke select on table public.group_ride_participants from authenticated;
+revoke select on table public.group_ride_events from authenticated;
 revoke select on table public.group_ride_location_latest from authenticated;
 
 select ok(
   (select count(*) = 20 from public.group_ride_participants where ride_id = (select ride_id from gr_test_ctx) and status = 'active'),
-  '48: participant records preserved after ride completion'
+  '73: participant records preserved after ride completion'
 );
 select ok(
   (select count(*) >= 4 from public.group_ride_events where ride_id = (select ride_id from gr_test_ctx)),
-  '49: structured ride events preserved after ride completion'
+  '74: structured ride events preserved after ride completion'
 );
 
--- 50-51: Security hygiene: exact search_path="" pinning & metadata-only realtime broadcast
+-- 75-76: Security hygiene: exact search_path="" pinning & metadata-only realtime broadcast
 select is(
   (
     select count(*)::integer
@@ -407,7 +551,7 @@ select is(
       and not ('search_path=""' = any(coalesce(p.proconfig, array[]::text[])))
   ),
   0,
-  '50: every Group Ride SECURITY DEFINER function pins empty search_path=""'
+  '75: every Group Ride SECURITY DEFINER function pins empty search_path=""'
 );
 
 select is(
@@ -425,7 +569,7 @@ select is(
       )
   ),
   0,
-  '51: Group Ride realtime broadcast helper emits metadata-only invalidations'
+  '76: Group Ride realtime broadcast helper emits metadata-only invalidations'
 );
 
 select * from finish();

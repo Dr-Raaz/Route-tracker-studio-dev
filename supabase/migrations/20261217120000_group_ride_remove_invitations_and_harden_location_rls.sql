@@ -569,8 +569,112 @@ revoke all on function public.leave_group_ride(uuid) from public, anon;
 grant execute on function public.leave_group_ride(uuid) to authenticated;
 
 -- ============================================================================
--- 6. Harden Live Location Privacy RLS (Active Ride Status Required)
+-- 6. Safe RLS Policy Helpers & Group Ride Policy Corrections
 -- ============================================================================
+
+-- Keep the existing private two-argument membership helper strictly inaccessible
+-- to ordinary clients; only trusted SECURITY DEFINER RPCs may call it internally.
+revoke all on function public._group_ride_is_active_participant(uuid, uuid) from public, anon, authenticated;
+
+-- Dedicated single-argument RLS policy helper: derives caller exclusively from
+-- auth.uid(), verifies ChaTrack account verification + profile existence, and
+-- confirms active participation in the target ride.
+create or replace function public._group_ride_rls_is_active_participant(
+  p_ride_id uuid
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select
+    p_ride_id is not null
+    and (select auth.uid()) is not null
+    and (select public.is_verified_profile_owner())
+    and exists (
+      select 1
+      from public.profiles as p
+      where p.user_id = (select auth.uid())
+    )
+    and exists (
+      select 1
+      from public.group_ride_participants as grp
+      where grp.ride_id = p_ride_id
+        and grp.user_id = (select auth.uid())
+        and grp.status = 'active'
+    );
+$$;
+
+revoke all on function public._group_ride_rls_is_active_participant(uuid) from public, anon;
+grant execute on function public._group_ride_rls_is_active_participant(uuid) to authenticated;
+
+-- Dedicated live-location RLS policy helper: enforces verified profile + active
+-- participation AND requires the parent ride to currently be in 'active' status.
+create or replace function public._group_ride_rls_can_read_locations(
+  p_ride_id uuid
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select
+    p_ride_id is not null
+    and (select auth.uid()) is not null
+    and (select public.is_verified_profile_owner())
+    and exists (
+      select 1
+      from public.profiles as p
+      where p.user_id = (select auth.uid())
+    )
+    and exists (
+      select 1
+      from public.group_rides as gr
+      where gr.id = p_ride_id
+        and gr.status = 'active'
+    )
+    and exists (
+      select 1
+      from public.group_ride_participants as grp
+      where grp.ride_id = p_ride_id
+        and grp.user_id = (select auth.uid())
+        and grp.status = 'active'
+    );
+$$;
+
+revoke all on function public._group_ride_rls_can_read_locations(uuid) from public, anon;
+grant execute on function public._group_ride_rls_can_read_locations(uuid) to authenticated;
+
+-- Update all Group Ride RLS policies to use the safe dedicated policy helpers
+-- (never exposing the two-argument helper or relaxing direct table grants).
+drop policy if exists group_rides_participant_select on public.group_rides;
+create policy group_rides_participant_select
+  on public.group_rides
+  for select
+  to authenticated
+  using (
+    public._group_ride_rls_is_active_participant(id)
+  );
+
+drop policy if exists group_ride_participants_member_select on public.group_ride_participants;
+create policy group_ride_participants_member_select
+  on public.group_ride_participants
+  for select
+  to authenticated
+  using (
+    public._group_ride_rls_is_active_participant(ride_id)
+  );
+
+drop policy if exists group_ride_events_member_select on public.group_ride_events;
+create policy group_ride_events_member_select
+  on public.group_ride_events
+  for select
+  to authenticated
+  using (
+    public._group_ride_rls_is_active_participant(ride_id)
+  );
 
 drop policy if exists group_ride_location_latest_member_select on public.group_ride_location_latest;
 create policy group_ride_location_latest_member_select
@@ -578,12 +682,6 @@ create policy group_ride_location_latest_member_select
   for select
   to authenticated
   using (
-    (select public.is_verified_profile_owner())
-    and public._group_ride_is_active_participant(ride_id, (select auth.uid()))
-    and exists (
-      select 1
-      from public.group_rides as gr
-      where gr.id = ride_id
-        and gr.status = 'active'
-    )
+    public._group_ride_rls_can_read_locations(ride_id)
   );
+
