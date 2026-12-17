@@ -15,8 +15,8 @@ import {
   resolveDiscoverBackAction,
   resolveLobbyCapacitySummary,
   validateCreateRideInput,
-  validateJoinRideInvitation,
 } from './groupRideLogic';
+import * as groupRideLogicModule from './groupRideLogic';
 import {
   GROUP_RIDE_LOCAL_STORE_NAMESPACE,
   toCompletedGroupRidePresentation,
@@ -44,7 +44,7 @@ const signedOutAuth: AuthState = {
   profile: null,
 };
 
-test('Create Ride validation requires ride name and preserves transport categories, optional fields, and 20-rider cap', () => {
+test('Create Ride validation requires ride name and preserves transport categories, optional fields, restricted policy, and 20-rider cap', () => {
   const emptyResult = validateCreateRideInput({
     name: '   ',
     destination: '',
@@ -80,7 +80,7 @@ test('Create Ride validation requires ride name and preserves transport categori
     assert.equal(ok.sanitized.destination, 'Coastline Vista');
     assert.equal(ok.sanitized.description, 'Meet at 08:00');
     assert.equal(ok.sanitized.maxParticipants, 20);
-    assert.equal(ok.sanitized.joiningPolicy, 'invitation-only');
+    assert.equal(ok.sanitized.joiningPolicy, 'restricted');
   }
 });
 
@@ -97,7 +97,7 @@ test('createDraftGroupRideLobby assigns creator automatically as leader without 
   );
 
   assert.equal(lobby.isServerBacked, false);
-  assert.equal(lobby.joiningPolicy, 'invitation-only');
+  assert.equal(lobby.joiningPolicy, 'restricted');
   assert.equal(lobby.maxParticipants, GROUP_RIDE_MAX_PARTICIPANTS);
   assert.equal(lobby.leaderUserId, 'user-leader-1');
   assert.equal(lobby.sweepUserId, null);
@@ -142,115 +142,11 @@ test('enforceLobbyParticipantCap and resolveLobbyCapacitySummary strictly cap lo
   assert.equal(summary.label, '20 / 20 riders');
 });
 
-test('validateJoinRideInvitation enforces invitation-only rules, rejects bare ride IDs, and returns ready tokens for backend redemption', () => {
-  const emptyCode = validateJoinRideInvitation({
-    mode: 'code',
-    rawValue: '  ',
-    authPhase: 'authenticated',
-  });
-  assert.equal(emptyCode.status, 'empty');
-
-  const signedOutAttempt = validateJoinRideInvitation({
-    mode: 'code',
-    rawValue: 'GRP-84K2-91MZ',
-    authPhase: 'signed-out',
-  });
-  assert.equal(signedOutAttempt.status, 'permission-required');
-
-  const numericIdAttempt = validateJoinRideInvitation({
-    mode: 'code',
-    rawValue: '987654',
-    authPhase: 'authenticated',
-  });
-  assert.equal(numericIdAttempt.status, 'access-denied');
-
-  const bareUuidAttempt = validateJoinRideInvitation({
-    mode: 'code',
-    rawValue: '550e8400-e29b-41d4-a716-446655440000',
-    authPhase: 'authenticated',
-  });
-  assert.equal(bareUuidAttempt.status, 'access-denied');
-
-  const rideIdOnlyLinkAttempt = validateJoinRideInvitation({
-    mode: 'link',
-    rawValue: 'https://chatrack.example/group-ride?rideId=123456',
-    authPhase: 'authenticated',
-  });
-  assert.equal(rideIdOnlyLinkAttempt.status, 'access-denied');
-
-  const rideIdOnlyTokenParamAttempt = validateJoinRideInvitation({
-    mode: 'link',
-    rawValue: 'https://chatrack.example/?grInvite=550e8400-e29b-41d4-a716-446655440000',
-    authPhase: 'authenticated',
-  });
-  assert.equal(rideIdOnlyTokenParamAttempt.status, 'access-denied');
-
-  const badFormatAttempt = validateJoinRideInvitation({
-    mode: 'code',
-    rawValue: 'hello!',
-    authPhase: 'authenticated',
-  });
-  assert.equal(badFormatAttempt.status, 'invalid-format');
-
-  const validCode = validateJoinRideInvitation({
-    mode: 'code',
-    rawValue: 'grp-84k2-91mz-7x3q',
-    authPhase: 'authenticated',
-  });
-  assert.equal(validCode.status, 'ready');
-  if (validCode.status === 'ready') {
-    assert.equal(validCode.extractedToken, 'GRP-84K2-91MZ-7X3Q');
-  }
-
-  const validOpaqueToken = validateJoinRideInvitation({
-    mode: 'code',
-    rawValue: 'gri_AbCdEfGhIjKlMnOpQrStUvWxYz1234',
-    authPhase: 'authenticated',
-  });
-  assert.equal(validOpaqueToken.status, 'ready');
-  if (validOpaqueToken.status === 'ready') {
-    assert.equal(validOpaqueToken.extractedToken, 'gri_AbCdEfGhIjKlMnOpQrStUvWxYz1234');
-  }
-
-  const validLink = validateJoinRideInvitation({
-    mode: 'link',
-    rawValue: 'https://chatrack.example/?grInvite=gri_AbCdEfGhIjKlMnOpQrStUvWxYz1234',
-    authPhase: 'authenticated',
-  });
-  assert.equal(validLink.status, 'ready');
-  if (validLink.status === 'ready') {
-    assert.equal(validLink.extractedToken, 'gri_AbCdEfGhIjKlMnOpQrStUvWxYz1234');
-  }
-
-  const validAndroidScheme = validateJoinRideInvitation({
-    mode: 'link',
-    rawValue: 'com.wayline.gps://group-ride/join?grInvite=GRP-84K2-91MZ-7X3Q',
-    authPhase: 'authenticated',
-  });
-  assert.equal(validAndroidScheme.status, 'ready');
-  if (validAndroidScheme.status === 'ready') {
-    assert.equal(validAndroidScheme.extractedToken, 'GRP-84K2-91MZ-7X3Q');
-  }
-});
-
-test('parseIncomingGroupRideInviteUrl extracts invitation tokens and ignores bare ride ID links', async () => {
-  const { parseIncomingGroupRideInviteUrl } = await import('./groupRideLogic');
-  assert.equal(
-    parseIncomingGroupRideInviteUrl('https://localhost:3000/?grInvite=gri_1234567890abcdefghijklmnop'),
-    'gri_1234567890abcdefghijklmnop'
-  );
-  assert.equal(
-    parseIncomingGroupRideInviteUrl('com.wayline.gps://group-ride/join?grInvite=GRP-84K2-91MZ-7X3Q'),
-    'GRP-84K2-91MZ-7X3Q'
-  );
-  assert.equal(
-    parseIncomingGroupRideInviteUrl('https://localhost:3000/?rideId=550e8400-e29b-41d4-a716-446655440000'),
-    null
-  );
-  assert.equal(
-    parseIncomingGroupRideInviteUrl('https://localhost:3000/invite/550e8400-e29b-41d4-a716-446655440000'),
-    null
-  );
+test('invitation-link parsing and invitation validation helpers are completely removed from groupRideLogic', () => {
+  const moduleKeys = Object.keys(groupRideLogicModule);
+  assert.equal(moduleKeys.includes('extractTokenFromInviteUrl'), false);
+  assert.equal(moduleKeys.includes('parseIncomingGroupRideInviteUrl'), false);
+  assert.equal(moduleKeys.includes('validateJoinRideInvitation'), false);
 });
 
 test('resolveDiscoverBackAction maps every Group Ride screen step cleanly without touching live tracking', () => {

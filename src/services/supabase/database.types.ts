@@ -1139,7 +1139,7 @@ export interface Database {
           description: string | null;
           transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
           status: 'lobby' | 'active' | 'completed' | 'cancelled';
-          joining_policy: 'invitation-only';
+          joining_policy: 'restricted';
           max_participants: number;
           owner_user_id: string;
           leader_user_id: string;
@@ -1151,54 +1151,6 @@ export interface Database {
           participants: unknown;
           events: unknown;
         }>;
-      };
-      create_group_ride_invitation: {
-        Args: {
-          p_ride_id: string;
-          p_expires_in_hours?: number;
-          p_max_uses?: number;
-          p_label?: string | null;
-        };
-        Returns: Array<{
-          invitation_id: string;
-          ride_id: string;
-          invite_token: string;
-          invite_code: string;
-          code_hint: string;
-          label: string | null;
-          max_uses: number;
-          use_count: number;
-          status: 'active' | 'revoked' | 'exhausted' | 'expired';
-          expires_at: string;
-          created_at: string;
-        }>;
-      };
-      redeem_group_ride_invitation: {
-        Args: { p_token: string };
-        Returns: Array<{
-          ride_id: string;
-          name: string;
-          destination: string | null;
-          description: string | null;
-          transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
-          status: 'lobby' | 'active' | 'completed' | 'cancelled';
-          joining_policy: 'invitation-only';
-          max_participants: number;
-          owner_user_id: string;
-          leader_user_id: string;
-          sweep_user_id: string | null;
-          created_at: string;
-          started_at: string | null;
-          ended_at: string | null;
-          updated_at: string;
-          participants: unknown;
-          events: unknown;
-          joined_event_id: string;
-        }>;
-      };
-      revoke_group_ride_invitation: {
-        Args: { p_invitation_id: string };
-        Returns: boolean;
       };
       start_group_ride: {
         Args: { p_ride_id: string };
@@ -1262,7 +1214,7 @@ export interface Database {
           description: string | null;
           transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
           status: 'lobby' | 'active' | 'completed' | 'cancelled';
-          joining_policy: 'invitation-only';
+          joining_policy: 'restricted';
           max_participants: number;
           owner_user_id: string;
           leader_user_id: string;
@@ -1284,7 +1236,7 @@ export interface Database {
           description: string | null;
           transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
           status: 'lobby' | 'active' | 'completed' | 'cancelled';
-          joining_policy: 'invitation-only';
+          joining_policy: 'restricted';
           max_participants: number;
           owner_user_id: string;
           leader_user_id: string;
@@ -1295,21 +1247,6 @@ export interface Database {
           updated_at: string;
           participants: unknown;
           events: unknown;
-        }>;
-      };
-      list_group_ride_invitations: {
-        Args: { p_ride_id: string };
-        Returns: Array<{
-          invitation_id: string;
-          ride_id: string;
-          code_hint: string;
-          label: string | null;
-          max_uses: number;
-          use_count: number;
-          status: 'active' | 'revoked' | 'exhausted' | 'expired';
-          expires_at: string;
-          revoked_at: string | null;
-          created_at: string;
         }>;
       };
     };

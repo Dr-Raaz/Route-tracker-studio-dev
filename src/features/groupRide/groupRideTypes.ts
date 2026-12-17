@@ -2,7 +2,7 @@ export const GROUP_RIDE_MAX_PARTICIPANTS = 20;
 
 export type GroupRideTransportCategory = 'motorcycle' | 'car' | 'bicycle' | 'walking';
 
-export type GroupRideJoiningPolicy = 'invitation-only';
+export type GroupRideJoiningPolicy = 'restricted';
 
 export type GroupRideStatus = 'lobby' | 'active' | 'completed' | 'cancelled';
 
@@ -11,8 +11,6 @@ export type GroupRideParticipantRole = 'leader' | 'sweep' | 'rider';
 export type GroupRideReadinessStatus = 'ready' | 'waiting' | 'local-preview';
 
 export type GroupRideAlertKind = 'fuel' | 'break' | 'help' | 'sos';
-
-export type GroupRideInvitationStatus = 'active' | 'revoked' | 'exhausted' | 'expired';
 
 export interface GroupRideTransportOption {
   id: GroupRideTransportCategory;
@@ -87,34 +85,6 @@ export interface GroupRideSession {
   createdAtIso: string;
   startedAtIso?: string | null;
   endedAtIso?: string | null;
-}
-
-export interface GroupRideInvitationMetadata {
-  invitationId: string;
-  rideId: string;
-  codeHint: string;
-  label: string | null;
-  maxUses: number;
-  useCount: number;
-  status: GroupRideInvitationStatus;
-  expiresAtIso: string;
-  revokedAtIso: string | null;
-  createdAtIso: string;
-}
-
-export interface IssuedGroupRideInvitation {
-  invitationId: string;
-  rideId: string;
-  inviteToken: string;
-  inviteCode: string;
-  inviteUrl: string;
-  qrDataUrl: string;
-  codeHint: string;
-  label: string | null;
-  maxUses: number;
-  status: GroupRideInvitationStatus;
-  expiresAtIso: string;
-  createdAtIso: string;
 }
 
 export interface CreateGroupRideInput {

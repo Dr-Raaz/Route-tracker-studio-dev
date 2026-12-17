@@ -14,8 +14,6 @@ import { GroupRideDashboardScreen } from './features/groupRide/GroupRideDashboar
 import { JoinRideScreen } from './features/groupRide/JoinRideScreen';
 import { RideLobbyScreen } from './features/groupRide/RideLobbyScreen';
 import {
-  extractTokenFromInviteUrl,
-  parseIncomingGroupRideInviteUrl,
   resolveCurrentRiderIdentity,
   resolveDiscoverBackAction,
 } from './features/groupRide/groupRideLogic';
@@ -88,7 +86,6 @@ export default function App() {
   const chatScrollPositionRef = useRef({ pageScrollTop: 0, conversationsScrollTop: 0 });
   const [selectedJourneyId, setSelectedJourneyId] = useState<string | null>(null);
   const [isSharedMapOpen, setIsSharedMapOpen] = useState(false);
-  const [pendingGroupRideInvite, setPendingGroupRideInvite] = useState<string | null>(null);
   const [groupRideLiveOrigin, setGroupRideLiveOrigin] = useState<'group-ride-lobby' | 'group-ride'>('group-ride-lobby');
   const groupRideLiveOriginRef = useRef<'group-ride-lobby' | 'group-ride'>(groupRideLiveOrigin);
   groupRideLiveOriginRef.current = groupRideLiveOrigin;
@@ -193,72 +190,6 @@ export default function App() {
     return () => {
       cancelled = true;
       if (listener) void listener.remove();
-    };
-  }, []);
-
-  // Capture Group Ride invitation deep links from web URLs or Android custom URL intents.
-  useEffect(() => {
-    const consumeDeepLinkUrl = (rawUrl: string): boolean => {
-      const token = parseIncomingGroupRideInviteUrl(rawUrl);
-      if (token) {
-        setPendingGroupRideInvite(token);
-        setActiveRoute('group-ride-join');
-        return true;
-      }
-      const parsed = extractTokenFromInviteUrl(rawUrl);
-      if (parsed.hasRideIdOnlyParam) {
-        setPendingGroupRideInvite(rawUrl);
-        setActiveRoute('group-ride-join');
-        return true;
-      }
-      return false;
-    };
-
-    if (typeof window !== 'undefined') {
-      const matched = consumeDeepLinkUrl(window.location.href);
-      if (matched) {
-        try {
-          const url = new URL(window.location.href);
-          url.searchParams.delete('grInvite');
-          url.searchParams.delete('invite');
-          url.searchParams.delete('token');
-          url.searchParams.delete('code');
-          url.searchParams.delete('rideId');
-          url.searchParams.delete('ride_id');
-          window.history.replaceState(
-            window.history.state,
-            '',
-            `${url.pathname}${url.search}${url.hash}`
-          );
-        } catch {
-          // Ignore malformed history URL errors.
-        }
-      }
-    }
-
-    if (!Capacitor.isNativePlatform()) return;
-
-    let cancelled = false;
-    let urlListener: { remove: () => Promise<void> } | null = null;
-
-    void CapacitorApp.getLaunchUrl().then((result) => {
-      if (!cancelled && result?.url) {
-        consumeDeepLinkUrl(result.url);
-      }
-    });
-
-    void CapacitorApp.addListener('appUrlOpen', ({ url }) => {
-      if (!cancelled && url) {
-        consumeDeepLinkUrl(url);
-      }
-    }).then((handle) => {
-      if (cancelled) void handle.remove();
-      else urlListener = handle;
-    });
-
-    return () => {
-      cancelled = true;
-      if (urlListener) void urlListener.remove();
     };
   }, []);
 
@@ -623,25 +554,11 @@ export default function App() {
       {activeRoute === 'group-ride-join' && (
         <JoinRideScreen
           auth={auth.state}
-          initialInviteValue={pendingGroupRideInvite}
-          isSubmitting={groupRide.busyActionKey === 'redeem-invite'}
-          serverError={groupRide.error}
           onBack={() => {
-            setPendingGroupRideInvite(null);
             groupRide.clearError();
             setActiveRoute('group-ride');
           }}
           onOpenProfile={() => setActiveRoute('profile')}
-          onRedeemInvitation={async (tokenOrCode) => {
-            const joined = await groupRide.redeemInvitation(tokenOrCode);
-            setPendingGroupRideInvite(null);
-            if (joined.status === 'active') {
-              setGroupRideLiveOrigin('group-ride');
-              setActiveRoute('group-ride-live');
-            } else {
-              setActiveRoute('group-ride-lobby');
-            }
-          }}
         />
       )}
 
@@ -649,18 +566,12 @@ export default function App() {
         <RideLobbyScreen
           ride={groupRide.selectedRide}
           currentUserId={resolveCurrentRiderIdentity(auth.state).userId}
-          invitations={groupRide.invitations}
-          issuedInvitation={groupRide.latestIssuedInvitation}
           busyActionKey={groupRide.busyActionKey}
           error={groupRide.error}
           onBack={() => {
             groupRide.clearError();
             setActiveRoute('group-ride');
           }}
-          onCreateInvitation={async (params) => {
-            await groupRide.createInvitation(params);
-          }}
-          onRevokeInvitation={groupRide.revokeInvitation}
           onAssignSweep={groupRide.assignSweep}
           onTransferLeader={groupRide.transferLeader}
           onSetReadiness={groupRide.setReadiness}

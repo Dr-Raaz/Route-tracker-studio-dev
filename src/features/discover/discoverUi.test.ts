@@ -62,11 +62,10 @@ test('NavShell includes Discover in desktop and mobile navigation while keeping 
   assert.ok(!html.includes('Safety Check-In'));
   assert.ok(!html.includes('Family'));
 
-  // Active indicator appears on the Discover mobile nav button when inside a Group Ride route
   assert.match(html, /aria-current="page"[^>]*data-testid="mobile-nav-discover"/);
 });
 
-test('DiscoverScreen renders Group Ride as the only feature in the catalog and excludes Safety Check-In', () => {
+test('DiscoverScreen renders Group Ride as the only feature in the catalog without invitation-only wording', () => {
   assert.equal(DISCOVER_FEATURES.length, 1);
   assert.equal(DISCOVER_FEATURES[0].id, 'group-ride');
 
@@ -80,11 +79,12 @@ test('DiscoverScreen renders Group Ride as the only feature in the catalog and e
   assert.ok(html.includes('data-testid="discover-feature-group-ride"'));
   assert.ok(html.includes('data-testid="open-feature-group-ride-btn"'));
   assert.ok(html.includes('Group Ride'));
+  assert.ok(!/invitation-only/i.test(html));
   assert.ok(!html.includes('Safety Check-In'));
   assert.ok(!html.includes('Wayline'));
 });
 
-test('GroupRideDashboardScreen renders Create Ride, Join Ride, Active Rides, Recent Rides, and honest empty states', () => {
+test('GroupRideDashboardScreen renders Create Ride, Join Ride, Active Rides, Recent Rides, and honest empty states without invitation links/codes/QR', () => {
   const emptyHtml = renderToStaticMarkup(
     React.createElement(GroupRideDashboardScreen, {
       activeRides: [],
@@ -104,6 +104,8 @@ test('GroupRideDashboardScreen renders Create Ride, Join Ride, Active Rides, Rec
   assert.ok(emptyHtml.includes('data-testid="group-ride-recent-empty"'));
   assert.ok(emptyHtml.includes('No active group rides'));
   assert.ok(emptyHtml.includes('No completed group rides yet'));
+  assert.ok(!/invitation-only/i.test(emptyHtml));
+  assert.ok(!/QR code/i.test(emptyHtml));
 
   const recentRide: CompletedGroupRideSummary = {
     id: 'completed-1',
@@ -134,7 +136,7 @@ test('GroupRideDashboardScreen renders Create Ride, Join Ride, Active Rides, Rec
   assert.ok(withRecentHtml.includes('Morning Valley Loop'));
 });
 
-test('CreateRideScreen renders all 4 transport categories, 20-rider limit, invitation-only policy, and signed-out notice', () => {
+test('CreateRideScreen renders all 4 transport categories, 20-rider limit, restricted policy, and signed-out notice', () => {
   const html = renderToStaticMarkup(
     React.createElement(CreateRideScreen, {
       auth: signedInAuth,
@@ -152,7 +154,8 @@ test('CreateRideScreen renders all 4 transport categories, 20-rider limit, invit
   assert.ok(html.includes('data-testid="transport-option-bicycle"'));
   assert.ok(html.includes('data-testid="transport-option-walking"'));
   assert.ok(html.includes('20 (including leader)'));
-  assert.ok(html.includes('Invitation-only'));
+  assert.ok(html.includes('Restricted (Leader-managed)'));
+  assert.ok(!/invitation-only/i.test(html));
   assert.ok(html.includes('Alex Rider (Automatic)'));
   assert.ok(html.includes('data-testid="create-ride-cancel-btn"'));
   assert.ok(html.includes('data-testid="create-ride-submit-btn"'));
@@ -171,37 +174,38 @@ test('CreateRideScreen renders all 4 transport categories, 20-rider limit, invit
   assert.ok(signedOutCreateHtml.includes('data-testid="create-ride-open-profile-btn"'));
 });
 
-test('JoinRideScreen shows invitation-only policy, code/link/QR entry points, prefilled invites, and signed-out permission notice', () => {
+test('JoinRideScreen removes invite links/codes/QR scanner and renders an honest preparing notice', () => {
   const signedOutHtml = renderToStaticMarkup(
     React.createElement(JoinRideScreen, {
       auth: signedOutAuth,
       onBack: () => undefined,
-      onRedeemInvitation: () => undefined,
       onOpenProfile: () => undefined,
     })
   );
 
   assert.ok(signedOutHtml.includes('data-testid="join-ride-screen"'));
-  assert.ok(signedOutHtml.includes('data-testid="join-ride-policy-notice"'));
+  assert.ok(signedOutHtml.includes('data-testid="join-ride-preparing-notice"'));
   assert.ok(signedOutHtml.includes('data-testid="join-ride-auth-permission-state"'));
   assert.ok(signedOutHtml.includes('data-testid="join-ride-open-profile-btn"'));
-  assert.ok(signedOutHtml.includes('data-testid="join-mode-code-tab"'));
-  assert.ok(signedOutHtml.includes('data-testid="join-mode-link-tab"'));
-  assert.ok(signedOutHtml.includes('data-testid="join-ride-qr-btn"'));
+  assert.ok(signedOutHtml.includes('Adding Friends'));
+  assert.ok(signedOutHtml.includes('Group Username'));
+  assert.ok(!signedOutHtml.includes('data-testid="join-mode-code-tab"'));
+  assert.ok(!signedOutHtml.includes('data-testid="join-mode-link-tab"'));
+  assert.ok(!signedOutHtml.includes('data-testid="join-ride-input"'));
+  assert.ok(!signedOutHtml.includes('data-testid="join-ride-qr-btn"'));
+  assert.ok(!signedOutHtml.includes('Scan QR Code'));
 
   const signedInHtml = renderToStaticMarkup(
     React.createElement(JoinRideScreen, {
       auth: signedInAuth,
-      initialInviteValue: 'GRP-84K2-91MZ-7X3Q',
       onBack: () => undefined,
-      onRedeemInvitation: () => undefined,
     })
   );
   assert.ok(!signedInHtml.includes('data-testid="join-ride-auth-permission-state"'));
-  assert.ok(signedInHtml.includes('GRP-84K2-91MZ-7X3Q'));
+  assert.ok(signedInHtml.includes('data-testid="join-ride-return-dashboard-btn"'));
 });
 
-test('RideLobbyScreen renders participants, Sweep assignment, leadership transfer, and enforces leader-only controls', () => {
+test('RideLobbyScreen renders participants, Sweep assignment, leadership transfer, and Start/Leave controls with no invitation controls', () => {
   const baseLobby = createDraftGroupRideLobby(
     {
       name: 'Highland Pass Ride',
@@ -232,34 +236,6 @@ test('RideLobbyScreen renders participants, Sweep assignment, leadership transfe
     React.createElement(RideLobbyScreen, {
       ride: lobbyWithTwoRiders,
       currentUserId: 'user-leader-1',
-      invitations: [
-        {
-          invitationId: 'inv-1',
-          rideId: lobbyWithTwoRiders.id,
-          codeHint: 'GRP-...-7X3Q',
-          label: null,
-          maxUses: 20,
-          useCount: 1,
-          status: 'active',
-          expiresAtIso: '2026-12-18T08:00:00.000Z',
-          revokedAtIso: null,
-          createdAtIso: '2026-12-17T08:00:00.000Z',
-        },
-      ],
-      issuedInvitation: {
-        invitationId: 'inv-1',
-        rideId: lobbyWithTwoRiders.id,
-        inviteToken: 'gri_AbCdEfGhIjKlMnOpQrStUvWxYz1234',
-        inviteCode: 'GRP-84K2-91MZ-7X3Q',
-        inviteUrl: 'com.wayline.gps://group-ride/join?grInvite=gri_AbCdEfGhIjKlMnOpQrStUvWxYz1234',
-        qrDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
-        codeHint: 'GRP-...-7X3Q',
-        label: null,
-        maxUses: 20,
-        status: 'active',
-        expiresAtIso: '2026-12-18T08:00:00.000Z',
-        createdAtIso: '2026-12-17T08:00:00.000Z',
-      },
       onBack: () => undefined,
       onStartRide: () => undefined,
       onLeaveRide: () => undefined,
@@ -271,14 +247,18 @@ test('RideLobbyScreen renders participants, Sweep assignment, leadership transfe
   assert.ok(leaderHtml.includes('data-testid="ride-lobby-screen"'));
   assert.ok(leaderHtml.includes('Highland Pass Ride'));
   assert.ok(leaderHtml.includes('2 / 20 riders'));
+  assert.ok(leaderHtml.includes('Restricted'));
   assert.ok(leaderHtml.includes('Sweep Designation'));
   assert.ok(leaderHtml.includes('Unassigned'));
   assert.ok(leaderHtml.includes('data-testid="ride-lobby-leader-controls"'));
-  assert.ok(leaderHtml.includes('data-testid="ride-lobby-invite-btn"'));
   assert.ok(leaderHtml.includes('data-testid="ride-lobby-start-btn"'));
   assert.ok(leaderHtml.includes('data-testid="ride-lobby-leave-btn"'));
   assert.ok(leaderHtml.includes('data-testid="assign-sweep-rider-2"'));
   assert.ok(leaderHtml.includes('data-testid="transfer-leader-rider-2"'));
+  assert.ok(!leaderHtml.includes('data-testid="ride-lobby-invite-btn"'));
+  assert.ok(!leaderHtml.includes('data-testid="ride-lobby-invite-panel"'));
+  assert.ok(!leaderHtml.includes('Invite Participants'));
+  assert.ok(!/invitation-only/i.test(leaderHtml));
 
   const nonLeaderHtml = renderToStaticMarkup(
     React.createElement(RideLobbyScreen, {
@@ -294,7 +274,6 @@ test('RideLobbyScreen renders participants, Sweep assignment, leadership transfe
   );
 
   assert.ok(!nonLeaderHtml.includes('data-testid="ride-lobby-leader-controls"'));
-  assert.ok(!nonLeaderHtml.includes('data-testid="ride-lobby-invite-btn"'));
   assert.ok(!nonLeaderHtml.includes('data-testid="ride-lobby-start-btn"'));
   assert.ok(!nonLeaderHtml.includes('data-testid="assign-sweep-rider-2"'));
   assert.ok(!nonLeaderHtml.includes('data-testid="transfer-leader-rider-2"'));
@@ -341,7 +320,7 @@ test('GroupRideMapScreen renders dedicated map screen with Follow button, Partic
   assert.ok(html.includes('End Ride'));
 });
 
-test('Discover and Group Ride files use ChaTrack branding rather than Wayline or Route Tracker', () => {
+test('Discover and Group Ride files use ChaTrack branding and have no leftover QR or invite-link code', () => {
   const checkedFiles = [
     'src/features/discover/discoverCatalog.ts',
     'src/features/discover/DiscoverScreen.tsx',
@@ -354,5 +333,6 @@ test('Discover and Group Ride files use ChaTrack branding rather than Wayline or
   for (const relPath of checkedFiles) {
     const src = fs.readFileSync(path.join(process.cwd(), relPath), 'utf8');
     assert.doesNotMatch(src, /Wayline|Route Tracker|Safety Check-In/);
+    assert.doesNotMatch(src, /BarcodeDetector|grInvite|invitation-only/i);
   }
 });

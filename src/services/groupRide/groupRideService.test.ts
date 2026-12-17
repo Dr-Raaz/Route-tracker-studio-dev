@@ -1,25 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../supabase/database.types';
 import {
-  buildGroupRideInviteUrl,
-  generateGroupRideInviteQrDataUrl,
-} from './groupRideInviteLinks';
-import {
   createGroupRide,
-  createGroupRideInvitation,
   endGroupRide,
+  getGroupRideDetails,
   leaveGroupRide,
-  listGroupRideInvitations,
   listMyGroupRides,
-  redeemGroupRideInvitation,
-  revokeGroupRideInvitation,
   setGroupRideReadiness,
   startGroupRide,
   toUserFacingGroupRideError,
   updateGroupRideRoles,
 } from './groupRideService';
+import * as groupRideServiceModule from './groupRideService';
 import { parseGroupRideInvalidationPayload } from '../realtime/userRealtimeChannel';
 import { getAndroidPushNotificationDestination } from '../notifications/notificationNavigation';
 
@@ -49,7 +45,7 @@ function sampleRideRow(overrides: Partial<Record<string, unknown>> = {}) {
     description: 'Easy cruise',
     transport_category: 'motorcycle',
     status: 'lobby',
-    joining_policy: 'invitation-only',
+    joining_policy: 'restricted',
     max_participants: 20,
     owner_user_id: 'user-1',
     leader_user_id: 'user-1',
@@ -76,14 +72,7 @@ function sampleRideRow(overrides: Partial<Record<string, unknown>> = {}) {
 
 test('toUserFacingGroupRideError maps SQL and PostgREST error codes to clear, honest messages', () => {
   assert.match(
-    toUserFacingGroupRideError({
-      code: '42501',
-      message: 'Access denied: Group Rides cannot be joined with a bare ride ID.',
-    }),
-    /bare ride ID/i
-  );
-  assert.match(
-    toUserFacingGroupRideError({ code: '42501', message: 'Only the Group Ride leader can invite.' }),
+    toUserFacingGroupRideError({ code: '42501', message: 'Only the Group Ride leader can start this ride.' }),
     /leader/i
   );
   assert.match(
@@ -91,8 +80,8 @@ test('toUserFacingGroupRideError maps SQL and PostgREST error codes to clear, ho
     /already an active participant/i
   );
   assert.match(
-    toUserFacingGroupRideError({ code: 'P0002', message: 'Invitation not found' }),
-    /invitation/i
+    toUserFacingGroupRideError({ code: 'P0002', message: 'Ride not found' }),
+    /Group Ride could not be found/i
   );
   assert.match(
     toUserFacingGroupRideError({ code: 'P0001', message: 'This Group Ride has reached its 20-rider limit.' }),
@@ -112,91 +101,41 @@ test('toUserFacingGroupRideError maps SQL and PostgREST error codes to clear, ho
   );
 });
 
-test('buildGroupRideInviteUrl uses configured public URL, runtime web origin, or ChaTrack Android custom scheme without inventing domains', () => {
-  assert.equal(
-    buildGroupRideInviteUrl('gri_token123', {
-      publicAppUrl: 'https://track.example.org/',
-      windowOrigin: 'https://other.example',
-      isNativePlatform: false,
-    }),
-    'https://track.example.org/?grInvite=gri_token123'
-  );
+test('invitation RPC wrappers and QR/link artifacts are completely removed', () => {
+  const exportedKeys = Object.keys(groupRideServiceModule);
+  assert.equal(exportedKeys.includes('createGroupRideInvitation'), false);
+  assert.equal(exportedKeys.includes('listGroupRideInvitations'), false);
+  assert.equal(exportedKeys.includes('revokeGroupRideInvitation'), false);
+  assert.equal(exportedKeys.includes('redeemGroupRideInvitation'), false);
 
   assert.equal(
-    buildGroupRideInviteUrl('gri_token123', {
-      windowOrigin: 'https://localhost:3000',
-      isNativePlatform: false,
-    }),
-    'https://localhost:3000/?grInvite=gri_token123'
+    fs.existsSync(path.join(process.cwd(), 'src/services/groupRide/groupRideInviteLinks.ts')),
+    false
   );
 
-  assert.equal(
-    buildGroupRideInviteUrl('GRP-84K2-91MZ-7X3Q', {
-      windowOrigin: 'https://localhost:3000',
-      isNativePlatform: true,
-    }),
-    'com.wayline.gps://group-ride/join?grInvite=GRP-84K2-91MZ-7X3Q'
-  );
-});
+  const pkgJson = JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')
+  ) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+  assert.equal(pkgJson.dependencies?.qrcode, undefined);
+  assert.equal(pkgJson.dependencies?.['@types/qrcode'], undefined);
 
-test('generateGroupRideInviteQrDataUrl generates a valid PNG data URI', async () => {
-  const dataUrl = await generateGroupRideInviteQrDataUrl(
-    'com.wayline.gps://group-ride/join?grInvite=gri_test_token_1234567890'
+  const manifest = fs.readFileSync(
+    path.join(process.cwd(), 'android/app/src/main/AndroidManifest.xml'),
+    'utf8'
   );
-  assert.match(dataUrl, /^data:image\/png;base64,[A-Za-z0-9+/=]+$/);
+  assert.doesNotMatch(manifest, /android:host="group-ride"/);
+  assert.match(manifest, /android\.permission\.CAMERA/);
 });
 
 test('groupRideService RPC wrappers serialize parameters and map typed results accurately', async () => {
   const { client, calls } = createFakeSupabaseClient((fn) => {
     switch (fn) {
       case 'create_group_ride':
-        return { data: [sampleRideRow()], error: null };
       case 'list_my_group_rides':
+      case 'get_group_ride_details':
         return { data: [sampleRideRow()], error: null };
-      case 'create_group_ride_invitation':
-        return {
-          data: [
-            {
-              invitation_id: 'inv-1',
-              ride_id: 'ride-1111',
-              invite_token: 'gri_AbCdEfGhIjKlMnOpQrStUvWxYz1234',
-              invite_code: 'GRP-84K2-91MZ-7X3Q',
-              code_hint: 'GRP-...-7X3Q',
-              label: null,
-              max_uses: 20,
-              status: 'active',
-              expires_at: '2026-12-18T08:00:00.000Z',
-              created_at: '2026-12-17T08:00:00.000Z',
-            },
-          ],
-          error: null,
-        };
-      case 'list_group_ride_invitations':
-        return {
-          data: [
-            {
-              invitation_id: 'inv-1',
-              ride_id: 'ride-1111',
-              code_hint: 'GRP-...-7X3Q',
-              label: null,
-              max_uses: 20,
-              use_count: 1,
-              status: 'active',
-              expires_at: '2026-12-18T08:00:00.000Z',
-              revoked_at: null,
-              created_at: '2026-12-17T08:00:00.000Z',
-            },
-          ],
-          error: null,
-        };
-      case 'revoke_group_ride_invitation':
       case 'set_group_ride_readiness':
         return { data: true, error: null };
-      case 'redeem_group_ride_invitation':
-        return {
-          data: [{ ...sampleRideRow(), joined_event_id: 'evt-join-1' }],
-          error: null,
-        };
       case 'start_group_ride':
         return {
           data: [
@@ -261,29 +200,15 @@ test('groupRideService RPC wrappers serialize parameters and map typed results a
     'user-1'
   );
   assert.equal(created.id, 'ride-1111');
+  assert.equal(created.joiningPolicy, 'restricted');
   assert.equal(created.isServerBacked, true);
   assert.equal(created.participants[0]?.isCurrentUser, true);
 
   const rides = await listMyGroupRides(client, 'user-1');
   assert.equal(rides.length, 1);
 
-  const issued = await createGroupRideInvitation(client, {
-    rideId: 'ride-1111',
-    expiresInHours: 12,
-    maxUses: 8,
-  });
-  assert.equal(issued.invitationId, 'inv-1');
-  assert.equal(issued.inviteCode, 'GRP-84K2-91MZ-7X3Q');
-  assert.match(issued.qrDataUrl, /^data:image\/png;base64,/);
-
-  const invList = await listGroupRideInvitations(client, 'ride-1111');
-  assert.equal(invList[0]?.codeHint, 'GRP-...-7X3Q');
-
-  assert.equal(await revokeGroupRideInvitation(client, 'inv-1'), true);
-
-  const redeemed = await redeemGroupRideInvitation(client, ' GRP-84K2-91MZ-7X3Q ', 'user-1');
-  assert.equal(redeemed.joinedEventId, 'evt-join-1');
-  assert.equal(redeemed.ride.id, 'ride-1111');
+  const details = await getGroupRideDetails(client, 'ride-1111', 'user-1');
+  assert.equal(details?.id, 'ride-1111');
 
   const started = await startGroupRide(client, 'ride-1111');
   assert.equal(started.status, 'active');
@@ -305,7 +230,7 @@ test('groupRideService RPC wrappers serialize parameters and map typed results a
   const left = await leaveGroupRide(client, 'ride-1111');
   assert.equal(left.rideStatus, 'cancelled');
 
-  assert.equal(calls.length, 11);
+  assert.equal(calls.length, 8);
   assert.deepEqual(calls[0], {
     fn: 'create_group_ride',
     args: {
@@ -317,7 +242,7 @@ test('groupRideService RPC wrappers serialize parameters and map typed results a
   });
 });
 
-test('realtime invalidation and push destination helpers handle Group Ride events cleanly', () => {
+test('realtime invalidation and push destination helpers handle Group Ride lifecycle events and drop obsolete invite signals', () => {
   const parsed = parseGroupRideInvalidationPayload({
     kind: 'role_updated',
     ride_id: 'ride-1111',
@@ -338,6 +263,10 @@ test('realtime invalidation and push destination helpers handle Group Ride event
     rideId: 'ride-2222',
   });
 
+  assert.equal(
+    parseGroupRideInvalidationPayload({ kind: 'invitation_updated', ride_id: 'ride-1111' }),
+    null
+  );
   assert.equal(parseGroupRideInvalidationPayload({ kind: 'unknown', ride_id: 'ride-1111' }), null);
   assert.equal(parseGroupRideInvalidationPayload({ kind: 'ride_updated', ride_id: '' }), null);
 
@@ -352,6 +281,9 @@ test('realtime invalidation and push destination helpers handle Group Ride event
     getAndroidPushNotificationDestination({
       type: 'group_ride_invite',
     }),
-    'group-ride'
+    null
   );
+  assert.equal(getAndroidPushNotificationDestination({ type: 'friend_request' }), 'friends');
+  assert.equal(getAndroidPushNotificationDestination({ type: 'chat_message' }), 'chat');
+  assert.equal(getAndroidPushNotificationDestination({ type: 'live_share_family' }), 'family');
 });

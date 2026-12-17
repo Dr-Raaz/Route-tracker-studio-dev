@@ -512,7 +512,7 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
         title={isLeader ? 'End this Group Ride?' : 'Leave this Group Ride?'}
         description={
           isLeader
-            ? 'This ends the Group Ride for all participants and closes active invitations.'
+            ? 'This ends the Group Ride for all participants.'
             : 'You will leave this active Group Ride and return to the Group Ride dashboard.'
         }
         confirmLabel={isLeader ? 'End Ride' : 'Leave Ride'}

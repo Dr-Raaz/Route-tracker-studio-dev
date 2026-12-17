@@ -24,7 +24,7 @@ export interface CreateRideValidationResult {
     description: string | null;
     transportCategory: GroupRideTransportCategory;
     maxParticipants: number;
-    joiningPolicy: 'invitation-only';
+    joiningPolicy: 'restricted';
   };
 }
 
@@ -69,7 +69,7 @@ export function validateCreateRideInput(input: CreateGroupRideInput): CreateRide
         ? input.transportCategory
         : 'motorcycle',
       maxParticipants: GROUP_RIDE_MAX_PARTICIPANTS,
-      joiningPolicy: 'invitation-only',
+      joiningPolicy: 'restricted',
     },
   };
 }
@@ -115,7 +115,7 @@ export function createDraftGroupRideLobby(
     transportCategory: validated.sanitized.transportCategory,
     status: 'lobby',
     maxParticipants: GROUP_RIDE_MAX_PARTICIPANTS,
-    joiningPolicy: 'invitation-only',
+    joiningPolicy: 'restricted',
     isServerBacked: false,
     ownerUserId: identity.userId,
     leaderUserId: identity.userId,
@@ -170,213 +170,6 @@ export function resolveLobbyCapacitySummary(
     remainingSpots,
     isFull: currentCount >= maxCount,
     label: `${currentCount} / ${maxCount} riders`,
-  };
-}
-
-export type JoinInvitationOutcome =
-  | {
-      status: 'empty';
-      title: string;
-      message: string;
-    }
-  | {
-      status: 'permission-required';
-      title: string;
-      message: string;
-    }
-  | {
-      status: 'access-denied';
-      title: string;
-      message: string;
-    }
-  | {
-      status: 'invalid-format';
-      title: string;
-      message: string;
-    }
-  | {
-      status: 'ready';
-      extractedToken: string;
-    };
-
-const BARE_NUMERIC_RIDE_ID_PATTERN = /^\d{1,12}$/;
-const BARE_UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const INVITE_CODE_PATTERN = /^[A-Z0-9]{3,4}(?:-?[A-Z0-9]{4}){1,4}$/i;
-const OPAQUE_TOKEN_PATTERN = /^gri_[A-Za-z0-9_-]{24,128}$/;
-
-export function extractTokenFromInviteUrl(rawUrl: string): {
-  isUrl: boolean;
-  hasRideIdOnlyParam: boolean;
-  token: string | null;
-} {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return { isUrl: false, hasRideIdOnlyParam: false, token: null };
-  }
-
-  if (
-    parsed.protocol !== 'https:' &&
-    parsed.protocol !== 'http:' &&
-    parsed.protocol !== 'com.wayline.gps:'
-  ) {
-    return { isUrl: true, hasRideIdOnlyParam: false, token: null };
-  }
-
-  const tokenParam =
-    parsed.searchParams.get('grInvite') ||
-    parsed.searchParams.get('invite') ||
-    parsed.searchParams.get('token') ||
-    parsed.searchParams.get('code');
-
-  if (tokenParam && tokenParam.trim().length >= 8) {
-    const trimmedParam = tokenParam.trim();
-    if (
-      BARE_NUMERIC_RIDE_ID_PATTERN.test(trimmedParam) ||
-      BARE_UUID_PATTERN.test(trimmedParam)
-    ) {
-      return { isUrl: true, hasRideIdOnlyParam: true, token: null };
-    }
-    return { isUrl: true, hasRideIdOnlyParam: false, token: trimmedParam };
-  }
-
-  const pathMatch = parsed.pathname.match(/\/(?:invite|join)\/([A-Za-z0-9_-]{8,128})\/?$/i);
-  if (pathMatch?.[1]) {
-    if (
-      BARE_NUMERIC_RIDE_ID_PATTERN.test(pathMatch[1]) ||
-      BARE_UUID_PATTERN.test(pathMatch[1])
-    ) {
-      return { isUrl: true, hasRideIdOnlyParam: true, token: null };
-    }
-    return { isUrl: true, hasRideIdOnlyParam: false, token: pathMatch[1] };
-  }
-
-  if (parsed.searchParams.has('rideId') || parsed.searchParams.has('ride_id')) {
-    return { isUrl: true, hasRideIdOnlyParam: true, token: null };
-  }
-
-  return { isUrl: true, hasRideIdOnlyParam: false, token: null };
-}
-
-export function parseIncomingGroupRideInviteUrl(rawUrl: string): string | null {
-  const parsed = extractTokenFromInviteUrl(rawUrl);
-  return parsed.isUrl && !parsed.hasRideIdOnlyParam ? parsed.token : null;
-}
-
-export function validateJoinRideInvitation(params: {
-  mode: 'code' | 'link';
-  rawValue: string;
-  authPhase: AuthState['phase'];
-}): JoinInvitationOutcome {
-  const trimmed = params.rawValue.trim();
-
-  if (!trimmed) {
-    return {
-      status: 'empty',
-      title: params.mode === 'code' ? 'Invitation code required' : 'Invitation link required',
-      message:
-        params.mode === 'code'
-          ? 'Enter the invitation code shared by the ride leader.'
-          : 'Paste an invitation link shared by the ride leader.',
-    };
-  }
-
-  if (params.authPhase === 'signed-out' || params.authPhase === 'profile-setup') {
-    return {
-      status: 'permission-required',
-      title: 'Sign in required to join rides',
-      message:
-        'Group Ride verification checks your account identity against the leader’s invitation. Sign in on My Profile before redeeming an invitation.',
-    };
-  }
-
-  if (params.mode === 'code') {
-    // Allow pasting a full link even while on the Code tab.
-    if (/^(https?|com\.wayline\.gps):\/\//i.test(trimmed)) {
-      const parsedFromLink = extractTokenFromInviteUrl(trimmed);
-      if (parsedFromLink.hasRideIdOnlyParam) {
-        return {
-          status: 'access-denied',
-          title: 'Access denied — missing invitation token',
-          message:
-            'Links containing only a ride ID are rejected. An authorized invitation token from the ride leader is required.',
-        };
-      }
-      if (parsedFromLink.token) {
-        return {
-          status: 'ready',
-          extractedToken: parsedFromLink.token,
-        };
-      }
-    }
-
-    if (
-      BARE_NUMERIC_RIDE_ID_PATTERN.test(trimmed) ||
-      BARE_UUID_PATTERN.test(trimmed)
-    ) {
-      return {
-        status: 'access-denied',
-        title: 'Access denied — invitation required',
-        message:
-          'This looks like a raw ride ID. Group Rides are strictly invitation-only and cannot be joined by ride ID alone.',
-      };
-    }
-
-    if (OPAQUE_TOKEN_PATTERN.test(trimmed)) {
-      return {
-        status: 'ready',
-        extractedToken: trimmed,
-      };
-    }
-
-    if (!INVITE_CODE_PATTERN.test(trimmed)) {
-      return {
-        status: 'invalid-format',
-        title: 'Invalid invitation code format',
-        message:
-          'Enter the invitation code provided by the ride leader (for example, GRP-84K2-91MZ-7X3Q).',
-      };
-    }
-
-    return {
-      status: 'ready',
-      extractedToken: trimmed.toUpperCase(),
-    };
-  }
-
-  const parsedUrl = extractTokenFromInviteUrl(trimmed);
-  if (!parsedUrl.isUrl) {
-    return {
-      status: 'invalid-format',
-      title: 'Invalid invitation link',
-      message:
-        'Paste a valid ChaTrack invitation URL containing an invitation token.',
-    };
-  }
-
-  if (parsedUrl.hasRideIdOnlyParam) {
-    return {
-      status: 'access-denied',
-      title: 'Access denied — missing invitation token',
-      message:
-        'Links containing only a ride ID are rejected. An authorized invitation token from the ride leader is required.',
-    };
-  }
-
-  if (!parsedUrl.token) {
-    return {
-      status: 'invalid-format',
-      title: 'Invitation token not found in link',
-      message:
-        'Make sure you copied the full invitation link including its invite token.',
-    };
-  }
-
-  return {
-    status: 'ready',
-    extractedToken: parsedUrl.token,
   };
 }
 

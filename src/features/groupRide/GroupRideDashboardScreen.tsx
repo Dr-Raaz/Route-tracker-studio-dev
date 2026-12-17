@@ -9,7 +9,6 @@ import {
   Plus,
   RefreshCw,
   Route,
-  Ticket,
   UsersRound,
 } from 'lucide-react';
 import {
@@ -87,7 +86,7 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
               Group Ride
             </h1>
             <p className="w3d-canvas-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-              Invitation-only convoy tracking for up to {GROUP_RIDE_MAX_PARTICIPANTS} riders, with private local completion saving.
+              Private convoy coordination for up to {GROUP_RIDE_MAX_PARTICIPANTS} riders, with private local completion saving.
             </p>
           </div>
           {onRefreshRides && auth?.phase === 'authenticated' && (
@@ -112,7 +111,7 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
             data-testid="group-ride-auth-banner"
           >
             <p>
-              Sign in and finish setting up your ChaTrack profile to create rides, generate invitations, and join convoys.
+              Sign in and finish setting up your ChaTrack profile to create rides and coordinate convoys.
             </p>
             {onOpenProfile && (
               <button
@@ -188,7 +187,7 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
             <div className="space-y-2">
               <div className="flex items-center gap-3">
                 <div className="w3d-surface-secondary w-11 h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/70 dark:border-emerald-800/50 text-emerald-600 dark:text-emerald-300 flex items-center justify-center shrink-0">
-                  <Ticket className="w-5 h-5" />
+                  <UsersRound className="w-5 h-5" />
                 </div>
                 <div>
                   <h2
@@ -199,12 +198,12 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
                   </h2>
                   <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
                     <Lock className="w-3 h-3 shrink-0" />
-                    <span>Invitation-only policy</span>
+                    <span>Friends &amp; group credentials</span>
                   </p>
                 </div>
               </div>
               <p className="w3d-muted text-sm text-slate-600 dark:text-slate-300">
-                Redeem a ride leader&apos;s invitation code, link, or QR code. Bare ride IDs cannot grant access.
+                Link-based invitations have been retired. Joining via Friends requests and Group Username + Password is being prepared.
               </p>
             </div>
 
@@ -214,8 +213,8 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
               className="w3d-btn-secondary w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 active:scale-[0.98] text-slate-900 dark:text-white text-sm font-semibold border border-slate-200/80 dark:border-slate-700 transition-all flex items-center justify-center gap-2 whitespace-nowrap"
               data-testid="group-ride-join-btn"
             >
-              <Ticket className="w-4 h-4 shrink-0" />
-              <span>Join with Invitation</span>
+              <UsersRound className="w-4 h-4 shrink-0" />
+              <span>Join Ride</span>
             </button>
           </section>
         </div>
@@ -260,7 +259,7 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
                   No active group rides
                 </p>
                 <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                  Create a new ride or redeem a leader&apos;s invitation to open your Ride Lobby.
+                  Create a new ride to open your Ride Lobby. Additional friend and group joining flows are arriving next.
                 </p>
               </div>
             ) : (

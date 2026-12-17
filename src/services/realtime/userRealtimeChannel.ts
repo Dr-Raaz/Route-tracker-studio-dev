@@ -49,8 +49,7 @@ export type GroupRideInvalidationKind =
   | 'ride_updated'
   | 'participant_joined'
   | 'participant_left'
-  | 'role_updated'
-  | 'invitation_updated';
+  | 'role_updated';
 
 export interface GroupRideInvalidationEvent {
   kind: GroupRideInvalidationKind;
@@ -201,8 +200,7 @@ export function parseGroupRideInvalidationPayload(
     kind !== 'ride_updated' &&
     kind !== 'participant_joined' &&
     kind !== 'participant_left' &&
-    kind !== 'role_updated' &&
-    kind !== 'invitation_updated'
+    kind !== 'role_updated'
   ) {
     return null;
   }

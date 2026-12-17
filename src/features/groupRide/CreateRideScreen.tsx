@@ -128,7 +128,7 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
               <div>
                 <p className="font-semibold">Account sign-in required</p>
                 <p className="text-xs opacity-90 mt-0.5">
-                  Sign in and complete your ChaTrack profile on My Profile to create a Group Ride and issue invitations.
+                  Sign in and complete your ChaTrack profile on My Profile to create a Group Ride.
                 </p>
               </div>
             </div>
@@ -309,7 +309,7 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
                 <span>Joining policy</span>
               </span>
               <span className="font-semibold text-slate-900 dark:text-white">
-                Invitation-only
+                Restricted (Leader-managed)
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
