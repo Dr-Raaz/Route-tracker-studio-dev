@@ -1,0 +1,287 @@
+import React from 'react';
+import {
+  ArrowLeft,
+  ChevronRight,
+  Clock,
+  Lock,
+  Plus,
+  Route,
+  Ticket,
+  UsersRound,
+} from 'lucide-react';
+import {
+  GROUP_RIDE_MAX_PARTICIPANTS,
+  type CompletedGroupRideSummary,
+  type GroupRideSession,
+} from './groupRideTypes';
+import { getTransportCategoryOption } from './groupRideLogic';
+import { toCompletedGroupRidePresentation } from './groupRideStorageBoundary';
+import { GroupRideTransportIcon } from './GroupRideTransportIcon';
+import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
+import { formatDateShort, formatDistance, formatDurationMs } from '../../utils/format';
+import type { DistanceUnit } from '../../types/settings';
+
+interface GroupRideDashboardScreenProps {
+  activeRides: readonly GroupRideSession[];
+  recentRides: readonly CompletedGroupRideSummary[];
+  unit?: DistanceUnit;
+  onBackToDiscover: () => void;
+  onOpenCreateRide: () => void;
+  onOpenJoinRide: () => void;
+  onOpenActiveRide?: (ride: GroupRideSession) => void;
+  onOpenCompletedRide?: (ride: CompletedGroupRideSummary) => void;
+}
+
+export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> = ({
+  activeRides,
+  recentRides,
+  unit = 'km',
+  onBackToDiscover,
+  onOpenCreateRide,
+  onOpenJoinRide,
+  onOpenActiveRide,
+  onOpenCompletedRide,
+}) => {
+  useAndroidBackHandler(() => {
+    onBackToDiscover();
+    return true;
+  }, true, 10);
+
+  return (
+    <div
+      className="w3d-screen h-full w-full overflow-y-auto pb-[calc(66px+28px+env(safe-area-inset-bottom,0px))] md:pb-8 bg-gradient-to-br from-slate-100 via-slate-50 to-blue-50 dark:from-slate-950 dark:via-slate-950 dark:to-blue-950/30"
+      data-testid="group-ride-dashboard-screen"
+    >
+      <div className="max-w-5xl mx-auto px-3 sm:px-6 pt-[calc(10mm+12px)] pb-5 md:py-8 space-y-5 sm:space-y-6">
+        {/* Header with Back action */}
+        <div className="flex items-start gap-3">
+          <button
+            type="button"
+            onClick={onBackToDiscover}
+            aria-label="Back to Discover"
+            className="w3d-btn-pill w-11 h-11 rounded-2xl border border-white/80 dark:border-white/10 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl shadow-sm flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0"
+            data-testid="group-ride-back-btn"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div className="min-w-0 flex-1">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
+              Group Ride
+            </h1>
+            <p className="w3d-canvas-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+              Invitation-only convoy tracking for up to {GROUP_RIDE_MAX_PARTICIPANTS} riders, with local-first route saving.
+            </p>
+          </div>
+        </div>
+
+        {/* Section A & B: Create Ride & Join Ride */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* A. CREATE RIDE */}
+          <section
+            aria-labelledby="group-ride-create-heading"
+            className="w3d-card rounded-3xl border border-white/80 dark:border-white/10 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl shadow-[0_10px_30px_rgba(15,23,42,0.06)] p-5 flex flex-col justify-between gap-4"
+            data-testid="group-ride-section-create"
+          >
+            <div className="space-y-2">
+              <div className="flex items-center gap-3">
+                <div className="w3d-surface-secondary w-11 h-11 rounded-2xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-800/50 text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
+                  <Plus className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2
+                    id="group-ride-create-heading"
+                    className="text-base sm:text-lg font-bold text-slate-900 dark:text-white"
+                  >
+                    Create Ride
+                  </h2>
+                  <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
+                    Lead a convoy · Up to {GROUP_RIDE_MAX_PARTICIPANTS} riders
+                  </p>
+                </div>
+              </div>
+              <p className="w3d-muted text-sm text-slate-600 dark:text-slate-300">
+                Set your ride name, optional destination, and transport category. You start automatically as the ride leader.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenCreateRide}
+              className="w3d-btn-primary w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-sm font-semibold shadow-sm transition-all flex items-center justify-center gap-2 whitespace-nowrap"
+              data-testid="group-ride-create-btn"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Create Ride</span>
+            </button>
+          </section>
+
+          {/* B. JOIN RIDE */}
+          <section
+            aria-labelledby="group-ride-join-heading"
+            className="w3d-card rounded-3xl border border-white/80 dark:border-white/10 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl shadow-[0_10px_30px_rgba(15,23,42,0.06)] p-5 flex flex-col justify-between gap-4"
+            data-testid="group-ride-section-join"
+          >
+            <div className="space-y-2">
+              <div className="flex items-center gap-3">
+                <div className="w3d-surface-secondary w-11 h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/70 dark:border-emerald-800/50 text-emerald-600 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                  <Ticket className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2
+                    id="group-ride-join-heading"
+                    className="text-base sm:text-lg font-bold text-slate-900 dark:text-white"
+                  >
+                    Join Ride
+                  </h2>
+                  <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <Lock className="w-3 h-3 shrink-0" />
+                    <span>Invitation-only policy</span>
+                  </p>
+                </div>
+              </div>
+              <p className="w3d-muted text-sm text-slate-600 dark:text-slate-300">
+                Redeem a ride leader&apos;s invitation code, link, or QR code. Bare ride IDs cannot grant access.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenJoinRide}
+              className="w3d-btn-secondary w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 active:scale-[0.98] text-slate-900 dark:text-white text-sm font-semibold border border-slate-200/80 dark:border-slate-700 transition-all flex items-center justify-center gap-2 whitespace-nowrap"
+              data-testid="group-ride-join-btn"
+            >
+              <Ticket className="w-4 h-4 shrink-0" />
+              <span>Join with Invitation</span>
+            </button>
+          </section>
+        </div>
+
+        {/* Section C & D: Active Rides & Recent Rides */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* C. ACTIVE RIDES */}
+          <section
+            aria-labelledby="group-ride-active-heading"
+            className="w3d-card rounded-3xl border border-white/80 dark:border-white/10 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl shadow-[0_10px_30px_rgba(15,23,42,0.06)] p-5 space-y-3"
+            data-testid="group-ride-section-active"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2
+                id="group-ride-active-heading"
+                className="text-base font-bold text-slate-900 dark:text-white"
+              >
+                Active Rides
+              </h2>
+              <span className="w3d-muted text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                {activeRides.length} active
+              </span>
+            </div>
+
+            {activeRides.length === 0 ? (
+              <div
+                className="w3d-surface-secondary rounded-2xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 p-5 text-center space-y-1.5"
+                data-testid="group-ride-active-empty"
+              >
+                <UsersRound className="w-6 h-6 mx-auto text-slate-400 dark:text-slate-500" />
+                <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                  No active group rides
+                </p>
+                <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
+                  Rides you create or join will appear here once active group sync is enabled.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {activeRides.map((ride) => {
+                  const transport = getTransportCategoryOption(ride.transportCategory);
+                  return (
+                    <button
+                      key={ride.id}
+                      type="button"
+                      onClick={() => onOpenActiveRide?.(ride)}
+                      className="w3d-row-card w-full min-h-[56px] p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-950/60 hover:border-blue-400 dark:hover:border-blue-500 text-left transition-all flex items-center gap-3"
+                    >
+                      <div className="w3d-surface-secondary w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
+                        <GroupRideTransportIcon category={ride.transportCategory} className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                          {ride.name}
+                        </p>
+                        <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {transport.label} · {ride.participants.length} / {ride.maxParticipants} riders
+                        </p>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* D. RECENT RIDES */}
+          <section
+            aria-labelledby="group-ride-recent-heading"
+            className="w3d-card rounded-3xl border border-white/80 dark:border-white/10 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl shadow-[0_10px_30px_rgba(15,23,42,0.06)] p-5 space-y-3"
+            data-testid="group-ride-section-recent"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2
+                id="group-ride-recent-heading"
+                className="text-base font-bold text-slate-900 dark:text-white"
+              >
+                Recent Rides
+              </h2>
+              <span className="w3d-muted text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                {recentRides.length} saved
+              </span>
+            </div>
+
+            {recentRides.length === 0 ? (
+              <div
+                className="w3d-surface-secondary rounded-2xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 p-5 text-center space-y-1.5"
+                data-testid="group-ride-recent-empty"
+              >
+                <Clock className="w-6 h-6 mx-auto text-slate-400 dark:text-slate-500" />
+                <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                  No completed group rides yet
+                </p>
+                <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
+                  Completed Group Rides will be saved privately on your device, separate from your solo Journey History, so you can reopen routes and summaries offline.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {recentRides.map((record) => {
+                  const summary = toCompletedGroupRidePresentation(record);
+                  return (
+                    <button
+                      key={record.id}
+                      type="button"
+                      onClick={() => onOpenCompletedRide?.(record)}
+                      className="w3d-row-card w-full min-h-[56px] p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-950/60 hover:border-blue-400 dark:hover:border-blue-500 text-left transition-all flex items-center gap-3"
+                      data-testid={`recent-group-ride-${record.id}`}
+                    >
+                      <div className="w3d-surface-secondary w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                        <Route className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                          {summary.title}
+                        </p>
+                        <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 truncate font-mono tabular-nums">
+                          {formatDateShort(Date.parse(record.endedAtIso))} · {formatDistance(record.distanceMeters, unit)} · {formatDurationMs(record.durationMs)}
+                        </p>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+};

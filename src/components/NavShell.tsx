@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Clock,
+  Compass,
   MessageCircle,
   MapPin,
   Moon,
@@ -17,12 +18,18 @@ export type AppRoute =
   | 'live'
   | 'history'
   | 'details'
+  | 'discover'
+  | 'group-ride'
+  | 'group-ride-create'
+  | 'group-ride-join'
+  | 'group-ride-lobby'
+  | 'group-ride-live'
   | 'conversation'
   | 'chat'
   | 'friends'
   | 'profile';
 
-type MainRoute = 'live' | 'history' | 'chat' | 'friends' | 'profile';
+export type MainRoute = 'live' | 'history' | 'discover' | 'chat' | 'friends' | 'profile';
 
 interface NavShellProps {
   activeRoute: AppRoute;
@@ -50,6 +57,7 @@ const mobileNavItems: Array<{
 }> = [
   { id: 'live', route: 'live', label: 'Live', icon: Navigation },
   { id: 'history', route: 'history', label: 'History', icon: Clock },
+  { id: 'discover', route: 'discover', label: 'Discover', icon: Compass },
   { id: 'chat', route: 'chat', label: 'Chat', icon: MessageCircle },
   { id: 'friends', route: 'friends', label: 'Friends', icon: UsersRound },
   { id: 'profile', route: 'profile', label: 'Profile', icon: UserRound },
@@ -72,11 +80,19 @@ export const NavShell: React.FC<NavShellProps> = ({
   onToggleTheme,
   children,
 }) => {
-  const selectedRoute = activeRoute === 'details'
-    ? 'history'
-    : activeRoute === 'conversation'
-      ? 'chat'
-      : activeRoute;
+  const selectedRoute: MainRoute =
+    activeRoute === 'details'
+      ? 'history'
+      : activeRoute === 'conversation'
+        ? 'chat'
+        : activeRoute === 'discover' ||
+            activeRoute === 'group-ride' ||
+            activeRoute === 'group-ride-create' ||
+            activeRoute === 'group-ride-join' ||
+            activeRoute === 'group-ride-lobby' ||
+            activeRoute === 'group-ride-live'
+          ? 'discover'
+          : activeRoute;
   const mobileSelectedIndex = mobileNavItems.findIndex(({ route }) => route === selectedRoute);
   const navButtonClass = (route: MainRoute, isSelected = selectedRoute === route) =>
     `w3d-nav-tab ${isSelected ? 'w3d-nav-tab-active' : 'w3d-nav-tab-idle'} relative min-h-[40px] px-1 text-xs lg:text-sm font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
@@ -117,7 +133,7 @@ export const NavShell: React.FC<NavShellProps> = ({
           </span>
         </a>
 
-        <nav aria-label="Primary navigation" className="flex flex-1 justify-center items-center gap-2 lg:gap-7 min-w-0">
+        <nav aria-label="Primary navigation" className="flex flex-1 justify-center items-center gap-2 lg:gap-6 min-w-0">
           <button type="button" onClick={() => onNavigate('live')} className={navButtonClass('live')}>
             <span>Live Track</span>
             {isRecording && (
@@ -128,6 +144,10 @@ export const NavShell: React.FC<NavShellProps> = ({
           <button type="button" onClick={() => onNavigate('history')} className={navButtonClass('history')}>
             <span>History ({journeyCount})</span>
             {selectedRoute === 'history' && <span className="w3d-nav-underline absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-400 rounded-full" />}
+          </button>
+          <button type="button" onClick={() => onNavigate('discover')} className={navButtonClass('discover')} data-testid="desktop-nav-discover">
+            <span>Discover</span>
+            {selectedRoute === 'discover' && <span className="w3d-nav-underline absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-400 rounded-full" />}
           </button>
           <button type="button" onClick={() => onNavigate('chat')} className={navButtonClass('chat')}>
             <span className="relative inline-flex items-center">
@@ -194,11 +214,11 @@ export const NavShell: React.FC<NavShellProps> = ({
       {/* Floating glass navigation pill; safe-area spacing keeps it above Android system navigation. */}
       <nav
         aria-label="Mobile navigation"
-        className="w3d-mobile-nav md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 isolate h-[66px] w-[calc(100%-28px)] max-w-[390px] rounded-full border border-white/70 dark:border-white/10 bg-white/62 dark:bg-slate-900/62 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-5 items-center px-1.5"
+        className="w3d-mobile-nav md:hidden fixed bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2 z-40 isolate h-[66px] w-[calc(100%-24px)] max-w-[420px] rounded-full border border-white/70 dark:border-white/10 bg-white/62 dark:bg-slate-900/62 backdrop-blur-2xl shadow-[0_10px_34px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.5)] grid grid-cols-6 items-center px-1.5"
       >
         <span
           aria-hidden="true"
-          className="w3d-mobile-nav-indicator pointer-events-none absolute left-1.5 top-1.5 z-0 h-[54px] w-[calc((100%_-_12px)_/_5)] rounded-full border border-slate-300/80 dark:border-white/10 bg-gradient-to-br from-slate-200/95 to-blue-100/90 dark:from-white/16 dark:to-blue-400/10 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_3px_12px_rgba(59,130,246,0.16)] transition-transform duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+          className="w3d-mobile-nav-indicator pointer-events-none absolute left-1.5 top-1.5 z-0 h-[54px] w-[calc((100%_-_12px)_/_6)] rounded-full border border-slate-300/80 dark:border-white/10 bg-gradient-to-br from-slate-200/95 to-blue-100/90 dark:from-white/16 dark:to-blue-400/10 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_3px_12px_rgba(59,130,246,0.16)] transition-transform duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
           style={{ transform: `translateX(${Math.max(0, mobileSelectedIndex) * 100}%)` }}
         />
         {mobileNavItems.map(({ id, route, label, icon: Icon }) => (
@@ -206,8 +226,9 @@ export const NavShell: React.FC<NavShellProps> = ({
             key={id}
             type="button"
             onClick={() => onNavigate(route)}
-            aria-label={id === 'history' ? `History, ${journeyCount} journeys` : id === 'live' ? 'Live Track' : id === 'friends' ? 'Connect Friends' : id === 'profile' ? 'My Profile' : 'Chat'}
+            aria-label={id === 'history' ? `History, ${journeyCount} journeys` : id === 'live' ? 'Live Track' : id === 'discover' ? 'Discover' : id === 'friends' ? 'Connect Friends' : id === 'profile' ? 'My Profile' : 'Chat'}
             aria-current={selectedRoute === route ? 'page' : undefined}
+            data-testid={`mobile-nav-${id}`}
             className={`relative z-10 h-[54px] min-h-[44px] min-w-0 mx-0.5 rounded-full flex flex-col items-center justify-center gap-0.5 transition-colors duration-300 ${
               selectedRoute === route
                 ? 'w3d-mobile-nav-item-active text-blue-700 dark:text-blue-200'

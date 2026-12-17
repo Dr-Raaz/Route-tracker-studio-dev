@@ -4,10 +4,21 @@
  */
 
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { NavShell, type AppRoute } from './components/NavShell';
+import { NavShell, type AppRoute, type MainRoute } from './components/NavShell';
 import { ChatScreen } from './features/chat/ChatScreen';
 import { ConversationScreen } from './features/chat/ConversationScreen';
+import { DiscoverScreen } from './features/discover/DiscoverScreen';
 import { ConnectFriendsScreen } from './features/friends/ConnectFriendsScreen';
+import { CreateRideScreen } from './features/groupRide/CreateRideScreen';
+import { GroupRideDashboardScreen } from './features/groupRide/GroupRideDashboardScreen';
+import { JoinRideScreen } from './features/groupRide/JoinRideScreen';
+import { RideLobbyScreen } from './features/groupRide/RideLobbyScreen';
+import {
+  createDraftGroupRideLobby,
+  resolveCurrentRiderIdentity,
+  resolveDiscoverBackAction,
+} from './features/groupRide/groupRideLogic';
+import type { GroupRideSession } from './features/groupRide/groupRideTypes';
 import { HistoryScreen } from './features/history/HistoryScreen';
 import { JourneyDetailsScreen } from './features/playback/JourneyDetailsScreen';
 import { MyProfileScreen } from './features/profile/MyProfileScreen';
@@ -35,6 +46,10 @@ import { dispatchAndroidBack } from './utils/androidBackNavigation';
 
 const SharedLocationMap = lazy(() =>
   import('./features/chat/SharedLocationMap').then((mod) => ({ default: mod.SharedLocationMap }))
+);
+
+const GroupRideMapScreen = lazy(() =>
+  import('./features/groupRide/GroupRideMapScreen').then((mod) => ({ default: mod.GroupRideMapScreen }))
 );
 
 export default function App() {
@@ -72,6 +87,10 @@ export default function App() {
   const chatScrollPositionRef = useRef({ pageScrollTop: 0, conversationsScrollTop: 0 });
   const [selectedJourneyId, setSelectedJourneyId] = useState<string | null>(null);
   const [isSharedMapOpen, setIsSharedMapOpen] = useState(false);
+  const [groupRideLobbySession, setGroupRideLobbySession] = useState<GroupRideSession | null>(null);
+  const [groupRideLiveOrigin, setGroupRideLiveOrigin] = useState<'group-ride-lobby' | 'group-ride'>('group-ride-lobby');
+  const groupRideLiveOriginRef = useRef<'group-ride-lobby' | 'group-ride'>(groupRideLiveOrigin);
+  groupRideLiveOriginRef.current = groupRideLiveOrigin;
   const family = useFamily(auth.state);
   const chat = useChat(auth.state, friends.friends, activeRoute, family.familyPeerIds);
   const isSharedMapVisible =
@@ -121,7 +140,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const handleNavigate = useCallback((route: 'live' | 'history' | 'chat' | 'friends' | 'profile') => {
+  const handleNavigate = useCallback((route: MainRoute) => {
     if (conversationHistoryEntryRef.current) {
       window.history.replaceState(previousHistoryStateRef.current ?? null, '');
       conversationHistoryEntryRef.current = false;
@@ -221,6 +240,15 @@ export default function App() {
       if (activeRouteRef.current === 'details') {
         setActiveRoute('history');
         setSelectedJourneyId(null);
+        return;
+      }
+
+      const discoverBack = resolveDiscoverBackAction(
+        activeRouteRef.current,
+        groupRideLiveOriginRef.current
+      );
+      if (discoverBack) {
+        setActiveRoute(discoverBack);
         return;
       }
 
@@ -371,7 +399,7 @@ export default function App() {
   return (
     <NavShell
       activeRoute={activeRoute}
-      hideNavigation={activeRoute === 'conversation'}
+      hideNavigation={activeRoute === 'conversation' || activeRoute === 'group-ride-live'}
       isRecording={isRecording}
       journeyCount={journeys.length}
       hasUnreadChat={notifications.hasUnreadChat}
@@ -432,6 +460,82 @@ export default function App() {
           onExportGpx={exportGpx}
           onDeleteJourney={deleteJourney}
         />
+      )}
+
+      {activeRoute === 'discover' && (
+        <DiscoverScreen
+          onOpenFeature={(featureId) => {
+            if (featureId === 'group-ride') {
+              setActiveRoute('group-ride');
+            }
+          }}
+        />
+      )}
+
+      {activeRoute === 'group-ride' && (
+        <GroupRideDashboardScreen
+          activeRides={[]}
+          recentRides={[]}
+          unit={settings.unit}
+          onBackToDiscover={() => setActiveRoute('discover')}
+          onOpenCreateRide={() => setActiveRoute('group-ride-create')}
+          onOpenJoinRide={() => setActiveRoute('group-ride-join')}
+          onOpenActiveRide={(ride) => {
+            setGroupRideLobbySession(ride);
+            setActiveRoute('group-ride-lobby');
+          }}
+        />
+      )}
+
+      {activeRoute === 'group-ride-create' && (
+        <CreateRideScreen
+          auth={auth.state}
+          onCancel={() => setActiveRoute('group-ride')}
+          onContinueToLobbyPreview={(input) => {
+            const draftLobby = createDraftGroupRideLobby(input, auth.state);
+            setGroupRideLobbySession(draftLobby);
+            setActiveRoute('group-ride-lobby');
+          }}
+        />
+      )}
+
+      {activeRoute === 'group-ride-join' && (
+        <JoinRideScreen
+          auth={auth.state}
+          onBack={() => setActiveRoute('group-ride')}
+          onOpenProfile={() => setActiveRoute('profile')}
+        />
+      )}
+
+      {activeRoute === 'group-ride-lobby' && groupRideLobbySession && (
+        <RideLobbyScreen
+          ride={groupRideLobbySession}
+          currentUserId={resolveCurrentRiderIdentity(auth.state).userId}
+          onBack={() => setActiveRoute('group-ride')}
+          onStartRide={() => {
+            setGroupRideLiveOrigin('group-ride-lobby');
+            setActiveRoute('group-ride-live');
+          }}
+          onLeaveRide={() => {
+            setGroupRideLobbySession(null);
+            setActiveRoute('group-ride');
+          }}
+        />
+      )}
+
+      {activeRoute === 'group-ride-live' && groupRideLobbySession && (
+        <Suspense fallback={null}>
+          <GroupRideMapScreen
+            ride={groupRideLobbySession}
+            currentUserId={resolveCurrentRiderIdentity(auth.state).userId}
+            theme={settings.theme}
+            onBack={() => setActiveRoute(groupRideLiveOrigin)}
+            onEndRide={() => {
+              setGroupRideLobbySession(null);
+              setActiveRoute('group-ride');
+            }}
+          />
+        </Suspense>
       )}
 
       {activeRoute === 'chat' && (
