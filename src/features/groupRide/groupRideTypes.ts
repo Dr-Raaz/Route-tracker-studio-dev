@@ -4,11 +4,15 @@ export type GroupRideTransportCategory = 'motorcycle' | 'car' | 'bicycle' | 'wal
 
 export type GroupRideJoiningPolicy = 'invitation-only';
 
+export type GroupRideStatus = 'lobby' | 'active' | 'completed' | 'cancelled';
+
 export type GroupRideParticipantRole = 'leader' | 'sweep' | 'rider';
 
 export type GroupRideReadinessStatus = 'ready' | 'waiting' | 'local-preview';
 
 export type GroupRideAlertKind = 'fuel' | 'break' | 'help' | 'sos';
+
+export type GroupRideInvitationStatus = 'active' | 'revoked' | 'exhausted' | 'expired';
 
 export interface GroupRideTransportOption {
   id: GroupRideTransportCategory;
@@ -52,6 +56,17 @@ export interface GroupRideParticipant {
   transportCategory: GroupRideTransportCategory;
   readiness: GroupRideReadinessStatus;
   isCurrentUser: boolean;
+  joinedAtIso?: string;
+}
+
+export interface GroupRideEventItem {
+  id: string;
+  eventType: string;
+  actorUserId: string | null;
+  actorDisplayName: string | null;
+  targetUserId: string | null;
+  targetDisplayName: string | null;
+  createdAtIso: string;
 }
 
 export interface GroupRideSession {
@@ -60,12 +75,45 @@ export interface GroupRideSession {
   destination: string | null;
   description: string | null;
   transportCategory: GroupRideTransportCategory;
+  status: GroupRideStatus;
   maxParticipants: number;
   joiningPolicy: GroupRideJoiningPolicy;
-  isServerBacked: false;
+  isServerBacked: boolean;
+  ownerUserId?: string;
   leaderUserId: string;
   sweepUserId: string | null;
   participants: GroupRideParticipant[];
+  events?: GroupRideEventItem[];
+  createdAtIso: string;
+  startedAtIso?: string | null;
+  endedAtIso?: string | null;
+}
+
+export interface GroupRideInvitationMetadata {
+  invitationId: string;
+  rideId: string;
+  codeHint: string;
+  label: string | null;
+  maxUses: number;
+  useCount: number;
+  status: GroupRideInvitationStatus;
+  expiresAtIso: string;
+  revokedAtIso: string | null;
+  createdAtIso: string;
+}
+
+export interface IssuedGroupRideInvitation {
+  invitationId: string;
+  rideId: string;
+  inviteToken: string;
+  inviteCode: string;
+  inviteUrl: string;
+  qrDataUrl: string;
+  codeHint: string;
+  label: string | null;
+  maxUses: number;
+  status: GroupRideInvitationStatus;
+  expiresAtIso: string;
   createdAtIso: string;
 }
 

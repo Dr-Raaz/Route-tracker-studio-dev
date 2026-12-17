@@ -4,7 +4,8 @@ import type { Database } from '../supabase/database.types';
 type PushEvent =
   | { kind: 'chat_message'; message_id: string }
   | { kind: 'friend_request'; request_id: string }
-  | { kind: 'location_request'; session_id: string };
+  | { kind: 'location_request'; session_id: string }
+  | { kind: 'group_ride_event'; event_id: string };
 
 /**
  * Push is best-effort: notification delivery must never turn a successful

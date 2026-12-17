@@ -40,7 +40,8 @@ interface GroupRideMapScreenProps {
   currentUserId: string;
   theme: ThemeMode;
   onBack: () => void;
-  onEndRide: () => void;
+  onEndRide: () => Promise<void> | void;
+  onLeaveRide?: () => Promise<void> | void;
 }
 
 const ALERT_OPTIONS: Array<{
@@ -53,25 +54,25 @@ const ALERT_OPTIONS: Array<{
     kind: 'fuel',
     label: 'Fuel',
     icon: Fuel,
-    notice: 'Fuel stop request previewed. Group alert broadcasting connects in a later phase.',
+    notice: 'Fuel stop alerts activate once live convoy telemetry connects in Phase 5.',
   },
   {
     kind: 'break',
     label: 'Break',
     icon: Coffee,
-    notice: 'Rest break signal previewed. Group alert broadcasting connects in a later phase.',
+    notice: 'Rest break alerts activate once live convoy telemetry connects in Phase 5.',
   },
   {
     kind: 'help',
     label: 'Help',
     icon: HelpCircle,
-    notice: 'Assistance ping previewed. Group alert broadcasting connects in a later phase.',
+    notice: 'Assistance alerts activate once live convoy telemetry connects in Phase 5.',
   },
   {
     kind: 'sos',
     label: 'SOS',
     icon: AlertOctagon,
-    notice: 'SOS alert broadcasting connects once live Group Ride sync is enabled.',
+    notice: 'SOS alert escalation activates in Phase 5. No emergency alert has been dispatched.',
   },
 ];
 
@@ -81,6 +82,7 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
   theme,
   onBack,
   onEndRide,
+  onLeaveRide,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -304,7 +306,7 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
               Waiting for live GPS &amp; group sync
             </p>
             <p className="w3d-muted mt-0.5 leading-relaxed text-slate-600 dark:text-slate-400">
-              No live GPS fixes or remote rider positions are displayed in Phase 1. Marker rendering and shared convoy sync activate once connected to ChaTrack&apos;s native location engine in the next phase.
+              Ride membership and lifecycle are active. Live GPS rider positions and convoy markers activate once native Group Ride telemetry connects.
             </p>
           </div>
 
@@ -494,8 +496,8 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
 
       <ConfirmDialog
         open={sosConfirmOpen}
-        title="SOS Alert (Phase 1 Preview)"
-        description="Emergency SOS alert broadcasting to group riders will activate once live Group Ride synchronization is connected. No alert has been sent."
+        title="SOS Alert"
+        description="Emergency SOS alert broadcasting to group riders activates once live GPS convoy sync connects in Phase 5. No alert has been sent."
         confirmLabel="Understood"
         cancelLabel="Close"
         onConfirm={() => {
@@ -510,14 +512,19 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
         title={isLeader ? 'End this Group Ride?' : 'Leave this Group Ride?'}
         description={
           isLeader
-            ? 'This closes the Phase 1 Group Ride map view and returns to the Group Ride dashboard. Local ride recording will be connected in a later phase.'
-            : 'This closes the Group Ride map view and returns to the Group Ride dashboard.'
+            ? 'This ends the Group Ride for all participants and closes active invitations.'
+            : 'You will leave this active Group Ride and return to the Group Ride dashboard.'
         }
         confirmLabel={isLeader ? 'End Ride' : 'Leave Ride'}
         destructive
         onConfirm={() => {
           setEndConfirmOpen(false);
-          onEndRide();
+          const action = isLeader ? onEndRide : (onLeaveRide ?? onEndRide);
+          void Promise.resolve(action()).catch((err: unknown) => {
+            setStatusFeedback(
+              err instanceof Error ? err.message : 'Unable to update ride state right now.'
+            );
+          });
         }}
         onCancel={() => setEndConfirmOpen(false)}
       />

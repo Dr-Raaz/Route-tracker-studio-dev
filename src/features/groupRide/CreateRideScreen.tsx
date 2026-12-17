@@ -1,5 +1,13 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Info, Lock, ShieldCheck, UsersRound } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Loader2,
+  Lock,
+  ShieldCheck,
+  UserCheck,
+  UsersRound,
+} from 'lucide-react';
 import type { AuthState } from '../../services/auth/authState';
 import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
 import {
@@ -17,14 +25,20 @@ import { GroupRideTransportIcon } from './GroupRideTransportIcon';
 
 interface CreateRideScreenProps {
   auth: AuthState;
+  isSubmitting?: boolean;
+  serverError?: string | null;
   onCancel: () => void;
-  onContinueToLobbyPreview: (input: CreateGroupRideInput) => void;
+  onCreateRide: (input: CreateGroupRideInput) => Promise<void> | void;
+  onOpenProfile?: () => void;
 }
 
 export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
   auth,
+  isSubmitting = false,
+  serverError = null,
   onCancel,
-  onContinueToLobbyPreview,
+  onCreateRide,
+  onOpenProfile,
 }) => {
   const [name, setName] = useState('');
   const [destination, setDestination] = useState('');
@@ -32,16 +46,28 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
   const [transportCategory, setTransportCategory] =
     useState<GroupRideTransportCategory>('motorcycle');
   const [errors, setErrors] = useState<CreateRideValidationErrors>({});
+  const [localError, setLocalError] = useState<string | null>(null);
 
   useAndroidBackHandler(() => {
     onCancel();
     return true;
   }, true, 15);
 
+  const isSignedOut =
+    auth.phase === 'signed-out' || auth.phase === 'profile-setup';
   const leaderIdentity = resolveCurrentRiderIdentity(auth);
+  const effectiveError = localError || serverError;
 
-  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setLocalError(null);
+    if (isSignedOut) {
+      setLocalError(
+        'Sign in and complete your ChaTrack profile on My Profile before creating a Group Ride.'
+      );
+      return;
+    }
+
     const input: CreateGroupRideInput = {
       name,
       destination,
@@ -54,7 +80,13 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
       return;
     }
     setErrors({});
-    onContinueToLobbyPreview(input);
+    try {
+      await onCreateRide(input);
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Could not create the Group Ride right now.'
+      );
+    }
   };
 
   return (
@@ -84,17 +116,34 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
           </div>
         </div>
 
-        {/* Honest Phase 1 status */}
-        <div
-          role="status"
-          className="w3d-status-info rounded-2xl border border-blue-200/80 dark:border-blue-800/60 bg-blue-50/85 dark:bg-blue-950/50 backdrop-blur-xl p-3.5 flex items-start gap-3 text-xs sm:text-sm text-blue-950 dark:text-blue-100"
-          data-testid="create-ride-phase1-notice"
-        >
-          <Info className="w-4 h-4 mt-0.5 shrink-0 text-blue-600 dark:text-blue-300" />
-          <p>
-            Phase 1 UI preview: submitting opens a local Ride Lobby draft without publishing to Supabase yet. Server ride creation and live invitations will be connected in the next phase.
-          </p>
-        </div>
+        {/* Account Sign-in Requirement */}
+        {isSignedOut && (
+          <div
+            role="status"
+            className="w3d-status-warning rounded-2xl border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/85 dark:bg-amber-950/55 backdrop-blur-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-amber-950 dark:text-amber-100"
+            data-testid="create-ride-auth-permission-state"
+          >
+            <div className="flex items-start gap-3">
+              <UserCheck className="w-5 h-5 mt-0.5 shrink-0 text-amber-600 dark:text-amber-300" />
+              <div>
+                <p className="font-semibold">Account sign-in required</p>
+                <p className="text-xs opacity-90 mt-0.5">
+                  Sign in and complete your ChaTrack profile on My Profile to create a Group Ride and issue invitations.
+                </p>
+              </div>
+            </div>
+            {onOpenProfile && (
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                className="w3d-btn-secondary min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-300/80 dark:border-amber-700 text-xs font-semibold text-amber-950 dark:text-amber-100 whitespace-nowrap shrink-0"
+                data-testid="create-ride-open-profile-btn"
+              >
+                Open My Profile
+              </button>
+            )}
+          </div>
+        )}
 
         <form
           onSubmit={handleSubmit}
@@ -114,14 +163,16 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
               type="text"
               value={name}
               maxLength={80}
+              disabled={isSubmitting}
               placeholder="e.g. Sunday Coastal Loop"
               onChange={(e) => {
                 setName(e.target.value);
                 if (errors.name) setErrors((prev) => ({ ...prev, name: undefined }));
+                if (localError) setLocalError(null);
               }}
               aria-invalid={Boolean(errors.name)}
               aria-describedby={errors.name ? 'group-ride-name-error' : undefined}
-              className="w3d-input w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w3d-input w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60"
               data-testid="create-ride-name-input"
             />
             {errors.name && (
@@ -137,7 +188,7 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
           </div>
 
           {/* Transport Category */}
-          <fieldset className="space-y-2.5">
+          <fieldset className="space-y-2.5" disabled={isSubmitting}>
             <legend className="text-sm font-semibold text-slate-900 dark:text-white">
               Transport category
             </legend>
@@ -196,12 +247,13 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
               type="text"
               value={destination}
               maxLength={120}
+              disabled={isSubmitting}
               placeholder="e.g. Half Moon Bay Overlook"
               onChange={(e) => {
                 setDestination(e.target.value);
                 if (errors.destination) setErrors((prev) => ({ ...prev, destination: undefined }));
               }}
-              className="w3d-input w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w3d-input w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60"
               data-testid="create-ride-destination-input"
             />
             {errors.destination && (
@@ -224,12 +276,13 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
               rows={3}
               value={description}
               maxLength={280}
+              disabled={isSubmitting}
               placeholder="Meetup notes, pace expectations, or planned fuel stops…"
               onChange={(e) => {
                 setDescription(e.target.value);
                 if (errors.description) setErrors((prev) => ({ ...prev, description: undefined }));
               }}
-              className="w3d-input w-full px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-y"
+              className="w3d-input w-full px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-y disabled:opacity-60"
               data-testid="create-ride-description-input"
             />
             {errors.description && (
@@ -270,22 +323,36 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
             </div>
           </div>
 
+          {effectiveError && (
+            <div
+              role="alert"
+              className="w3d-status-danger rounded-2xl border border-rose-300/80 dark:border-rose-800/70 bg-rose-50/90 dark:bg-rose-950/60 p-3.5 flex items-start gap-3 text-xs sm:text-sm text-rose-950 dark:text-rose-100"
+              data-testid="create-ride-submit-error"
+            >
+              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+              <span>{effectiveError}</span>
+            </div>
+          )}
+
           {/* Clear Create / Cancel actions */}
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
             <button
               type="button"
               onClick={onCancel}
-              className="w3d-btn-secondary min-h-[44px] px-5 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors whitespace-nowrap"
+              disabled={isSubmitting}
+              className="w3d-btn-secondary min-h-[44px] px-5 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors whitespace-nowrap disabled:opacity-60"
               data-testid="create-ride-cancel-btn"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="w3d-btn-primary min-h-[44px] px-5 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-sm font-semibold shadow-sm transition-all whitespace-nowrap"
+              disabled={isSubmitting}
+              className="w3d-btn-primary min-h-[44px] px-5 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-sm font-semibold shadow-sm transition-all whitespace-nowrap inline-flex items-center justify-center gap-2 disabled:opacity-60"
               data-testid="create-ride-submit-btn"
             >
-              Preview Ride Lobby
+              {isSubmitting && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
+              <span>{isSubmitting ? 'Creating Ride…' : 'Create Group Ride'}</span>
             </button>
           </div>
         </form>

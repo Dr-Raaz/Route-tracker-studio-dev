@@ -134,12 +134,12 @@ test('GroupRideDashboardScreen renders Create Ride, Join Ride, Active Rides, Rec
   assert.ok(withRecentHtml.includes('Morning Valley Loop'));
 });
 
-test('CreateRideScreen renders all 4 transport categories, 20-rider limit, invitation-only policy, and honest Phase 1 preview notice', () => {
+test('CreateRideScreen renders all 4 transport categories, 20-rider limit, invitation-only policy, and signed-out notice', () => {
   const html = renderToStaticMarkup(
     React.createElement(CreateRideScreen, {
       auth: signedInAuth,
       onCancel: () => undefined,
-      onContinueToLobbyPreview: () => undefined,
+      onCreateRide: () => undefined,
     })
   );
 
@@ -154,16 +154,29 @@ test('CreateRideScreen renders all 4 transport categories, 20-rider limit, invit
   assert.ok(html.includes('20 (including leader)'));
   assert.ok(html.includes('Invitation-only'));
   assert.ok(html.includes('Alex Rider (Automatic)'));
-  assert.ok(html.includes('data-testid="create-ride-phase1-notice"'));
   assert.ok(html.includes('data-testid="create-ride-cancel-btn"'));
   assert.ok(html.includes('data-testid="create-ride-submit-btn"'));
+  assert.ok(html.includes('Create Group Ride'));
+  assert.ok(!html.includes('data-testid="create-ride-auth-permission-state"'));
+
+  const signedOutCreateHtml = renderToStaticMarkup(
+    React.createElement(CreateRideScreen, {
+      auth: signedOutAuth,
+      onCancel: () => undefined,
+      onCreateRide: () => undefined,
+      onOpenProfile: () => undefined,
+    })
+  );
+  assert.ok(signedOutCreateHtml.includes('data-testid="create-ride-auth-permission-state"'));
+  assert.ok(signedOutCreateHtml.includes('data-testid="create-ride-open-profile-btn"'));
 });
 
-test('JoinRideScreen shows invitation-only policy, code/link/QR entry points, and signed-out permission notice', () => {
+test('JoinRideScreen shows invitation-only policy, code/link/QR entry points, prefilled invites, and signed-out permission notice', () => {
   const signedOutHtml = renderToStaticMarkup(
     React.createElement(JoinRideScreen, {
       auth: signedOutAuth,
       onBack: () => undefined,
+      onRedeemInvitation: () => undefined,
       onOpenProfile: () => undefined,
     })
   );
@@ -179,14 +192,17 @@ test('JoinRideScreen shows invitation-only policy, code/link/QR entry points, an
   const signedInHtml = renderToStaticMarkup(
     React.createElement(JoinRideScreen, {
       auth: signedInAuth,
+      initialInviteValue: 'GRP-84K2-91MZ-7X3Q',
       onBack: () => undefined,
+      onRedeemInvitation: () => undefined,
     })
   );
   assert.ok(!signedInHtml.includes('data-testid="join-ride-auth-permission-state"'));
+  assert.ok(signedInHtml.includes('GRP-84K2-91MZ-7X3Q'));
 });
 
-test('RideLobbyScreen renders only real leader participant, Sweep slot, 20-rider cap, and enforces leader-only controls', () => {
-  const lobby = createDraftGroupRideLobby(
+test('RideLobbyScreen renders participants, Sweep assignment, leadership transfer, and enforces leader-only controls', () => {
+  const baseLobby = createDraftGroupRideLobby(
     {
       name: 'Highland Pass Ride',
       destination: 'Summit Station',
@@ -195,40 +211,94 @@ test('RideLobbyScreen renders only real leader participant, Sweep slot, 20-rider
     },
     signedInAuth
   );
+  const lobbyWithTwoRiders = {
+    ...baseLobby,
+    isServerBacked: true,
+    participants: [
+      ...baseLobby.participants,
+      {
+        userId: 'rider-2',
+        displayName: 'Sam Rider',
+        username: 'sam_rider',
+        role: 'rider' as const,
+        transportCategory: 'car' as const,
+        readiness: 'waiting' as const,
+        isCurrentUser: false,
+      },
+    ],
+  };
 
   const leaderHtml = renderToStaticMarkup(
     React.createElement(RideLobbyScreen, {
-      ride: lobby,
+      ride: lobbyWithTwoRiders,
       currentUserId: 'user-leader-1',
+      invitations: [
+        {
+          invitationId: 'inv-1',
+          rideId: lobbyWithTwoRiders.id,
+          codeHint: 'GRP-...-7X3Q',
+          label: null,
+          maxUses: 20,
+          useCount: 1,
+          status: 'active',
+          expiresAtIso: '2026-12-18T08:00:00.000Z',
+          revokedAtIso: null,
+          createdAtIso: '2026-12-17T08:00:00.000Z',
+        },
+      ],
+      issuedInvitation: {
+        invitationId: 'inv-1',
+        rideId: lobbyWithTwoRiders.id,
+        inviteToken: 'gri_AbCdEfGhIjKlMnOpQrStUvWxYz1234',
+        inviteCode: 'GRP-84K2-91MZ-7X3Q',
+        inviteUrl: 'com.wayline.gps://group-ride/join?grInvite=gri_AbCdEfGhIjKlMnOpQrStUvWxYz1234',
+        qrDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        codeHint: 'GRP-...-7X3Q',
+        label: null,
+        maxUses: 20,
+        status: 'active',
+        expiresAtIso: '2026-12-18T08:00:00.000Z',
+        createdAtIso: '2026-12-17T08:00:00.000Z',
+      },
       onBack: () => undefined,
       onStartRide: () => undefined,
       onLeaveRide: () => undefined,
+      onAssignSweep: () => undefined,
+      onTransferLeader: () => undefined,
     })
   );
 
   assert.ok(leaderHtml.includes('data-testid="ride-lobby-screen"'));
   assert.ok(leaderHtml.includes('Highland Pass Ride'));
-  assert.ok(leaderHtml.includes('1 / 20 riders'));
+  assert.ok(leaderHtml.includes('2 / 20 riders'));
   assert.ok(leaderHtml.includes('Sweep Designation'));
   assert.ok(leaderHtml.includes('Unassigned'));
   assert.ok(leaderHtml.includes('data-testid="ride-lobby-leader-controls"'));
   assert.ok(leaderHtml.includes('data-testid="ride-lobby-invite-btn"'));
   assert.ok(leaderHtml.includes('data-testid="ride-lobby-start-btn"'));
   assert.ok(leaderHtml.includes('data-testid="ride-lobby-leave-btn"'));
+  assert.ok(leaderHtml.includes('data-testid="assign-sweep-rider-2"'));
+  assert.ok(leaderHtml.includes('data-testid="transfer-leader-rider-2"'));
 
   const nonLeaderHtml = renderToStaticMarkup(
     React.createElement(RideLobbyScreen, {
-      ride: lobby,
-      currentUserId: 'non-leader-user',
+      ride: lobbyWithTwoRiders,
+      currentUserId: 'rider-2',
       onBack: () => undefined,
       onStartRide: () => undefined,
       onLeaveRide: () => undefined,
+      onAssignSweep: () => undefined,
+      onTransferLeader: () => undefined,
+      onSetReadiness: () => undefined,
     })
   );
 
   assert.ok(!nonLeaderHtml.includes('data-testid="ride-lobby-leader-controls"'));
   assert.ok(!nonLeaderHtml.includes('data-testid="ride-lobby-invite-btn"'));
   assert.ok(!nonLeaderHtml.includes('data-testid="ride-lobby-start-btn"'));
+  assert.ok(!nonLeaderHtml.includes('data-testid="assign-sweep-rider-2"'));
+  assert.ok(!nonLeaderHtml.includes('data-testid="transfer-leader-rider-2"'));
+  assert.ok(nonLeaderHtml.includes('data-testid="ride-lobby-readiness-btn"'));
   assert.ok(nonLeaderHtml.includes('data-testid="ride-lobby-leave-btn"'));
 });
 

@@ -69,6 +69,9 @@ export interface UseNotificationsParams {
     reconcile: () => void;
     familyPeerIds?: readonly string[];
   };
+  groupRide?: {
+    reconcile: () => void;
+  };
 }
 
 export interface NotificationIndicatorState {
@@ -85,6 +88,7 @@ export function useNotifications({
   chat,
   friends,
   family,
+  groupRide,
 }: UseNotificationsParams): NotificationIndicatorState {
   const activeUserId =
     auth.phase === 'authenticated' && auth.userId && supabaseClient ? auth.userId : null;
@@ -137,6 +141,7 @@ export function useNotifications({
   const { handleChatInvalidation, handleLocationShareInvalidation, reconcileActiveState } = chat;
   const { reconcileLists } = friends;
   const reconcileFamily = family?.reconcile;
+  const reconcileGroupRide = groupRide?.reconcile;
 
   useEffect(() => {
     const client = supabaseClient;
@@ -146,6 +151,7 @@ export function useNotifications({
       reconcileActiveState();
       reconcileLists();
       reconcileFamily?.();
+      reconcileGroupRide?.();
     };
 
     const unsubscribe = subscribeToUserRealtimeChannel(client, activeUserId, {
@@ -167,6 +173,9 @@ export function useNotifications({
       onFamilyInvalidation: () => {
         reconcileFamily?.();
         reconcileActiveState();
+      },
+      onGroupRideInvalidation: () => {
+        reconcileGroupRide?.();
       },
     });
 
@@ -202,6 +211,7 @@ export function useNotifications({
     handleLocationShareInvalidation,
     reconcileActiveState,
     reconcileFamily,
+    reconcileGroupRide,
     reconcileLists,
   ]);
 

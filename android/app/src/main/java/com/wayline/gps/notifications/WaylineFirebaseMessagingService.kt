@@ -54,6 +54,7 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
             putExtra("wayline_notification_type", type)
             conversationId?.let { putExtra("wayline_conversation_id", it) }
             data["sessionId"]?.let { putExtra("wayline_location_session_id", it) }
+            data["groupRideId"]?.let { putExtra("wayline_group_ride_id", it) }
         }
         val notificationKey = conversationId ?: message.messageId ?: System.currentTimeMillis().toString()
         val pendingIntent = PendingIntent.getActivity(

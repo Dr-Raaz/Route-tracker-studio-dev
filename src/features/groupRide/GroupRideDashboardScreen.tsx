@@ -1,10 +1,13 @@
 import React from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   ChevronRight,
   Clock,
+  Loader2,
   Lock,
   Plus,
+  RefreshCw,
   Route,
   Ticket,
   UsersRound,
@@ -20,32 +23,47 @@ import { GroupRideTransportIcon } from './GroupRideTransportIcon';
 import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
 import { formatDateShort, formatDistance, formatDurationMs } from '../../utils/format';
 import type { DistanceUnit } from '../../types/settings';
+import type { AuthState } from '../../services/auth/authState';
 
 interface GroupRideDashboardScreenProps {
+  auth?: AuthState;
   activeRides: readonly GroupRideSession[];
   recentRides: readonly CompletedGroupRideSummary[];
+  isLoadingRides?: boolean;
+  error?: string | null;
   unit?: DistanceUnit;
   onBackToDiscover: () => void;
   onOpenCreateRide: () => void;
   onOpenJoinRide: () => void;
   onOpenActiveRide?: (ride: GroupRideSession) => void;
   onOpenCompletedRide?: (ride: CompletedGroupRideSummary) => void;
+  onRefreshRides?: () => void;
+  onOpenProfile?: () => void;
 }
 
 export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> = ({
+  auth,
   activeRides,
   recentRides,
+  isLoadingRides = false,
+  error = null,
   unit = 'km',
   onBackToDiscover,
   onOpenCreateRide,
   onOpenJoinRide,
   onOpenActiveRide,
   onOpenCompletedRide,
+  onRefreshRides,
+  onOpenProfile,
 }) => {
   useAndroidBackHandler(() => {
     onBackToDiscover();
     return true;
   }, true, 10);
+
+  const isSignedOut =
+    auth !== undefined &&
+    (auth.phase === 'signed-out' || auth.phase === 'profile-setup');
 
   return (
     <div
@@ -69,10 +87,56 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
               Group Ride
             </h1>
             <p className="w3d-canvas-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-              Invitation-only convoy tracking for up to {GROUP_RIDE_MAX_PARTICIPANTS} riders, with local-first route saving.
+              Invitation-only convoy tracking for up to {GROUP_RIDE_MAX_PARTICIPANTS} riders, with private local completion saving.
             </p>
           </div>
+          {onRefreshRides && auth?.phase === 'authenticated' && (
+            <button
+              type="button"
+              onClick={onRefreshRides}
+              disabled={isLoadingRides}
+              aria-label="Refresh Group Rides"
+              className="w3d-btn-pill w-11 h-11 rounded-2xl border border-white/80 dark:border-white/10 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl shadow-sm flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0 disabled:opacity-60"
+              data-testid="group-ride-refresh-btn"
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoadingRides ? 'animate-spin' : ''}`} />
+            </button>
+          )}
         </div>
+
+        {/* Account Sign-In Notice */}
+        {isSignedOut && (
+          <div
+            role="status"
+            className="w3d-status-warning rounded-2xl border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/85 dark:bg-amber-950/55 backdrop-blur-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-amber-950 dark:text-amber-100"
+            data-testid="group-ride-auth-banner"
+          >
+            <p>
+              Sign in and finish setting up your ChaTrack profile to create rides, generate invitations, and join convoys.
+            </p>
+            {onOpenProfile && (
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                className="w3d-btn-secondary min-h-[40px] px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-300/80 dark:border-amber-700 text-xs font-semibold text-amber-950 dark:text-amber-100 whitespace-nowrap shrink-0"
+              >
+                Open My Profile
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Server Error Notice */}
+        {error && (
+          <div
+            role="alert"
+            className="w3d-status-danger rounded-2xl border border-rose-300/80 dark:border-rose-800/70 bg-rose-50/90 dark:bg-rose-950/60 p-3.5 flex items-start gap-3 text-xs sm:text-sm text-rose-950 dark:text-rose-100"
+            data-testid="group-ride-dashboard-error"
+          >
+            <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+            <span className="flex-1">{error}</span>
+          </div>
+        )}
 
         {/* Section A & B: Create Ride & Join Ride */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -176,7 +240,17 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
               </span>
             </div>
 
-            {activeRides.length === 0 ? (
+            {isLoadingRides && activeRides.length === 0 ? (
+              <div
+                className="w3d-surface-secondary rounded-2xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 p-5 text-center space-y-1.5"
+                data-testid="group-ride-active-loading"
+              >
+                <Loader2 className="w-5 h-5 mx-auto animate-spin text-blue-600 dark:text-blue-400" />
+                <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                  Loading your Group Rides…
+                </p>
+              </div>
+            ) : activeRides.length === 0 ? (
               <div
                 className="w3d-surface-secondary rounded-2xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 p-5 text-center space-y-1.5"
                 data-testid="group-ride-active-empty"
@@ -186,19 +260,21 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
                   No active group rides
                 </p>
                 <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                  Rides you create or join will appear here once active group sync is enabled.
+                  Create a new ride or redeem a leader&apos;s invitation to open your Ride Lobby.
                 </p>
               </div>
             ) : (
               <div className="space-y-2.5">
                 {activeRides.map((ride) => {
                   const transport = getTransportCategoryOption(ride.transportCategory);
+                  const statusLabel = ride.status === 'active' ? 'Live' : 'Lobby';
                   return (
                     <button
                       key={ride.id}
                       type="button"
                       onClick={() => onOpenActiveRide?.(ride)}
                       className="w3d-row-card w-full min-h-[56px] p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-950/60 hover:border-blue-400 dark:hover:border-blue-500 text-left transition-all flex items-center gap-3"
+                      data-testid={`active-group-ride-${ride.id}`}
                     >
                       <div className="w3d-surface-secondary w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
                         <GroupRideTransportIcon category={ride.transportCategory} className="w-5 h-5" />
@@ -208,7 +284,7 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
                           {ride.name}
                         </p>
                         <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 truncate">
-                          {transport.label} · {ride.participants.length} / {ride.maxParticipants} riders
+                          {statusLabel} · {transport.label} · {ride.participants.length} / {ride.maxParticipants} riders
                         </p>
                       </div>
                       <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
@@ -247,7 +323,7 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
                   No completed group rides yet
                 </p>
                 <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                  Completed Group Rides will be saved privately on your device, separate from your solo Journey History, so you can reopen routes and summaries offline.
+                  Completed Group Rides will be saved privately on your device, separate from your solo Journey History, once device ride recording is enabled.
                 </p>
               </div>
             ) : (

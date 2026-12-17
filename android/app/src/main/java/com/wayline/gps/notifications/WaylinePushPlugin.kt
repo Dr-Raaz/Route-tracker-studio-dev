@@ -110,11 +110,13 @@ class WaylinePushPlugin : Plugin() {
         extras.getString("wayline_notification_type")?.let { result.put("type", it) }
         extras.getString("wayline_conversation_id")?.let { result.put("conversationId", it) }
         extras.getString("wayline_location_session_id")?.let { result.put("sessionId", it) }
+        extras.getString("wayline_group_ride_id")?.let { result.put("groupRideId", it) }
         if (!result.has("type")) return null
 
         intent.removeExtra("wayline_notification_type")
         intent.removeExtra("wayline_conversation_id")
         intent.removeExtra("wayline_location_session_id")
+        intent.removeExtra("wayline_group_ride_id")
         return result
     }
 

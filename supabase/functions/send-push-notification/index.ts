@@ -4,7 +4,18 @@ import { GoogleAuth } from "npm:google-auth-library@9";
 type PushRequest =
   | { kind: "chat_message"; message_id: string }
   | { kind: "friend_request"; request_id: string }
-  | { kind: "location_request"; session_id: string };
+  | { kind: "location_request"; session_id: string }
+  | { kind: "group_ride_event"; event_id: string };
+
+const SUPPORTED_GROUP_RIDE_PUSH_EVENTS = new Set([
+  "participant_joined",
+  "participant_left",
+  "ride_started",
+  "ride_ended",
+  "ride_cancelled",
+  "leader_changed",
+  "sweep_changed",
+]);
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -53,87 +64,6 @@ Deno.serve(async (req) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  let recipientId: string | null = null;
-  let eventId: string | null = null;
-  let eventType: string | null = null;
-  let title = "Wayline GPS";
-  let body = "You have a new notification.";
-  let data: Record<string, string> = { type: payload?.kind ?? "unknown" };
-
-  if (payload?.kind === "chat_message" && typeof payload.message_id === "string") {
-    const { data: message } = await admin.from("messages")
-      .select("id, sender_id, conversation_id, body, message_type, file_name, media_mime_type")
-      .eq("id", payload.message_id).maybeSingle();
-    if (!message || message.sender_id !== user.id) return json({ error: "Message not found or not owned by caller" }, 403);
-    const { data: conversation } = await admin.from("conversations")
-      .select("user_low, user_high").eq("id", message.conversation_id).maybeSingle();
-    if (!conversation || ![conversation.user_low, conversation.user_high].includes(user.id)) return json({ error: "Conversation access denied" }, 403);
-    recipientId = conversation.user_low === user.id ? conversation.user_high : conversation.user_low;
-    eventId = message.id;
-    eventType = "chat_message";
-    title = "New message";
-    const attachmentName = typeof message.file_name === "string" ? message.file_name.trim() : "";
-    const attachmentMime = typeof message.media_mime_type === "string" ? message.media_mime_type.toLowerCase() : "";
-    body =
-      message.message_type === "voice"
-        ? "Sent you a voice message"
-        : message.message_type === "video"
-          ? "Sent you a video message"
-          : message.message_type === "image"
-            ? "📷 Photo"
-            : message.message_type === "file"
-              ? attachmentMime.startsWith("video/")
-                ? "🎥 Video"
-                : attachmentMime.startsWith("audio/")
-                  ? attachmentName ? `🎵 ${attachmentName}` : "🎵 Audio"
-                  : attachmentName ? `📎 ${attachmentName}` : "📎 File"
-              : message.body;
-    data = { type: "chat_message", conversationId: message.conversation_id };
-  } else if (payload?.kind === "friend_request" && typeof payload.request_id === "string") {
-    const { data: request } = await admin.from("friend_requests")
-      .select("id, sender_id, recipient_id, status")
-      .eq("id", payload.request_id).maybeSingle();
-    if (!request || request.sender_id !== user.id || request.status !== "pending") return json({ error: "Friend request not found or not owned by caller" }, 403);
-    recipientId = request.recipient_id;
-    eventId = request.id;
-    eventType = "friend_request";
-    title = "Friend request";
-    body = "Sent you a friend request.";
-    data = { type: "friend_request" };
-  } else if (payload?.kind === "location_request" && typeof payload.session_id === "string") {
-    const { data: session } = await admin.from("location_share_sessions")
-      .select("id, requester_id, recipient_id, status, expires_at")
-      .eq("id", payload.session_id).maybeSingle();
-    if (!session || session.requester_id !== user.id || session.status !== "pending" || new Date(session.expires_at).getTime() <= Date.now()) return json({ error: "Location request not found or not owned by caller" }, 403);
-    recipientId = session.recipient_id;
-    eventId = session.id;
-    eventType = "location_request";
-    title = "Location sharing request";
-    body = "Wants to share live locations with you.";
-    data = { type: "location_request", sessionId: session.id };
-  } else {
-    return json({ error: "Unsupported notification event" }, 400);
-  }
-
-  if (!recipientId || !eventId || !eventType) return json({ error: "Notification recipient could not be resolved" }, 400);
-
-  // Check the recipient's per-conversation mute preference before claiming or
-  // sending a delivery. This covers Android while the app is backgrounded or closed.
-  if (eventType === "chat_message" && recipientId) {
-    const { data: muteState, error: muteLookupError } = await admin.from("conversation_user_state")
-      .select("muted_until")
-      .eq("conversation_id", data.conversationId)
-      .eq("user_id", recipientId)
-      .maybeSingle();
-    if (muteLookupError) {
-      console.error("Push mute preference lookup failed:", muteLookupError.message);
-      return json({ error: "Could not verify chat notification preferences" }, 500);
-    }
-    if (muteState?.muted_until && new Date(muteState.muted_until).getTime() > Date.now()) {
-      return json({ sent: 0, reason: "conversation_muted" });
-    }
-  }
-
   // Resolve the sender name from the profile, then authenticated account metadata.
   const { data: senderProfile, error: senderProfileError } = await admin.from("profiles")
     .select("display_name, username")
@@ -167,54 +97,172 @@ Deno.serve(async (req) => {
     profileDisplayName ||
     profileUsername ||
     resolvedMetadataName ||
-    "Wayline GPS";
-  title = senderName;
+    "ChaTrack";
+
+  let recipientIds: string[] = [];
+  let eventId: string | null = null;
+  let eventType: string | null = null;
+  let title = senderName;
+  let body = "You have a new notification.";
+  let data: Record<string, string> = { type: payload?.kind ?? "unknown" };
+
+  if (payload?.kind === "chat_message" && typeof payload.message_id === "string") {
+    const { data: message } = await admin.from("messages")
+      .select("id, sender_id, conversation_id, body, message_type, file_name, media_mime_type")
+      .eq("id", payload.message_id).maybeSingle();
+    if (!message || message.sender_id !== user.id) return json({ error: "Message not found or not owned by caller" }, 403);
+    const { data: conversation } = await admin.from("conversations")
+      .select("user_low, user_high").eq("id", message.conversation_id).maybeSingle();
+    if (!conversation || ![conversation.user_low, conversation.user_high].includes(user.id)) return json({ error: "Conversation access denied" }, 403);
+    const peerId = conversation.user_low === user.id ? conversation.user_high : conversation.user_low;
+    recipientIds = [peerId];
+    eventId = message.id;
+    eventType = "chat_message";
+    const attachmentName = typeof message.file_name === "string" ? message.file_name.trim() : "";
+    const attachmentMime = typeof message.media_mime_type === "string" ? message.media_mime_type.toLowerCase() : "";
+    body =
+      message.message_type === "voice"
+        ? "Sent you a voice message"
+        : message.message_type === "video"
+          ? "Sent you a video message"
+          : message.message_type === "image"
+            ? "📷 Photo"
+            : message.message_type === "file"
+              ? attachmentMime.startsWith("video/")
+                ? "🎥 Video"
+                : attachmentMime.startsWith("audio/")
+                  ? attachmentName ? `🎵 ${attachmentName}` : "🎵 Audio"
+                  : attachmentName ? `📎 ${attachmentName}` : "📎 File"
+              : message.body;
+    data = { type: "chat_message", conversationId: message.conversation_id };
+  } else if (payload?.kind === "friend_request" && typeof payload.request_id === "string") {
+    const { data: request } = await admin.from("friend_requests")
+      .select("id, sender_id, recipient_id, status")
+      .eq("id", payload.request_id).maybeSingle();
+    if (!request || request.sender_id !== user.id || request.status !== "pending") return json({ error: "Friend request not found or not owned by caller" }, 403);
+    recipientIds = [request.recipient_id];
+    eventId = request.id;
+    eventType = "friend_request";
+    body = "Sent you a friend request.";
+    data = { type: "friend_request" };
+  } else if (payload?.kind === "location_request" && typeof payload.session_id === "string") {
+    const { data: session } = await admin.from("location_share_sessions")
+      .select("id, requester_id, recipient_id, status, expires_at")
+      .eq("id", payload.session_id).maybeSingle();
+    if (!session || session.requester_id !== user.id || session.status !== "pending" || new Date(session.expires_at).getTime() <= Date.now()) return json({ error: "Location request not found or not owned by caller" }, 403);
+    recipientIds = [session.recipient_id];
+    eventId = session.id;
+    eventType = "location_request";
+    body = "Wants to share live locations with you.";
+    data = { type: "location_request", sessionId: session.id };
+  } else if (payload?.kind === "group_ride_event" && typeof payload.event_id === "string") {
+    const { data: eventRow } = await admin.from("group_ride_events")
+      .select("id, ride_id, actor_user_id, target_user_id, event_type")
+      .eq("id", payload.event_id).maybeSingle();
+    if (!eventRow || eventRow.actor_user_id !== user.id) {
+      return json({ error: "Group Ride event not found or not owned by caller" }, 403);
+    }
+    if (!SUPPORTED_GROUP_RIDE_PUSH_EVENTS.has(eventRow.event_type)) {
+      return json({ error: "Group Ride event type is not enabled for push delivery" }, 400);
+    }
+    const { data: ride } = await admin.from("group_rides")
+      .select("id, name, status")
+      .eq("id", eventRow.ride_id).maybeSingle();
+    if (!ride) return json({ error: "Group Ride not found" }, 404);
+
+    // Fetch active ride participants (never include secrets/tokens in notifications).
+    const { data: participants, error: participantsError } = await admin.from("group_ride_participants")
+      .select("user_id")
+      .eq("ride_id", ride.id)
+      .eq("status", "active");
+    if (participantsError) {
+      return json({ error: "Could not resolve Group Ride participants" }, 500);
+    }
+
+    const uniqueRecipients = new Set<string>();
+    for (const row of participants ?? []) {
+      if (row.user_id && row.user_id !== user.id) uniqueRecipients.add(row.user_id);
+    }
+    if (uniqueRecipients.size === 0) {
+      return json({ sent: 0, reason: "no_other_participants" });
+    }
+
+    recipientIds = Array.from(uniqueRecipients);
+    eventId = eventRow.id;
+    eventType = "group_ride_update";
+    title = ride.name;
+
+    switch (eventRow.event_type) {
+      case "participant_joined":
+        body = `${senderName} joined ${ride.name}.`;
+        break;
+      case "participant_left":
+        body = `${senderName} left ${ride.name}.`;
+        break;
+      case "ride_started":
+        body = `${senderName} started ${ride.name}.`;
+        break;
+      case "ride_ended":
+        body = `${senderName} ended ${ride.name}.`;
+        break;
+      case "ride_cancelled":
+        body = `${ride.name} was cancelled by the ride leader.`;
+        break;
+      case "leader_changed":
+        body = eventRow.target_user_id
+          ? `Leadership for ${ride.name} was transferred.`
+          : `Ride leader updated for ${ride.name}.`;
+        break;
+      case "sweep_changed":
+        body = `Sweep rider assignment updated for ${ride.name}.`;
+        break;
+      default:
+        body = `Update in ${ride.name}.`;
+        break;
+    }
+
+    data = {
+      type: "group_ride_update",
+      groupRideId: ride.id,
+      groupRideEventType: eventRow.event_type,
+    };
+  } else {
+    return json({ error: "Unsupported notification event" }, 400);
+  }
+
+  if (!recipientIds.length || !eventId || !eventType) {
+    return json({ error: "Notification recipient could not be resolved" }, 400);
+  }
+
+  // Check the recipient's per-conversation mute preference before claiming or
+  // sending a delivery. This covers Android while the app is backgrounded or closed.
+  if (eventType === "chat_message" && recipientIds.length === 1) {
+    const { data: muteState, error: muteLookupError } = await admin.from("conversation_user_state")
+      .select("muted_until")
+      .eq("conversation_id", data.conversationId)
+      .eq("user_id", recipientIds[0])
+      .maybeSingle();
+    if (muteLookupError) {
+      console.error("Push mute preference lookup failed:", muteLookupError.message);
+      return json({ error: "Could not verify chat notification preferences" }, 500);
+    }
+    if (muteState?.muted_until && new Date(muteState.muted_until).getTime() > Date.now()) {
+      return json({ sent: 0, reason: "conversation_muted" });
+    }
+  }
+
   data = { ...data, senderName };
 
   // Temporary diagnostics: never log message text, auth tokens, device tokens, or user IDs.
   console.info("[push-diagnostic] sender name resolved", {
     eventType,
+    recipientCount: recipientIds.length,
     profileFound: Boolean(senderProfile),
     profileLookupSucceeded: !senderProfileError,
     authMetadataLookupSucceeded: !authUserError,
     nameSource,
-    resolvedTitle: senderName,
+    resolvedTitle: title,
   });
-
-  const eventKey = `${eventType}:${eventId}:${recipientId}`;
-  const { error: claimError } = await admin.from("push_notification_deliveries").insert({
-    event_key: eventKey,
-    event_type: eventType,
-    event_id: eventId,
-    sender_id: user.id,
-    recipient_id: recipientId,
-    status: "pending",
-  });
-  if (claimError) {
-    const { data: existing } = await admin.from("push_notification_deliveries")
-      .select("status").eq("event_key", eventKey).maybeSingle();
-    if (existing?.status === "sent" || existing?.status === "pending") {
-      return json({ sent: 0, reason: "already_processed" });
-    }
-    if (!existing || existing.status !== "failed") {
-      return json({ error: "Could not claim notification delivery" }, 500);
-    }
-    const { error: retryError } = await admin.from("push_notification_deliveries")
-      .update({ status: "pending", updated_at: new Date().toISOString() })
-      .eq("event_key", eventKey).eq("status", "failed");
-    if (retryError) return json({ error: "Could not retry notification delivery" }, 500);
-  }
-
-  const { data: devices, error: devicesError } = await admin.from("push_devices")
-    .select("id, token").eq("user_id", recipientId);
-  if (devicesError) {
-    await admin.from("push_notification_deliveries").update({ status: "failed", updated_at: new Date().toISOString() }).eq("event_key", eventKey);
-    return json({ error: "Could not load recipient devices" }, 500);
-  }
-  if (!devices?.length) {
-    await admin.from("push_notification_deliveries").update({ status: "failed", updated_at: new Date().toISOString() }).eq("event_key", eventKey);
-    return json({ sent: 0, reason: "no_registered_devices" });
-  }
 
   let serviceAccount: { client_email: string; private_key: string; project_id?: string };
   try {
@@ -222,7 +270,9 @@ Deno.serve(async (req) => {
   } catch {
     return json({ error: "Firebase service account secret is invalid JSON" }, 503);
   }
-  if (serviceAccount.project_id && serviceAccount.project_id !== projectId) return json({ error: "Firebase project ID does not match service account" }, 503);
+  if (serviceAccount.project_id && serviceAccount.project_id !== projectId) {
+    return json({ error: "Firebase project ID does not match service account" }, 503);
+  }
 
   const googleAuth = new GoogleAuth({
     credentials: serviceAccount,
@@ -233,55 +283,114 @@ Deno.serve(async (req) => {
   const accessToken = typeof accessTokenResult === "string" ? accessTokenResult : accessTokenResult.token;
   if (!accessToken) return json({ error: "Could not obtain Firebase access token" }, 502);
 
-  const results = await Promise.all(devices.map(async (device) => {
-    const response = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message: {
-          token: device.token,
-          // Chat messages are data-only so the native service can suppress the
-          // currently open conversation and aggregate messages by conversation.
-          // Other event types retain standard FCM notification delivery.
-          ...(eventType === "chat_message" ? {} : { notification: { title: senderName, body } }),
-          data: { ...data, senderName, title: senderName, body },
-          android: {
-            priority: "HIGH",
-            ...(eventType === "chat_message" ? {} : {
-              notification: {
-                channel_id: "wayline_messages",
-                sound: "default",
-                default_sound: true,
-              },
-            }),
-          },
-        },
-      }),
+  let totalSent = 0;
+  let totalFailed = 0;
+  let skippedAlreadyProcessed = 0;
+  let recipientsWithoutDevices = 0;
+
+  for (const recipientId of recipientIds) {
+    const eventKey = `${eventType}:${eventId}:${recipientId}`;
+    const { error: claimError } = await admin.from("push_notification_deliveries").insert({
+      event_key: eventKey,
+      event_type: eventType,
+      event_id: eventId,
+      sender_id: user.id,
+      recipient_id: recipientId,
+      status: "pending",
     });
-    console.info("[push-diagnostic] FCM send result", {
-      eventType,
-      httpStatus: response.status,
-      ok: response.ok,
-      notificationTitle: senderName,
-    });
-    if (response.status === 404 || response.status === 400) {
-      const errorText = await response.text();
-      console.error("[push-diagnostic] FCM rejected message", {
-        eventType,
-        httpStatus: response.status,
-        error: errorText.slice(0, 1000),
-      });
-      if (/UNREGISTERED|registration-token-not-registered|INVALID_ARGUMENT/.test(errorText)) {
-        await admin.from("push_devices").delete().eq("id", device.id);
+    if (claimError) {
+      const { data: existing } = await admin.from("push_notification_deliveries")
+        .select("status").eq("event_key", eventKey).maybeSingle();
+      if (existing?.status === "sent" || existing?.status === "pending") {
+        skippedAlreadyProcessed += 1;
+        continue;
+      }
+      if (!existing || existing.status !== "failed") {
+        totalFailed += 1;
+        continue;
+      }
+      const { error: retryError } = await admin.from("push_notification_deliveries")
+        .update({ status: "pending", updated_at: new Date().toISOString() })
+        .eq("event_key", eventKey).eq("status", "failed");
+      if (retryError) {
+        totalFailed += 1;
+        continue;
       }
     }
-    return response.ok;
-  }));
 
-  const sent = results.filter(Boolean).length;
-  const failed = results.length - sent;
-  await admin.from("push_notification_deliveries")
-    .update({ status: sent > 0 ? "sent" : "failed", updated_at: new Date().toISOString() })
-    .eq("event_key", eventKey);
-  return json({ sent, failed });
+    const { data: devices, error: devicesError } = await admin.from("push_devices")
+      .select("id, token").eq("user_id", recipientId);
+    if (devicesError || !devices?.length) {
+      await admin.from("push_notification_deliveries")
+        .update({ status: "failed", updated_at: new Date().toISOString() })
+        .eq("event_key", eventKey);
+      if (devicesError) totalFailed += 1;
+      else recipientsWithoutDevices += 1;
+      continue;
+    }
+
+    const results = await Promise.all(devices.map(async (device) => {
+      const response = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: {
+            token: device.token,
+            // Chat messages are data-only so the native service can suppress the
+            // currently open conversation and aggregate messages by conversation.
+            // Other event types retain standard FCM notification delivery.
+            ...(eventType === "chat_message" ? {} : { notification: { title, body } }),
+            data: { ...data, senderName, title, body },
+            android: {
+              priority: "HIGH",
+              ...(eventType === "chat_message" ? {} : {
+                notification: {
+                  channel_id: "wayline_messages",
+                  sound: "default",
+                  default_sound: true,
+                },
+              }),
+            },
+          },
+        }),
+      });
+      console.info("[push-diagnostic] FCM send result", {
+        eventType,
+        httpStatus: response.status,
+        ok: response.ok,
+        notificationTitle: title,
+      });
+      if (response.status === 404 || response.status === 400) {
+        const errorText = await response.text();
+        console.error("[push-diagnostic] FCM rejected message", {
+          eventType,
+          httpStatus: response.status,
+          error: errorText.slice(0, 1000),
+        });
+        if (/UNREGISTERED|registration-token-not-registered|INVALID_ARGUMENT/.test(errorText)) {
+          await admin.from("push_devices").delete().eq("id", device.id);
+        }
+      }
+      return response.ok;
+    }));
+
+    const sent = results.filter(Boolean).length;
+    const failed = results.length - sent;
+    totalSent += sent;
+    totalFailed += failed;
+    await admin.from("push_notification_deliveries")
+      .update({ status: sent > 0 ? "sent" : "failed", updated_at: new Date().toISOString() })
+      .eq("event_key", eventKey);
+  }
+
+  if (totalSent === 0 && totalFailed === 0) {
+    if (skippedAlreadyProcessed > 0) {
+      return json({ sent: 0, reason: "already_processed" });
+    }
+    if (recipientsWithoutDevices > 0) {
+      return json({ sent: 0, reason: "no_registered_devices" });
+    }
+  }
+
+  return json({ sent: totalSent, failed: totalFailed });
 });

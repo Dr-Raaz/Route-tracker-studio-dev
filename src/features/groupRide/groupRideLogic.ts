@@ -79,7 +79,7 @@ export function resolveCurrentRiderIdentity(auth: AuthState): {
   displayName: string;
   username: string | null;
 } {
-  const userId = auth.userId?.trim() || 'local-preview-leader';
+  const userId = auth.userId?.trim() || 'signed-out-rider';
   const username = auth.profile?.username?.trim() || null;
   const displayName =
     auth.profile?.display_name?.trim() ||
@@ -102,8 +102,9 @@ export function createDraftGroupRideLobby(
     username: identity.username,
     role: 'leader',
     transportCategory: validated.sanitized.transportCategory,
-    readiness: 'local-preview',
+    readiness: 'ready',
     isCurrentUser: true,
+    joinedAtIso: nowIso,
   };
 
   return {
@@ -112,13 +113,18 @@ export function createDraftGroupRideLobby(
     destination: validated.sanitized.destination,
     description: validated.sanitized.description,
     transportCategory: validated.sanitized.transportCategory,
+    status: 'lobby',
     maxParticipants: GROUP_RIDE_MAX_PARTICIPANTS,
     joiningPolicy: 'invitation-only',
     isServerBacked: false,
+    ownerUserId: identity.userId,
     leaderUserId: identity.userId,
     sweepUserId: null,
     participants: [leader],
+    events: [],
     createdAtIso: nowIso,
+    startedAtIso: null,
+    endedAtIso: null,
   };
 }
 
@@ -189,18 +195,17 @@ export type JoinInvitationOutcome =
       message: string;
     }
   | {
-      status: 'pending-backend-verification';
-      title: string;
-      message: string;
+      status: 'ready';
       extractedToken: string;
     };
 
 const BARE_NUMERIC_RIDE_ID_PATTERN = /^\d{1,12}$/;
 const BARE_UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const INVITE_CODE_PATTERN = /^[A-Z0-9]{3,4}(?:-[A-Z0-9]{4}){1,3}$/i;
+const INVITE_CODE_PATTERN = /^[A-Z0-9]{3,4}(?:-?[A-Z0-9]{4}){1,4}$/i;
+const OPAQUE_TOKEN_PATTERN = /^gri_[A-Za-z0-9_-]{24,128}$/;
 
-function extractTokenFromInviteUrl(rawUrl: string): {
+export function extractTokenFromInviteUrl(rawUrl: string): {
   isUrl: boolean;
   hasRideIdOnlyParam: boolean;
   token: string | null;
@@ -212,21 +217,39 @@ function extractTokenFromInviteUrl(rawUrl: string): {
     return { isUrl: false, hasRideIdOnlyParam: false, token: null };
   }
 
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'chatrack:') {
+  if (
+    parsed.protocol !== 'https:' &&
+    parsed.protocol !== 'http:' &&
+    parsed.protocol !== 'com.wayline.gps:'
+  ) {
     return { isUrl: true, hasRideIdOnlyParam: false, token: null };
   }
 
   const tokenParam =
+    parsed.searchParams.get('grInvite') ||
     parsed.searchParams.get('invite') ||
     parsed.searchParams.get('token') ||
     parsed.searchParams.get('code');
 
   if (tokenParam && tokenParam.trim().length >= 8) {
-    return { isUrl: true, hasRideIdOnlyParam: false, token: tokenParam.trim() };
+    const trimmedParam = tokenParam.trim();
+    if (
+      BARE_NUMERIC_RIDE_ID_PATTERN.test(trimmedParam) ||
+      BARE_UUID_PATTERN.test(trimmedParam)
+    ) {
+      return { isUrl: true, hasRideIdOnlyParam: true, token: null };
+    }
+    return { isUrl: true, hasRideIdOnlyParam: false, token: trimmedParam };
   }
 
-  const pathMatch = parsed.pathname.match(/\/(?:invite|join)\/([A-Za-z0-9_-]{8,64})\/?$/i);
+  const pathMatch = parsed.pathname.match(/\/(?:invite|join)\/([A-Za-z0-9_-]{8,128})\/?$/i);
   if (pathMatch?.[1]) {
+    if (
+      BARE_NUMERIC_RIDE_ID_PATTERN.test(pathMatch[1]) ||
+      BARE_UUID_PATTERN.test(pathMatch[1])
+    ) {
+      return { isUrl: true, hasRideIdOnlyParam: true, token: null };
+    }
     return { isUrl: true, hasRideIdOnlyParam: false, token: pathMatch[1] };
   }
 
@@ -235,6 +258,11 @@ function extractTokenFromInviteUrl(rawUrl: string): {
   }
 
   return { isUrl: true, hasRideIdOnlyParam: false, token: null };
+}
+
+export function parseIncomingGroupRideInviteUrl(rawUrl: string): string | null {
+  const parsed = extractTokenFromInviteUrl(rawUrl);
+  return parsed.isUrl && !parsed.hasRideIdOnlyParam ? parsed.token : null;
 }
 
 export function validateJoinRideInvitation(params: {
@@ -265,6 +293,25 @@ export function validateJoinRideInvitation(params: {
   }
 
   if (params.mode === 'code') {
+    // Allow pasting a full link even while on the Code tab.
+    if (/^(https?|com\.wayline\.gps):\/\//i.test(trimmed)) {
+      const parsedFromLink = extractTokenFromInviteUrl(trimmed);
+      if (parsedFromLink.hasRideIdOnlyParam) {
+        return {
+          status: 'access-denied',
+          title: 'Access denied — missing invitation token',
+          message:
+            'Links containing only a ride ID are rejected. An authorized invitation token from the ride leader is required.',
+        };
+      }
+      if (parsedFromLink.token) {
+        return {
+          status: 'ready',
+          extractedToken: parsedFromLink.token,
+        };
+      }
+    }
+
     if (
       BARE_NUMERIC_RIDE_ID_PATTERN.test(trimmed) ||
       BARE_UUID_PATTERN.test(trimmed)
@@ -277,20 +324,24 @@ export function validateJoinRideInvitation(params: {
       };
     }
 
+    if (OPAQUE_TOKEN_PATTERN.test(trimmed)) {
+      return {
+        status: 'ready',
+        extractedToken: trimmed,
+      };
+    }
+
     if (!INVITE_CODE_PATTERN.test(trimmed)) {
       return {
         status: 'invalid-format',
         title: 'Invalid invitation code format',
         message:
-          'Use an invitation code format such as GRP-84K2-91MZ provided by the ride leader.',
+          'Enter the invitation code provided by the ride leader (for example, GRP-84K2-91MZ-7X3Q).',
       };
     }
 
     return {
-      status: 'pending-backend-verification',
-      title: 'Invitation verification unavailable in Phase 1',
-      message:
-        'Code format is valid, but server invitation token verification is deferred to the next Group Ride phase. You have not been added to a ride.',
+      status: 'ready',
       extractedToken: trimmed.toUpperCase(),
     };
   }
@@ -301,7 +352,7 @@ export function validateJoinRideInvitation(params: {
       status: 'invalid-format',
       title: 'Invalid invitation link',
       message:
-        'Paste a valid https:// or chatrack:// invitation URL containing an invitation token.',
+        'Paste a valid ChaTrack invitation URL containing an invitation token.',
     };
   }
 
@@ -319,15 +370,12 @@ export function validateJoinRideInvitation(params: {
       status: 'invalid-format',
       title: 'Invitation token not found in link',
       message:
-        'Make sure you copied the full invitation link including its invite code parameter.',
+        'Make sure you copied the full invitation link including its invite token.',
     };
   }
 
   return {
-    status: 'pending-backend-verification',
-    title: 'Invitation verification unavailable in Phase 1',
-    message:
-      'Invitation link structure is valid, but server-side invitation verification and participant joining will be enabled in the next phase.',
+    status: 'ready',
     extractedToken: parsedUrl.token,
   };
 }

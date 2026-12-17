@@ -2,9 +2,15 @@ export type AndroidPushNotificationPayload = {
   type?: string | null;
   conversationId?: string;
   sessionId?: string;
+  groupRideId?: string;
 };
 
-export type AndroidPushNotificationDestination = 'friends' | 'chat' | 'live' | 'family';
+export type AndroidPushNotificationDestination =
+  | 'friends'
+  | 'chat'
+  | 'live'
+  | 'family'
+  | 'group-ride';
 
 /** Keep notification taps intentionally simple until deeper destinations are implemented. */
 export function getAndroidPushNotificationDestination(
@@ -15,6 +21,7 @@ export function getAndroidPushNotificationDestination(
   if (type === 'friend_request') return 'friends';
   if (type === 'tracking_route') return 'live';
   if (type === 'live_share_family') return 'family';
+  if (type === 'group_ride_update' || type === 'group_ride_invite') return 'group-ride';
   if (type === 'live_share_chat' || type === 'chat_message' || type.startsWith('location_')) {
     return 'chat';
   }

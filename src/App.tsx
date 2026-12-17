@@ -14,11 +14,11 @@ import { GroupRideDashboardScreen } from './features/groupRide/GroupRideDashboar
 import { JoinRideScreen } from './features/groupRide/JoinRideScreen';
 import { RideLobbyScreen } from './features/groupRide/RideLobbyScreen';
 import {
-  createDraftGroupRideLobby,
+  extractTokenFromInviteUrl,
+  parseIncomingGroupRideInviteUrl,
   resolveCurrentRiderIdentity,
   resolveDiscoverBackAction,
 } from './features/groupRide/groupRideLogic';
-import type { GroupRideSession } from './features/groupRide/groupRideTypes';
 import { HistoryScreen } from './features/history/HistoryScreen';
 import { JourneyDetailsScreen } from './features/playback/JourneyDetailsScreen';
 import { MyProfileScreen } from './features/profile/MyProfileScreen';
@@ -32,6 +32,7 @@ import { useNotifications } from './hooks/useNotifications';
 import { useSettings } from './hooks/useSettings';
 import { useTracking } from './hooks/useTracking';
 import { useSharedLocation } from './hooks/useSharedLocation';
+import { useGroupRide } from './hooks/useGroupRide';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { addAndroidPushNotificationTapListener, consumeAndroidPushLaunchNotification } from './services/notifications/androidPushRegistration';
@@ -87,11 +88,12 @@ export default function App() {
   const chatScrollPositionRef = useRef({ pageScrollTop: 0, conversationsScrollTop: 0 });
   const [selectedJourneyId, setSelectedJourneyId] = useState<string | null>(null);
   const [isSharedMapOpen, setIsSharedMapOpen] = useState(false);
-  const [groupRideLobbySession, setGroupRideLobbySession] = useState<GroupRideSession | null>(null);
+  const [pendingGroupRideInvite, setPendingGroupRideInvite] = useState<string | null>(null);
   const [groupRideLiveOrigin, setGroupRideLiveOrigin] = useState<'group-ride-lobby' | 'group-ride'>('group-ride-lobby');
   const groupRideLiveOriginRef = useRef<'group-ride-lobby' | 'group-ride'>(groupRideLiveOrigin);
   groupRideLiveOriginRef.current = groupRideLiveOrigin;
   const family = useFamily(auth.state);
+  const groupRide = useGroupRide(auth.state);
   const chat = useChat(auth.state, friends.friends, activeRoute, family.familyPeerIds);
   const isSharedMapVisible =
     isSharedMapOpen &&
@@ -116,6 +118,9 @@ export default function App() {
     family: {
       reconcile: family.reconcile,
       familyPeerIds: family.familyPeerIds,
+    },
+    groupRide: {
+      reconcile: groupRide.reconcile,
     },
   });
 
@@ -191,17 +196,111 @@ export default function App() {
     };
   }, []);
 
+  // Capture Group Ride invitation deep links from web URLs or Android custom URL intents.
+  useEffect(() => {
+    const consumeDeepLinkUrl = (rawUrl: string): boolean => {
+      const token = parseIncomingGroupRideInviteUrl(rawUrl);
+      if (token) {
+        setPendingGroupRideInvite(token);
+        setActiveRoute('group-ride-join');
+        return true;
+      }
+      const parsed = extractTokenFromInviteUrl(rawUrl);
+      if (parsed.hasRideIdOnlyParam) {
+        setPendingGroupRideInvite(rawUrl);
+        setActiveRoute('group-ride-join');
+        return true;
+      }
+      return false;
+    };
+
+    if (typeof window !== 'undefined') {
+      const matched = consumeDeepLinkUrl(window.location.href);
+      if (matched) {
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('grInvite');
+          url.searchParams.delete('invite');
+          url.searchParams.delete('token');
+          url.searchParams.delete('code');
+          url.searchParams.delete('rideId');
+          url.searchParams.delete('ride_id');
+          window.history.replaceState(
+            window.history.state,
+            '',
+            `${url.pathname}${url.search}${url.hash}`
+          );
+        } catch {
+          // Ignore malformed history URL errors.
+        }
+      }
+    }
+
+    if (!Capacitor.isNativePlatform()) return;
+
+    let cancelled = false;
+    let urlListener: { remove: () => Promise<void> } | null = null;
+
+    void CapacitorApp.getLaunchUrl().then((result) => {
+      if (!cancelled && result?.url) {
+        consumeDeepLinkUrl(result.url);
+      }
+    });
+
+    void CapacitorApp.addListener('appUrlOpen', ({ url }) => {
+      if (!cancelled && url) {
+        consumeDeepLinkUrl(url);
+      }
+    }).then((handle) => {
+      if (cancelled) void handle.remove();
+      else urlListener = handle;
+    });
+
+    return () => {
+      cancelled = true;
+      if (urlListener) void urlListener.remove();
+    };
+  }, []);
+
   useEffect(() => {
     if (auth.state.phase !== 'authenticated' || !pendingPushNotification) return;
-    const destination = getAndroidPushNotificationDestination(pendingPushNotification);
+    const payload = pendingPushNotification;
+    const destination = getAndroidPushNotificationDestination(payload);
     setPendingPushNotification(null);
     if (destination === 'family') {
       setActiveRoute('profile');
       setOpenFamilySignal((value) => value + 1);
+    } else if (destination === 'group-ride') {
+      groupRide.reconcile();
+      if (payload.groupRideId) {
+        groupRide.selectRide(payload.groupRideId);
+        const matched = groupRide.activeRides.find((r) => r.id === payload.groupRideId);
+        if (matched) {
+          if (matched.status === 'active') {
+            setGroupRideLiveOrigin('group-ride');
+            setActiveRoute('group-ride-live');
+          } else {
+            setActiveRoute('group-ride-lobby');
+          }
+          return;
+        }
+      }
+      setActiveRoute('group-ride');
     } else if (destination) {
       setActiveRoute(destination);
     }
-  }, [auth.state.phase, pendingPushNotification]);
+  }, [auth.state.phase, groupRide, pendingPushNotification]);
+
+  // Recover gracefully if the selected ride disappears (e.g., leader ended ride or session signed out).
+  useEffect(() => {
+    if (
+      (activeRoute === 'group-ride-lobby' || activeRoute === 'group-ride-live') &&
+      !groupRide.selectedRide &&
+      !groupRide.isLoadingRides
+    ) {
+      setActiveRoute('group-ride');
+    }
+  }, [activeRoute, groupRide.isLoadingRides, groupRide.selectedRide]);
 
   const handleBackFromConversation = useCallback(() => {
     if (conversationHistoryEntryRef.current) {
@@ -474,15 +573,32 @@ export default function App() {
 
       {activeRoute === 'group-ride' && (
         <GroupRideDashboardScreen
-          activeRides={[]}
+          auth={auth.state}
+          activeRides={groupRide.activeRides}
           recentRides={[]}
+          isLoadingRides={groupRide.isLoadingRides}
+          error={groupRide.error}
           unit={settings.unit}
           onBackToDiscover={() => setActiveRoute('discover')}
-          onOpenCreateRide={() => setActiveRoute('group-ride-create')}
-          onOpenJoinRide={() => setActiveRoute('group-ride-join')}
+          onOpenCreateRide={() => {
+            groupRide.clearError();
+            setActiveRoute('group-ride-create');
+          }}
+          onOpenJoinRide={() => {
+            groupRide.clearError();
+            setActiveRoute('group-ride-join');
+          }}
+          onRefreshRides={groupRide.reconcile}
+          onOpenProfile={() => setActiveRoute('profile')}
           onOpenActiveRide={(ride) => {
-            setGroupRideLobbySession(ride);
-            setActiveRoute('group-ride-lobby');
+            groupRide.clearError();
+            groupRide.selectRide(ride.id);
+            if (ride.status === 'active') {
+              setGroupRideLiveOrigin('group-ride');
+              setActiveRoute('group-ride-live');
+            } else {
+              setActiveRoute('group-ride-lobby');
+            }
           }}
         />
       )}
@@ -490,10 +606,15 @@ export default function App() {
       {activeRoute === 'group-ride-create' && (
         <CreateRideScreen
           auth={auth.state}
-          onCancel={() => setActiveRoute('group-ride')}
-          onContinueToLobbyPreview={(input) => {
-            const draftLobby = createDraftGroupRideLobby(input, auth.state);
-            setGroupRideLobbySession(draftLobby);
+          isSubmitting={groupRide.busyActionKey === 'create-ride'}
+          serverError={groupRide.error}
+          onCancel={() => {
+            groupRide.clearError();
+            setActiveRoute('group-ride');
+          }}
+          onOpenProfile={() => setActiveRoute('profile')}
+          onCreateRide={async (input) => {
+            await groupRide.createRide(input);
             setActiveRoute('group-ride-lobby');
           }}
         />
@@ -502,36 +623,82 @@ export default function App() {
       {activeRoute === 'group-ride-join' && (
         <JoinRideScreen
           auth={auth.state}
-          onBack={() => setActiveRoute('group-ride')}
+          initialInviteValue={pendingGroupRideInvite}
+          isSubmitting={groupRide.busyActionKey === 'redeem-invite'}
+          serverError={groupRide.error}
+          onBack={() => {
+            setPendingGroupRideInvite(null);
+            groupRide.clearError();
+            setActiveRoute('group-ride');
+          }}
           onOpenProfile={() => setActiveRoute('profile')}
+          onRedeemInvitation={async (tokenOrCode) => {
+            const joined = await groupRide.redeemInvitation(tokenOrCode);
+            setPendingGroupRideInvite(null);
+            if (joined.status === 'active') {
+              setGroupRideLiveOrigin('group-ride');
+              setActiveRoute('group-ride-live');
+            } else {
+              setActiveRoute('group-ride-lobby');
+            }
+          }}
         />
       )}
 
-      {activeRoute === 'group-ride-lobby' && groupRideLobbySession && (
+      {activeRoute === 'group-ride-lobby' && groupRide.selectedRide && (
         <RideLobbyScreen
-          ride={groupRideLobbySession}
+          ride={groupRide.selectedRide}
           currentUserId={resolveCurrentRiderIdentity(auth.state).userId}
-          onBack={() => setActiveRoute('group-ride')}
-          onStartRide={() => {
+          invitations={groupRide.invitations}
+          issuedInvitation={groupRide.latestIssuedInvitation}
+          busyActionKey={groupRide.busyActionKey}
+          error={groupRide.error}
+          onBack={() => {
+            groupRide.clearError();
+            setActiveRoute('group-ride');
+          }}
+          onCreateInvitation={async (params) => {
+            await groupRide.createInvitation(params);
+          }}
+          onRevokeInvitation={groupRide.revokeInvitation}
+          onAssignSweep={groupRide.assignSweep}
+          onTransferLeader={groupRide.transferLeader}
+          onSetReadiness={groupRide.setReadiness}
+          onStartRide={async () => {
+            const ride = groupRide.selectedRide;
+            if (!ride) return;
+            if (ride.status === 'lobby') {
+              await groupRide.startRide(ride.id);
+            }
             setGroupRideLiveOrigin('group-ride-lobby');
             setActiveRoute('group-ride-live');
           }}
-          onLeaveRide={() => {
-            setGroupRideLobbySession(null);
+          onLeaveRide={async () => {
+            const ride = groupRide.selectedRide;
+            if (!ride) return;
+            await groupRide.leaveRide(ride.id);
             setActiveRoute('group-ride');
           }}
         />
       )}
 
-      {activeRoute === 'group-ride-live' && groupRideLobbySession && (
+      {activeRoute === 'group-ride-live' && groupRide.selectedRide && (
         <Suspense fallback={null}>
           <GroupRideMapScreen
-            ride={groupRideLobbySession}
+            ride={groupRide.selectedRide}
             currentUserId={resolveCurrentRiderIdentity(auth.state).userId}
             theme={settings.theme}
             onBack={() => setActiveRoute(groupRideLiveOrigin)}
-            onEndRide={() => {
-              setGroupRideLobbySession(null);
+            onEndRide={async () => {
+              const ride = groupRide.selectedRide;
+              if (!ride) return;
+              await groupRide.endRide(ride.id);
+              setActiveRoute('group-ride');
+            }}
+            onLeaveRide={async () => {
+              const ride = groupRide.selectedRide;
+              if (!ride) return;
+              await groupRide.leaveRide(ride.id);
               setActiveRoute('group-ride');
             }}
           />

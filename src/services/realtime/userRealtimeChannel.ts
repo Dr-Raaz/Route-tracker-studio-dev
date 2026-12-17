@@ -45,11 +45,24 @@ export interface FamilyInvalidationEvent {
   invitationId: string | null;
 }
 
+export type GroupRideInvalidationKind =
+  | 'ride_updated'
+  | 'participant_joined'
+  | 'participant_left'
+  | 'role_updated'
+  | 'invitation_updated';
+
+export interface GroupRideInvalidationEvent {
+  kind: GroupRideInvalidationKind;
+  rideId: string;
+}
+
 export interface UserRealtimeCallbacks {
   onChatInvalidation: (event: ChatInvalidationEvent) => void;
   onFriendInvalidation?: (event: FriendInvalidationEvent) => void;
   onLocationShareInvalidation?: (event: LocationShareInvalidationEvent) => void;
   onFamilyInvalidation?: (event: FamilyInvalidationEvent) => void;
+  onGroupRideInvalidation?: (event: GroupRideInvalidationEvent) => void;
   onSubscribed?: () => void;
 }
 
@@ -176,6 +189,35 @@ export function parseFamilyInvalidationPayload(raw: unknown): FamilyInvalidation
   };
 }
 
+export function parseGroupRideInvalidationPayload(
+  raw: unknown
+): GroupRideInvalidationEvent | null {
+  const outer = asRecord(raw);
+  if (!outer) return null;
+
+  const payload = asRecord(outer.payload) ?? outer;
+  const kind = payload.kind;
+  if (
+    kind !== 'ride_updated' &&
+    kind !== 'participant_joined' &&
+    kind !== 'participant_left' &&
+    kind !== 'role_updated' &&
+    kind !== 'invitation_updated'
+  ) {
+    return null;
+  }
+
+  const rideId = typeof payload.ride_id === 'string' ? payload.ride_id.trim() : '';
+  if (!rideId) {
+    return null;
+  }
+
+  return {
+    kind,
+    rideId,
+  };
+}
+
 export function subscribeToUserRealtimeChannel(
   client: SupabaseClient<Database>,
   userId: string,
@@ -221,6 +263,16 @@ export function subscribeToUserRealtimeChannel(
       const parsed = parseFamilyInvalidationPayload(rawPayload);
       if (parsed) {
         callbacks.onFamilyInvalidation?.(parsed);
+      }
+    });
+  }
+
+  if (callbacks.onGroupRideInvalidation) {
+    channel.on('broadcast', { event: 'group_ride_invalidation' }, (rawPayload) => {
+      if (!active) return;
+      const parsed = parseGroupRideInvalidationPayload(rawPayload);
+      if (parsed) {
+        callbacks.onGroupRideInvalidation?.(parsed);
       }
     });
   }

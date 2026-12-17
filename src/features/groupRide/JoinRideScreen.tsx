@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  Info,
+  Camera,
   KeyRound,
   Link2,
+  Loader2,
   Lock,
   QrCode,
   ShieldAlert,
@@ -13,29 +14,93 @@ import {
 import type { AuthState } from '../../services/auth/authState';
 import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
 import {
+  parseIncomingGroupRideInviteUrl,
   validateJoinRideInvitation,
   type JoinInvitationOutcome,
 } from './groupRideLogic';
 
 interface JoinRideScreenProps {
   auth: AuthState;
+  initialInviteValue?: string | null;
+  isSubmitting?: boolean;
+  serverError?: string | null;
   onBack: () => void;
+  onRedeemInvitation: (tokenOrCode: string) => Promise<void> | void;
   onOpenProfile?: () => void;
+}
+
+interface BarcodeDetectorLike {
+  detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string }>>;
+}
+
+type BarcodeDetectorCtor = new (options?: { formats?: string[] }) => BarcodeDetectorLike;
+
+function getBarcodeDetectorCtor(): BarcodeDetectorCtor | null {
+  if (typeof window === 'undefined') return null;
+  const candidate = (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector;
+  return typeof candidate === 'function' ? candidate : null;
 }
 
 export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
   auth,
+  initialInviteValue = null,
+  isSubmitting = false,
+  serverError = null,
   onBack,
+  onRedeemInvitation,
   onOpenProfile,
 }) => {
-  const [mode, setMode] = useState<'code' | 'link'>('code');
-  const [rawValue, setRawValue] = useState('');
+  const [mode, setMode] = useState<'code' | 'link'>(() =>
+    initialInviteValue && /^(https?|com\.wayline\.gps):\/\//i.test(initialInviteValue)
+      ? 'link'
+      : 'code'
+  );
+  const [rawValue, setRawValue] = useState(initialInviteValue ?? '');
   const [outcome, setOutcome] = useState<JoinInvitationOutcome | null>(null);
-  const [qrNoticeOpen, setQrNoticeOpen] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [qrPanelOpen, setQrPanelOpen] = useState(false);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [qrFeedback, setQrFeedback] = useState<string | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const scanTimerRef = useRef<number | null>(null);
+
+  const stopCameraScan = () => {
+    if (scanTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearInterval(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    setCameraActive(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopCameraScan();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!initialInviteValue) return;
+    setRawValue(initialInviteValue);
+    setMode(
+      /^(https?|com\.wayline\.gps):\/\//i.test(initialInviteValue) ||
+        initialInviteValue.startsWith('gri_')
+        ? 'link'
+        : 'code'
+    );
+    setOutcome(null);
+    setSubmitError(null);
+  }, [initialInviteValue]);
 
   useAndroidBackHandler(() => {
-    if (qrNoticeOpen) {
-      setQrNoticeOpen(false);
+    if (qrPanelOpen) {
+      stopCameraScan();
+      setQrPanelOpen(false);
       return true;
     }
     onBack();
@@ -45,15 +110,98 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
   const isSignedOut =
     auth.phase === 'signed-out' || auth.phase === 'profile-setup';
 
-  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+  const linkPlaceholder =
+    typeof window !== 'undefined' && window.location?.origin
+      ? `${window.location.origin}/?grInvite=gri_...`
+      : 'com.wayline.gps://group-ride/join?grInvite=gri_...';
+
+  const redeemExtractedToken = async (tokenOrCode: string) => {
+    setSubmitError(null);
+    try {
+      await onRedeemInvitation(tokenOrCode);
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error ? err.message : 'Could not verify that Group Ride invitation.'
+      );
+    }
+  };
+
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setSubmitError(null);
     const result = validateJoinRideInvitation({
       mode,
       rawValue,
       authPhase: auth.phase,
     });
     setOutcome(result);
+    if (result.status !== 'ready') return;
+    await redeemExtractedToken(result.extractedToken);
   };
+
+  const handleStartCameraScan = async () => {
+    setQrFeedback(null);
+    const Detector = getBarcodeDetectorCtor();
+    if (
+      !Detector ||
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      setQrFeedback(
+        'Live camera QR detection is not supported in this browser. Paste the invitation link or enter the code manually.'
+      );
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+      });
+      streamRef.current = stream;
+      setCameraActive(true);
+
+      const detector = new Detector({ formats: ['qr_code'] });
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+      }
+
+      scanTimerRef.current = window.setInterval(() => {
+        const video = videoRef.current;
+        if (!video || video.readyState < 2) return;
+        void detector
+          .detect(video)
+          .then((codes) => {
+            const raw = codes[0]?.rawValue?.trim();
+            if (!raw) return;
+            stopCameraScan();
+            setQrPanelOpen(false);
+            const parsedToken = parseIncomingGroupRideInviteUrl(raw);
+            if (parsedToken) {
+              setMode('link');
+              setRawValue(raw);
+              setOutcome({ status: 'ready', extractedToken: parsedToken });
+              if (!isSignedOut) {
+                void redeemExtractedToken(parsedToken);
+              }
+            } else {
+              setMode('code');
+              setRawValue(raw);
+            }
+          })
+          .catch(() => {
+            // Ignore transient frame decode errors while scanning.
+          });
+      }, 450);
+    } catch {
+      stopCameraScan();
+      setQrFeedback(
+        'Camera access was denied or unavailable. Paste the invitation link or enter the code manually.'
+      );
+    }
+  };
+
+  const effectiveServerError = submitError || serverError;
 
   return (
     <div
@@ -65,7 +213,10 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
         <div className="flex items-start gap-3">
           <button
             type="button"
-            onClick={onBack}
+            onClick={() => {
+              stopCameraScan();
+              onBack();
+            }}
             aria-label="Back to Group Ride"
             className="w3d-btn-pill w-11 h-11 rounded-2xl border border-white/80 dark:border-white/10 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl shadow-sm flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0"
             data-testid="join-ride-back-btn"
@@ -89,7 +240,7 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
         >
           <Lock className="w-4 h-4 mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
           <p className="w3d-muted">
-            Group Rides do not permit open directory browsing or joining with a bare ride ID. Only signed invitations issued by a ride leader are accepted.
+            Group Rides do not permit open directory browsing or joining with a bare ride ID. Only active invitations issued by a ride leader are accepted.
           </p>
         </div>
 
@@ -137,6 +288,7 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
               onClick={() => {
                 setMode('code');
                 setOutcome(null);
+                setSubmitError(null);
               }}
               className={`min-h-[44px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all flex items-center justify-center gap-2 whitespace-nowrap ${
                 mode === 'code'
@@ -155,6 +307,7 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
               onClick={() => {
                 setMode('link');
                 setOutcome(null);
+                setSubmitError(null);
               }}
               className={`min-h-[44px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all flex items-center justify-center gap-2 whitespace-nowrap ${
                 mode === 'link'
@@ -180,54 +333,45 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
                 id="join-ride-invitation-input"
                 type={mode === 'link' ? 'url' : 'text'}
                 value={rawValue}
+                disabled={isSubmitting}
                 onChange={(e) => {
                   setRawValue(e.target.value);
                   if (outcome) setOutcome(null);
+                  if (submitError) setSubmitError(null);
                 }}
-                placeholder={
-                  mode === 'code'
-                    ? 'e.g. GRP-84K2-91MZ'
-                    : 'https://chatrack.app/invite/GRP84K291MZ'
-                }
+                placeholder={mode === 'code' ? 'e.g. GRP-84K2-91MZ-7X3Q' : linkPlaceholder}
                 aria-invalid={
                   Boolean(
-                    outcome &&
-                      (outcome.status === 'empty' ||
-                        outcome.status === 'invalid-format' ||
-                        outcome.status === 'access-denied')
+                    effectiveServerError ||
+                      (outcome &&
+                        (outcome.status === 'empty' ||
+                          outcome.status === 'invalid-format' ||
+                          outcome.status === 'access-denied'))
                   )
                 }
-                className="w3d-input w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+                className="w3d-input w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono disabled:opacity-60"
                 data-testid="join-ride-input"
               />
               <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
                 {mode === 'code'
                   ? 'Enter the signed alphanumeric code generated by the ride leader.'
-                  : 'Paste a full invitation URL containing an invite or token parameter.'}
+                  : 'Paste a full ChaTrack invitation link containing its invite token.'}
               </p>
             </div>
 
-            {/* Validation / Permission / Access-Denied Outcome */}
-            {outcome && (
+            {/* Client Validation / Permission / Access-Denied Outcome */}
+            {outcome && outcome.status !== 'ready' && (
               <div
-                role={
-                  outcome.status === 'pending-backend-verification' ? 'status' : 'alert'
-                }
+                role="alert"
                 className={`rounded-2xl border p-3.5 flex items-start gap-3 text-xs sm:text-sm ${
-                  outcome.status === 'access-denied'
-                    ? 'w3d-status-danger border-rose-300/80 dark:border-rose-800/70 bg-rose-50/90 dark:bg-rose-950/60 text-rose-950 dark:text-rose-100'
-                    : outcome.status === 'permission-required'
-                      ? 'w3d-status-warning border-amber-300/80 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/60 text-amber-950 dark:text-amber-100'
-                      : outcome.status === 'pending-backend-verification'
-                        ? 'w3d-status-info border-blue-300/80 dark:border-blue-800/70 bg-blue-50/90 dark:bg-blue-950/60 text-blue-950 dark:text-blue-100'
-                        : 'w3d-status-danger border-rose-300/80 dark:border-rose-800/70 bg-rose-50/90 dark:bg-rose-950/60 text-rose-950 dark:text-rose-100'
+                  outcome.status === 'permission-required'
+                    ? 'w3d-status-warning border-amber-300/80 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/60 text-amber-950 dark:text-amber-100'
+                    : 'w3d-status-danger border-rose-300/80 dark:border-rose-800/70 bg-rose-50/90 dark:bg-rose-950/60 text-rose-950 dark:text-rose-100'
                 }`}
                 data-testid={`join-ride-outcome-${outcome.status}`}
               >
                 {outcome.status === 'access-denied' ? (
                   <ShieldAlert className="w-5 h-5 mt-0.5 shrink-0" />
-                ) : outcome.status === 'pending-backend-verification' ? (
-                  <Info className="w-5 h-5 mt-0.5 shrink-0" />
                 ) : (
                   <AlertTriangle className="w-5 h-5 mt-0.5 shrink-0" />
                 )}
@@ -238,18 +382,43 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
               </div>
             )}
 
+            {/* Server Redemption Error */}
+            {effectiveServerError && (
+              <div
+                role="alert"
+                className="w3d-status-danger rounded-2xl border border-rose-300/80 dark:border-rose-800/70 bg-rose-50/90 dark:bg-rose-950/60 p-3.5 flex items-start gap-3 text-xs sm:text-sm text-rose-950 dark:text-rose-100"
+                data-testid="join-ride-server-error"
+              >
+                <ShieldAlert className="w-5 h-5 mt-0.5 shrink-0" />
+                <div className="space-y-0.5 min-w-0">
+                  <p className="font-semibold">Unable to join ride</p>
+                  <p className="opacity-90 leading-relaxed">{effectiveServerError}</p>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
               <button
                 type="submit"
-                className="w3d-btn-primary flex-1 min-h-[44px] px-5 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-sm font-semibold shadow-sm transition-all whitespace-nowrap"
+                disabled={isSubmitting}
+                className="w3d-btn-primary flex-1 min-h-[44px] px-5 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-sm font-semibold shadow-sm transition-all whitespace-nowrap inline-flex items-center justify-center gap-2 disabled:opacity-60"
                 data-testid="join-ride-submit-btn"
               >
-                Verify Invitation
+                {isSubmitting && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
+                <span>{isSubmitting ? 'Verifying Invitation…' : 'Join Group Ride'}</span>
               </button>
               <button
                 type="button"
-                onClick={() => setQrNoticeOpen((open) => !open)}
-                aria-expanded={qrNoticeOpen}
+                onClick={() => {
+                  if (qrPanelOpen) {
+                    stopCameraScan();
+                    setQrPanelOpen(false);
+                  } else {
+                    setQrFeedback(null);
+                    setQrPanelOpen(true);
+                  }
+                }}
+                aria-expanded={qrPanelOpen}
                 className="w3d-btn-secondary min-h-[44px] px-4 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
                 data-testid="join-ride-qr-btn"
               >
@@ -260,18 +429,52 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
           </form>
 
           {/* QR Code Scanner Entry Point State */}
-          {qrNoticeOpen && (
+          {qrPanelOpen && (
             <div
               role="status"
-              className="w3d-surface-secondary rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 p-4 space-y-2 text-xs sm:text-sm"
+              className="w3d-surface-secondary rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 p-4 space-y-3 text-xs sm:text-sm"
               data-testid="join-ride-qr-panel"
             >
-              <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
-                <QrCode className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                <span>QR Scanner &amp; Camera Permission</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+                  <QrCode className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span>QR Invitation Scanner</span>
+                </div>
+                {!cameraActive ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleStartCameraScan()}
+                    className="w3d-btn-primary min-h-[38px] px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                    data-testid="join-ride-start-camera-btn"
+                  >
+                    <Camera className="w-3.5 h-3.5 shrink-0" />
+                    <span>Start Camera Scan</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={stopCameraScan}
+                    className="w3d-btn-secondary min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+                  >
+                    Stop Camera
+                  </button>
+                )}
               </div>
+
+              {cameraActive && (
+                <div className="rounded-xl overflow-hidden bg-slate-950 aspect-video max-h-56">
+                  <video
+                    ref={videoRef}
+                    muted
+                    playsInline
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              )}
+
               <p className="w3d-muted text-slate-600 dark:text-slate-300 leading-relaxed">
-                Camera-based QR invitation scanning and signed token redemption will be integrated in a later Group Ride phase. Camera permission will only be requested when scanning begins.
+                {qrFeedback ??
+                  'Camera permission is requested only when you start scanning. Point your camera at the ride leader’s QR code or paste the invite link above.'}
               </p>
             </div>
           )}
