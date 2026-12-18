@@ -6,6 +6,8 @@ export type GroupRideJoiningPolicy = 'restricted';
 
 export type GroupRideStatus = 'lobby' | 'active' | 'completed' | 'cancelled';
 
+export type GroupRideJoiningMethod = 'qr' | 'credentials';
+
 export type GroupRideParticipantRole = 'leader' | 'sweep' | 'rider';
 
 export type GroupRideReadinessStatus = 'ready' | 'waiting' | 'local-preview';
@@ -80,6 +82,15 @@ export interface GroupRideSession {
   ownerUserId?: string;
   leaderUserId: string;
   sweepUserId: string | null;
+  groupUsername?: string | null;
+  hasPassword?: boolean;
+  allowQrJoining?: boolean;
+  allowCredentialJoining?: boolean;
+  allowFriendInvitations?: boolean;
+  qrActive?: boolean;
+  qrTokenVersion?: number;
+  pendingJoinRequestCount?: number;
+  pendingFriendInviteCount?: number;
   participants: GroupRideParticipant[];
   events?: GroupRideEventItem[];
   createdAtIso: string;
@@ -92,6 +103,90 @@ export interface CreateGroupRideInput {
   destination: string;
   description: string;
   transportCategory: GroupRideTransportCategory;
+  groupUsername?: string;
+  groupPassword?: string;
+  confirmGroupPassword?: string;
+  allowQrJoining?: boolean;
+  allowCredentialJoining?: boolean;
+  allowFriendInvitations?: boolean;
+}
+
+export interface GroupRideSafePreview {
+  rideId: string;
+  name: string;
+  destination: string | null;
+  transportCategory: GroupRideTransportCategory;
+  status: GroupRideStatus;
+  groupUsername: string | null;
+  leaderDisplayName: string;
+  leaderUsername: string;
+  participantCount: number;
+  maxParticipants: number;
+  callerMembershipStatus: 'active' | 'left' | 'removed' | null;
+  existingRequestStatus: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated' | null;
+  allowQrJoining: boolean;
+  allowCredentialJoining: boolean;
+}
+
+export interface GroupRideJoinRequestItem {
+  requestId: string;
+  rideId: string;
+  requesterUserId: string;
+  requesterUsername: string;
+  requesterDisplayName: string;
+  joinMethod: GroupRideJoiningMethod;
+  status: 'pending';
+  createdAtIso: string;
+  reviewedAtIso: string | null;
+}
+
+export interface MyGroupRideRequestItem {
+  requestId: string;
+  rideId: string;
+  rideName: string;
+  groupUsername: string | null;
+  destination: string | null;
+  transportCategory: GroupRideTransportCategory;
+  rideStatus: GroupRideStatus;
+  joinMethod: GroupRideJoiningMethod;
+  status: 'pending' | 'rejected' | 'invalidated';
+  createdAtIso: string;
+  reviewedAtIso: string | null;
+}
+
+export interface GroupRideFriendInvitationItem {
+  invitationId: string;
+  rideId: string;
+  invitedUserId: string;
+  invitedUsername: string;
+  invitedDisplayName: string;
+  status: 'pending';
+  createdAtIso: string;
+  respondedAtIso: string | null;
+}
+
+export interface MyGroupRideInvitationItem {
+  invitationId: string;
+  rideId: string;
+  rideName: string;
+  groupUsername: string | null;
+  destination: string | null;
+  transportCategory: GroupRideTransportCategory;
+  rideStatus: GroupRideStatus;
+  inviterUserId: string;
+  inviterUsername: string;
+  inviterDisplayName: string;
+  participantCount: number;
+  maxParticipants: number;
+  status: 'pending';
+  createdAtIso: string;
+}
+
+export interface GroupRideQrSecret {
+  rideId: string;
+  qrToken: string;
+  qrTokenVersion: number;
+  updatedAtIso: string;
 }
 
 export interface CompletedGroupRideSummary {

@@ -579,6 +579,240 @@ export interface Database {
         };
         Relationships: [];
       };
+      group_rides: {
+        Row: {
+          id: string;
+          name: string;
+          destination: string | null;
+          description: string | null;
+          transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
+          owner_user_id: string;
+          leader_user_id: string;
+          sweep_user_id: string | null;
+          max_participants: number;
+          joining_policy: 'restricted';
+          status: 'lobby' | 'active' | 'completed' | 'cancelled';
+          group_username: string | null;
+          group_password_hash: string | null;
+          password_updated_at: string | null;
+          allow_qr_joining: boolean;
+          allow_credential_joining: boolean;
+          allow_friend_invitations: boolean;
+          qr_token_hash: string | null;
+          qr_token_version: number;
+          qr_token_updated_at: string | null;
+          qr_token_revoked_at: string | null;
+          created_at: string;
+          started_at: string | null;
+          ended_at: string | null;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          name: string;
+          destination?: string | null;
+          description?: string | null;
+          transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
+          owner_user_id: string;
+          leader_user_id: string;
+          sweep_user_id?: string | null;
+          max_participants?: number;
+          joining_policy?: 'restricted';
+          status?: 'lobby' | 'active' | 'completed' | 'cancelled';
+          group_username?: string | null;
+          group_password_hash?: string | null;
+          password_updated_at?: string | null;
+          allow_qr_joining?: boolean;
+          allow_credential_joining?: boolean;
+          allow_friend_invitations?: boolean;
+          qr_token_hash?: string | null;
+          qr_token_version?: number;
+          qr_token_updated_at?: string | null;
+          qr_token_revoked_at?: string | null;
+          created_at?: string;
+          started_at?: string | null;
+          ended_at?: string | null;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          name?: string;
+          destination?: string | null;
+          description?: string | null;
+          transport_category?: 'motorcycle' | 'car' | 'bicycle' | 'walking';
+          owner_user_id?: string;
+          leader_user_id?: string;
+          sweep_user_id?: string | null;
+          max_participants?: number;
+          joining_policy?: 'restricted';
+          status?: 'lobby' | 'active' | 'completed' | 'cancelled';
+          group_username?: string | null;
+          group_password_hash?: string | null;
+          password_updated_at?: string | null;
+          allow_qr_joining?: boolean;
+          allow_credential_joining?: boolean;
+          allow_friend_invitations?: boolean;
+          qr_token_hash?: string | null;
+          qr_token_version?: number;
+          qr_token_updated_at?: string | null;
+          qr_token_revoked_at?: string | null;
+          created_at?: string;
+          started_at?: string | null;
+          ended_at?: string | null;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      group_ride_participants: {
+        Row: {
+          id: string;
+          ride_id: string;
+          user_id: string;
+          role: 'leader' | 'sweep' | 'rider';
+          transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
+          status: 'active' | 'left' | 'removed';
+          readiness: 'waiting' | 'ready';
+          joined_at: string;
+          left_at: string | null;
+          last_active_at: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          ride_id: string;
+          user_id: string;
+          role?: 'leader' | 'sweep' | 'rider';
+          transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
+          status?: 'active' | 'left' | 'removed';
+          readiness?: 'waiting' | 'ready';
+          joined_at?: string;
+          left_at?: string | null;
+          last_active_at?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          ride_id?: string;
+          user_id?: string;
+          role?: 'leader' | 'sweep' | 'rider';
+          transport_category?: 'motorcycle' | 'car' | 'bicycle' | 'walking';
+          status?: 'active' | 'left' | 'removed';
+          readiness?: 'waiting' | 'ready';
+          joined_at?: string;
+          left_at?: string | null;
+          last_active_at?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      group_ride_events: {
+        Row: {
+          id: string;
+          ride_id: string;
+          actor_user_id: string;
+          target_user_id: string | null;
+          event_type: string;
+          metadata: unknown;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          ride_id: string;
+          actor_user_id: string;
+          target_user_id?: string | null;
+          event_type: string;
+          metadata?: unknown;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          ride_id?: string;
+          actor_user_id?: string;
+          target_user_id?: string | null;
+          event_type?: string;
+          metadata?: unknown;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      group_ride_join_requests: {
+        Row: {
+          id: string;
+          ride_id: string;
+          requester_user_id: string;
+          join_method: 'qr' | 'credentials';
+          status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated';
+          credential_version: string | null;
+          qr_token_version: number | null;
+          reviewed_by: string | null;
+          reviewed_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          ride_id: string;
+          requester_user_id: string;
+          join_method: 'qr' | 'credentials';
+          status?: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated';
+          credential_version?: string | null;
+          qr_token_version?: number | null;
+          reviewed_by?: string | null;
+          reviewed_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          ride_id?: string;
+          requester_user_id?: string;
+          join_method?: 'qr' | 'credentials';
+          status?: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated';
+          credential_version?: string | null;
+          qr_token_version?: number | null;
+          reviewed_by?: string | null;
+          reviewed_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      group_ride_friend_invitations: {
+        Row: {
+          id: string;
+          ride_id: string;
+          inviter_user_id: string;
+          invited_user_id: string;
+          status: 'pending' | 'accepted' | 'declined' | 'cancelled' | 'expired';
+          responded_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          ride_id: string;
+          inviter_user_id: string;
+          invited_user_id: string;
+          status?: 'pending' | 'accepted' | 'declined' | 'cancelled' | 'expired';
+          responded_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          ride_id?: string;
+          inviter_user_id?: string;
+          invited_user_id?: string;
+          status?: 'pending' | 'accepted' | 'declined' | 'cancelled' | 'expired';
+          responded_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -1131,6 +1365,11 @@ export interface Database {
           p_transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
           p_destination?: string | null;
           p_description?: string | null;
+          p_group_username?: string | null;
+          p_group_password?: string | null;
+          p_allow_qr_joining?: boolean;
+          p_allow_credential_joining?: boolean | null;
+          p_allow_friend_invitations?: boolean;
         };
         Returns: Array<{
           ride_id: string;
@@ -1144,6 +1383,15 @@ export interface Database {
           owner_user_id: string;
           leader_user_id: string;
           sweep_user_id: string | null;
+          group_username: string | null;
+          has_password: boolean;
+          allow_qr_joining: boolean;
+          allow_credential_joining: boolean;
+          allow_friend_invitations: boolean;
+          qr_active: boolean;
+          qr_token_version: number;
+          pending_join_request_count: number;
+          pending_friend_invite_count: number;
           created_at: string;
           started_at: string | null;
           ended_at: string | null;
@@ -1219,6 +1467,15 @@ export interface Database {
           owner_user_id: string;
           leader_user_id: string;
           sweep_user_id: string | null;
+          group_username: string | null;
+          has_password: boolean;
+          allow_qr_joining: boolean;
+          allow_credential_joining: boolean;
+          allow_friend_invitations: boolean;
+          qr_active: boolean;
+          qr_token_version: number;
+          pending_join_request_count: number;
+          pending_friend_invite_count: number;
           created_at: string;
           started_at: string | null;
           ended_at: string | null;
@@ -1241,6 +1498,15 @@ export interface Database {
           owner_user_id: string;
           leader_user_id: string;
           sweep_user_id: string | null;
+          group_username: string | null;
+          has_password: boolean;
+          allow_qr_joining: boolean;
+          allow_credential_joining: boolean;
+          allow_friend_invitations: boolean;
+          qr_active: boolean;
+          qr_token_version: number;
+          pending_join_request_count: number;
+          pending_friend_invite_count: number;
           created_at: string;
           started_at: string | null;
           ended_at: string | null;
@@ -1248,6 +1514,275 @@ export interface Database {
           participants: unknown;
           events: unknown;
         }>;
+      };
+      check_group_username_availability: {
+        Args: { p_group_username: string };
+        Returns: boolean;
+      };
+      update_group_ride_joining_settings: {
+        Args: {
+          p_ride_id: string;
+          p_allow_qr_joining: boolean;
+          p_allow_credential_joining: boolean;
+          p_allow_friend_invitations: boolean;
+        };
+        Returns: Array<{
+          ride_id: string;
+          allow_qr_joining: boolean;
+          allow_credential_joining: boolean;
+          allow_friend_invitations: boolean;
+          qr_active: boolean;
+          qr_token_version: number;
+          updated_at: string;
+          event_id: string;
+        }>;
+      };
+      update_group_ride_credentials: {
+        Args: {
+          p_ride_id: string;
+          p_group_password: string;
+          p_group_username?: string | null;
+        };
+        Returns: Array<{
+          ride_id: string;
+          group_username: string;
+          has_password: boolean;
+          password_updated_at: string;
+          invalidated_request_count: number;
+          event_id: string;
+        }>;
+      };
+      get_group_ride_qr_token: {
+        Args: { p_ride_id: string };
+        Returns: Array<{
+          ride_id: string;
+          qr_token: string;
+          qr_token_version: number;
+          updated_at: string;
+        }>;
+      };
+      regenerate_group_ride_qr_token: {
+        Args: { p_ride_id: string };
+        Returns: Array<{
+          ride_id: string;
+          qr_token: string;
+          qr_token_version: number;
+          updated_at: string;
+          event_id: string;
+        }>;
+      };
+      revoke_group_ride_qr_token: {
+        Args: { p_ride_id: string };
+        Returns: Array<{
+          ride_id: string;
+          qr_active: boolean;
+          revoked_at: string;
+          event_id: string;
+        }>;
+      };
+      remove_group_ride_participant: {
+        Args: {
+          p_ride_id: string;
+          p_target_user_id: string;
+        };
+        Returns: Array<{
+          ride_id: string;
+          removed_user_id: string;
+          event_id: string;
+        }>;
+      };
+      preview_group_ride_by_qr: {
+        Args: { p_qr_token: string };
+        Returns: Array<{
+          ride_id: string;
+          name: string;
+          destination: string | null;
+          transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
+          status: 'lobby' | 'active' | 'completed' | 'cancelled';
+          group_username: string | null;
+          leader_display_name: string;
+          leader_username: string;
+          participant_count: number;
+          max_participants: number;
+          caller_membership_status: 'active' | 'left' | 'removed' | null;
+          existing_request_status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated' | null;
+          allow_qr_joining: boolean;
+          allow_credential_joining: boolean;
+        }>;
+      };
+      preview_group_ride_by_credentials: {
+        Args: {
+          p_group_username: string;
+          p_group_password: string;
+        };
+        Returns: Array<{
+          ride_id: string;
+          name: string;
+          destination: string | null;
+          transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
+          status: 'lobby' | 'active' | 'completed' | 'cancelled';
+          group_username: string | null;
+          leader_display_name: string;
+          leader_username: string;
+          participant_count: number;
+          max_participants: number;
+          caller_membership_status: 'active' | 'left' | 'removed' | null;
+          existing_request_status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated' | null;
+          allow_qr_joining: boolean;
+          allow_credential_joining: boolean;
+        }>;
+      };
+      request_join_group_ride: {
+        Args: {
+          p_ride_id: string;
+          p_join_method: 'qr' | 'credentials';
+          p_secret: string;
+        };
+        Returns: Array<{
+          request_id: string;
+          ride_id: string;
+          status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated';
+          join_method: 'qr' | 'credentials';
+          outcome: 'created' | 'already_pending';
+          event_id: string | null;
+          created_at: string;
+        }>;
+      };
+      respond_group_ride_join_request: {
+        Args: {
+          p_request_id: string;
+          p_decision: 'approve' | 'reject' | 'cancel';
+        };
+        Returns: Array<{
+          request_id: string;
+          ride_id: string;
+          status: 'approved' | 'rejected' | 'cancelled';
+          reviewed_at: string;
+          event_id: string;
+        }>;
+      };
+      list_group_ride_join_requests: {
+        Args: { p_ride_id: string };
+        Returns: Array<{
+          request_id: string;
+          ride_id: string;
+          requester_user_id: string;
+          requester_username: string;
+          requester_display_name: string;
+          join_method: 'qr' | 'credentials';
+          status: 'pending';
+          created_at: string;
+          reviewed_at: string | null;
+        }>;
+      };
+      list_my_group_ride_requests: {
+        Args: Record<string, never>;
+        Returns: Array<{
+          request_id: string;
+          ride_id: string;
+          ride_name: string;
+          group_username: string | null;
+          destination: string | null;
+          transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
+          ride_status: 'lobby' | 'active' | 'completed' | 'cancelled';
+          join_method: 'qr' | 'credentials';
+          status: 'pending' | 'rejected' | 'invalidated';
+          created_at: string;
+          reviewed_at: string | null;
+        }>;
+      };
+      invite_friends_to_group_ride: {
+        Args: {
+          p_ride_id: string;
+          p_friend_user_ids: string[];
+        };
+        Returns: Array<{
+          invitation_id: string;
+          ride_id: string;
+          invited_user_id: string;
+          status: 'pending';
+          outcome: 'created' | 'already_pending';
+          event_id: string | null;
+        }>;
+      };
+      respond_group_ride_friend_invitation: {
+        Args: {
+          p_invitation_id: string;
+          p_decision: 'accept' | 'decline' | 'cancel';
+        };
+        Returns: Array<{
+          invitation_id: string;
+          ride_id: string;
+          status: 'accepted' | 'declined' | 'cancelled';
+          responded_at: string;
+          event_id: string;
+        }>;
+      };
+      list_group_ride_friend_invitations: {
+        Args: { p_ride_id: string };
+        Returns: Array<{
+          invitation_id: string;
+          ride_id: string;
+          invited_user_id: string;
+          invited_username: string;
+          invited_display_name: string;
+          status: 'pending';
+          created_at: string;
+          responded_at: string | null;
+        }>;
+      };
+      list_my_group_ride_invitations: {
+        Args: Record<string, never>;
+        Returns: Array<{
+          invitation_id: string;
+          ride_id: string;
+          ride_name: string;
+          group_username: string | null;
+          destination: string | null;
+          transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
+          ride_status: 'lobby' | 'active' | 'completed' | 'cancelled';
+          inviter_user_id: string;
+          inviter_username: string;
+          inviter_display_name: string;
+          participant_count: number;
+          max_participants: number;
+          status: 'pending';
+          created_at: string;
+        }>;
+      };
+      publish_group_ride_location: {
+        Args: {
+          p_ride_id: string;
+          p_latitude: number;
+          p_longitude: number;
+          p_accuracy_m?: number | null;
+          p_heading?: number | null;
+          p_speed?: number | null;
+          p_captured_at: string;
+        };
+        Returns: string;
+      };
+      get_group_ride_locations: {
+        Args: { p_ride_id: string };
+        Returns: Array<{
+          user_id: string;
+          latitude: number;
+          longitude: number;
+          accuracy_m: number | null;
+          heading: number | null;
+          speed: number | null;
+          captured_at: string;
+          updated_at: string;
+          server_now: string;
+        }>;
+      };
+      send_group_ride_signal: {
+        Args: {
+          p_ride_id: string;
+          p_signal_type: 'fuel_requested' | 'break_requested' | 'help_requested' | 'sos_requested';
+          p_note?: string | null;
+        };
+        Returns: string;
       };
     };
     Enums: Record<string, never>;

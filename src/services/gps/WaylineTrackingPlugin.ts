@@ -279,8 +279,81 @@ export interface WaylineLiveShareRotatedCredentials {
   refreshToken: string;
 }
 
+export interface WaylineStartGroupRideRecordingOptions {
+  rideId: string;
+  name: string;
+  groupUsername?: string;
+  destination?: string;
+  transportCategory?: string;
+  role?: string;
+  participantCount?: number;
+  participantNamesJson?: string;
+  createdAtMs?: number;
+}
+
+export interface WaylineUpdateGroupRideRecordingMetadataOptions {
+  rideId: string;
+  name?: string;
+  groupUsername?: string;
+  destination?: string;
+  transportCategory?: string;
+  role?: string;
+  participantCount?: number;
+  participantNamesJson?: string;
+}
+
+export interface WaylinePersistedGroupRideRecord {
+  rideId: string;
+  name: string;
+  groupUsername: string | null;
+  destination: string | null;
+  transportCategory: string;
+  role: string;
+  status: 'recording' | 'completed' | 'interrupted';
+  participantCount: number;
+  participantNamesJson: string;
+  createdAt: number;
+  startedAt: number;
+  endedAt: number | null;
+  updatedAt: number;
+  durationMs: number;
+  distanceMeters: number;
+  averageSpeedMps: number | null;
+  maxSpeedMps: number | null;
+  sampleCount: number;
+  startLocation: { latitude: number; longitude: number } | null;
+  endLocation: { latitude: number; longitude: number } | null;
+  previewCoordinatesJson: string;
+  checkpointCaptureAt: number | null;
+}
+
+export interface WaylineGetGroupRideSamplesResult {
+  rideId: string;
+  afterSampleId: number;
+  nextAfterSampleId: number;
+  hasMore: boolean;
+  count: number;
+  samples: Array<Omit<WaylinePersistedSample, 'sessionId'> & { rideId: string }>;
+}
+
 export interface WaylineTrackingPluginInterface {
   checkPermissions(): Promise<WaylinePermissionStatus>;
+  checkCameraPermission?(): Promise<{ camera: WaylineRuntimePermissionState }>;
+  requestCameraPermission?(): Promise<{ camera: WaylineRuntimePermissionState }>;
+  startGroupRideRecording?(
+    options: WaylineStartGroupRideRecordingOptions
+  ): Promise<{ started: boolean; rideId: string }>;
+  updateGroupRideRecordingMetadata?(
+    options: WaylineUpdateGroupRideRecordingMetadataOptions
+  ): Promise<{ updated: boolean }>;
+  stopGroupRideRecording?(options?: { rideId?: string }): Promise<{ stopped: boolean }>;
+  getGroupRideRecords?(): Promise<{ count: number; records: WaylinePersistedGroupRideRecord[] }>;
+  getGroupRideSamples?(options: {
+    rideId: string;
+    afterSampleId?: number;
+    limit?: number;
+  }): Promise<WaylineGetGroupRideSamplesResult>;
+  deleteGroupRideRecord?(options: { rideId: string }): Promise<{ deleted: boolean }>;
   startLiveSharing(options: WaylineLiveSharingOptions): Promise<WaylineLiveSharingResult>;
   stopLiveSharing(): Promise<WaylineLiveSharingResult>;
   startFamilyLiveSharing(options: WaylineFamilyLiveSharingOptions): Promise<WaylineLiveSharingResult>;

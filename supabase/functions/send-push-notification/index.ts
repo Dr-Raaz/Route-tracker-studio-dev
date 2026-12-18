@@ -10,11 +10,17 @@ type PushRequest =
 const SUPPORTED_GROUP_RIDE_PUSH_EVENTS = new Set([
   "participant_joined",
   "participant_left",
+  "participant_removed",
   "ride_started",
   "ride_ended",
   "ride_cancelled",
   "leader_changed",
   "sweep_changed",
+  "join_requested",
+  "join_approved",
+  "join_rejected",
+  "friend_invited",
+  "friend_invite_accepted",
 ]);
 
 const corsHeaders = {
@@ -166,23 +172,40 @@ Deno.serve(async (req) => {
       return json({ error: "Group Ride event type is not enabled for push delivery" }, 400);
     }
     const { data: ride } = await admin.from("group_rides")
-      .select("id, name, status")
+      .select("id, name, status, leader_user_id")
       .eq("id", eventRow.ride_id).maybeSingle();
     if (!ride) return json({ error: "Group Ride not found" }, 404);
 
-    // Fetch active ride participants (never include secrets/tokens in notifications).
-    const { data: participants, error: participantsError } = await admin.from("group_ride_participants")
-      .select("user_id")
-      .eq("ride_id", ride.id)
-      .eq("status", "active");
-    if (participantsError) {
-      return json({ error: "Could not resolve Group Ride participants" }, 500);
+    const uniqueRecipients = new Set<string>();
+    const eventTypeStr = eventRow.event_type;
+    if (eventTypeStr === "join_requested" || eventTypeStr === "friend_invite_accepted") {
+      const leaderTarget = eventRow.target_user_id || ride.leader_user_id;
+      if (leaderTarget && leaderTarget !== user.id) {
+        uniqueRecipients.add(leaderTarget);
+      }
+    } else if (
+      eventTypeStr === "join_approved" ||
+      eventTypeStr === "join_rejected" ||
+      eventTypeStr === "friend_invited" ||
+      eventTypeStr === "participant_removed"
+    ) {
+      if (eventRow.target_user_id && eventRow.target_user_id !== user.id) {
+        uniqueRecipients.add(eventRow.target_user_id);
+      }
+    } else {
+      // Fetch active ride participants (never include secrets/tokens/coordinates in notifications).
+      const { data: participants, error: participantsError } = await admin.from("group_ride_participants")
+        .select("user_id")
+        .eq("ride_id", ride.id)
+        .eq("status", "active");
+      if (participantsError) {
+        return json({ error: "Could not resolve Group Ride participants" }, 500);
+      }
+      for (const row of participants ?? []) {
+        if (row.user_id && row.user_id !== user.id) uniqueRecipients.add(row.user_id);
+      }
     }
 
-    const uniqueRecipients = new Set<string>();
-    for (const row of participants ?? []) {
-      if (row.user_id && row.user_id !== user.id) uniqueRecipients.add(row.user_id);
-    }
     if (uniqueRecipients.size === 0) {
       return json({ sent: 0, reason: "no_other_participants" });
     }
@@ -198,6 +221,24 @@ Deno.serve(async (req) => {
         break;
       case "participant_left":
         body = `${senderName} left ${ride.name}.`;
+        break;
+      case "participant_removed":
+        body = `You were removed from ${ride.name}.`;
+        break;
+      case "join_requested":
+        body = `${senderName} requested to join ${ride.name}.`;
+        break;
+      case "join_approved":
+        body = `Your request to join ${ride.name} was approved.`;
+        break;
+      case "join_rejected":
+        body = `Your request to join ${ride.name} was declined.`;
+        break;
+      case "friend_invited":
+        body = `${senderName} invited you to join ${ride.name}.`;
+        break;
+      case "friend_invite_accepted":
+        body = `${senderName} accepted your invite to ${ride.name}.`;
         break;
       case "ride_started":
         body = `${senderName} started ${ride.name}.`;

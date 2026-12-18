@@ -3,6 +3,9 @@ package com.wayline.gps.tracking.bridge
 import com.google.android.gms.location.Priority
 import com.wayline.gps.tracking.db.GpsSamplePage
 import com.wayline.gps.tracking.db.GpsSampleRecord
+import com.wayline.gps.tracking.db.GroupRideRecord
+import com.wayline.gps.tracking.db.GroupRideSamplePage
+import com.wayline.gps.tracking.db.GroupRideSampleRecord
 import com.wayline.gps.tracking.db.InvalidTrackingDataException
 import com.wayline.gps.tracking.db.SessionNotFoundException
 import com.wayline.gps.tracking.db.TrackingRepository
@@ -504,6 +507,79 @@ object WaylineTrackingBridgeMapper {
             "hasMore" to page.hasMore,
             "count" to page.samples.size,
             "samples" to page.samples.map(::serializeSample)
+        )
+    }
+
+    fun serializeGroupRideSample(record: GroupRideSampleRecord): Map<String, Any?> {
+        return linkedMapOf(
+            "id" to record.id,
+            "rideId" to record.rideId,
+            "ordinal" to record.ordinal,
+            "sampleKey" to record.sampleKey,
+            "latitude" to record.latitude,
+            "longitude" to record.longitude,
+            "timestamp" to record.timestamp,
+            "capturedAt" to record.capturedAt,
+            "elapsedRealtimeNanos" to record.elapsedRealtimeNanos,
+            "accuracy" to record.accuracyMeters,
+            "altitude" to record.altitudeMeters,
+            "verticalAccuracy" to record.verticalAccuracyMeters,
+            "speed" to record.speedMps,
+            "speedAccuracy" to record.speedAccuracyMps,
+            "bearing" to record.bearingDegrees,
+            "bearingAccuracy" to record.bearingAccuracyDegrees,
+            "provider" to record.provider,
+            "source" to record.source,
+            "isMock" to record.isMock
+        )
+    }
+
+    fun serializeGroupRideSamplePage(page: GroupRideSamplePage): Map<String, Any?> {
+        return linkedMapOf(
+            "rideId" to page.rideId,
+            "afterSampleId" to page.afterSampleId,
+            "nextAfterSampleId" to page.nextAfterSampleId,
+            "hasMore" to page.hasMore,
+            "count" to page.samples.size,
+            "samples" to page.samples.map(::serializeGroupRideSample)
+        )
+    }
+
+    fun serializeGroupRideRecord(record: GroupRideRecord): Map<String, Any?> {
+        return linkedMapOf(
+            "rideId" to record.rideId,
+            "name" to record.name,
+            "groupUsername" to record.groupUsername,
+            "destination" to record.destination,
+            "transportCategory" to record.transportCategory,
+            "role" to record.role,
+            "status" to record.status.wireValue,
+            "participantCount" to record.participantCount,
+            "participantNamesJson" to record.participantNamesJson,
+            "createdAt" to record.createdAt,
+            "startedAt" to record.startedAt,
+            "endedAt" to record.endedAt,
+            "updatedAt" to record.updatedAt,
+            "durationMs" to record.durationMs,
+            "distanceMeters" to record.distanceMeters,
+            "averageSpeedMps" to record.averageSpeedMps,
+            "maxSpeedMps" to record.maxSpeedMps,
+            "sampleCount" to record.sampleCount,
+            "startLocation" to record.startLocation?.let {
+                linkedMapOf("latitude" to it.latitude, "longitude" to it.longitude)
+            },
+            "endLocation" to record.endLocation?.let {
+                linkedMapOf("latitude" to it.latitude, "longitude" to it.longitude)
+            },
+            "previewCoordinatesJson" to record.previewCoordinatesJson,
+            "checkpointCaptureAt" to record.checkpointCaptureAt
+        )
+    }
+
+    fun serializeGroupRideRecordsResponse(records: List<GroupRideRecord>): Map<String, Any?> {
+        return linkedMapOf(
+            "count" to records.size,
+            "records" to records.map(::serializeGroupRideRecord)
         )
     }
 

@@ -24,6 +24,7 @@ export type AppRoute =
   | 'group-ride-join'
   | 'group-ride-lobby'
   | 'group-ride-live'
+  | 'group-ride-history-details'
   | 'conversation'
   | 'chat'
   | 'friends'
@@ -90,7 +91,8 @@ export const NavShell: React.FC<NavShellProps> = ({
             activeRoute === 'group-ride-create' ||
             activeRoute === 'group-ride-join' ||
             activeRoute === 'group-ride-lobby' ||
-            activeRoute === 'group-ride-live'
+            activeRoute === 'group-ride-live' ||
+            activeRoute === 'group-ride-history-details'
           ? 'discover'
           : activeRoute;
   const mobileSelectedIndex = mobileNavItems.findIndex(({ route }) => route === selectedRoute);

@@ -84,7 +84,7 @@ test('DiscoverScreen renders Group Ride as the only feature in the catalog witho
   assert.ok(!html.includes('Wayline'));
 });
 
-test('GroupRideDashboardScreen renders Create Ride, Join Ride, Active Rides, Recent Rides, and honest empty states without invitation links/codes/QR', () => {
+test('GroupRideDashboardScreen renders Create Ride, Join Ride, Active Rides, Recent Rides, and honest empty states without invitation links', () => {
   const emptyHtml = renderToStaticMarkup(
     React.createElement(GroupRideDashboardScreen, {
       activeRides: [],
@@ -105,7 +105,7 @@ test('GroupRideDashboardScreen renders Create Ride, Join Ride, Active Rides, Rec
   assert.ok(emptyHtml.includes('No active group rides'));
   assert.ok(emptyHtml.includes('No completed group rides yet'));
   assert.ok(!/invitation-only/i.test(emptyHtml));
-  assert.ok(!/QR code/i.test(emptyHtml));
+  assert.ok(emptyHtml.includes('Invites, QR scan'));
 
   const recentRide: CompletedGroupRideSummary = {
     id: 'completed-1',
@@ -154,7 +154,12 @@ test('CreateRideScreen renders all 4 transport categories, 20-rider limit, restr
   assert.ok(html.includes('data-testid="transport-option-bicycle"'));
   assert.ok(html.includes('data-testid="transport-option-walking"'));
   assert.ok(html.includes('20 (including leader)'));
-  assert.ok(html.includes('Restricted (Leader-managed)'));
+  assert.ok(html.includes('Restricted (Leader-approved)'));
+  assert.ok(html.includes('data-testid="create-ride-allow-qr"'));
+  assert.ok(html.includes('data-testid="create-ride-allow-credentials"'));
+  assert.ok(html.includes('data-testid="create-ride-allow-friends"'));
+  assert.ok(html.includes('data-testid="create-ride-group-username-input"'));
+  assert.ok(html.includes('data-testid="create-ride-group-password-input"'));
   assert.ok(!/invitation-only/i.test(html));
   assert.ok(html.includes('Alex Rider (Automatic)'));
   assert.ok(html.includes('data-testid="create-ride-cancel-btn"'));
@@ -174,7 +179,7 @@ test('CreateRideScreen renders all 4 transport categories, 20-rider limit, restr
   assert.ok(signedOutCreateHtml.includes('data-testid="create-ride-open-profile-btn"'));
 });
 
-test('JoinRideScreen removes invite links/codes/QR scanner and renders an honest preparing notice', () => {
+test('JoinRideScreen renders Invites, Scan QR, and Credentials tabs without invitation links', () => {
   const signedOutHtml = renderToStaticMarkup(
     React.createElement(JoinRideScreen, {
       auth: signedOutAuth,
@@ -184,16 +189,12 @@ test('JoinRideScreen removes invite links/codes/QR scanner and renders an honest
   );
 
   assert.ok(signedOutHtml.includes('data-testid="join-ride-screen"'));
-  assert.ok(signedOutHtml.includes('data-testid="join-ride-preparing-notice"'));
   assert.ok(signedOutHtml.includes('data-testid="join-ride-auth-permission-state"'));
   assert.ok(signedOutHtml.includes('data-testid="join-ride-open-profile-btn"'));
-  assert.ok(signedOutHtml.includes('Adding Friends'));
-  assert.ok(signedOutHtml.includes('Group Username'));
-  assert.ok(!signedOutHtml.includes('data-testid="join-mode-code-tab"'));
+  assert.ok(signedOutHtml.includes('data-testid="join-tab-invites"'));
+  assert.ok(signedOutHtml.includes('data-testid="join-tab-qr"'));
+  assert.ok(signedOutHtml.includes('data-testid="join-tab-credentials"'));
   assert.ok(!signedOutHtml.includes('data-testid="join-mode-link-tab"'));
-  assert.ok(!signedOutHtml.includes('data-testid="join-ride-input"'));
-  assert.ok(!signedOutHtml.includes('data-testid="join-ride-qr-btn"'));
-  assert.ok(!signedOutHtml.includes('Scan QR Code'));
 
   const signedInHtml = renderToStaticMarkup(
     React.createElement(JoinRideScreen, {
@@ -202,7 +203,7 @@ test('JoinRideScreen removes invite links/codes/QR scanner and renders an honest
     })
   );
   assert.ok(!signedInHtml.includes('data-testid="join-ride-auth-permission-state"'));
-  assert.ok(signedInHtml.includes('data-testid="join-ride-return-dashboard-btn"'));
+  assert.ok(signedInHtml.includes('data-testid="join-tab-qr"'));
 });
 
 test('RideLobbyScreen renders participants, Sweep assignment, leadership transfer, and Start/Leave controls with no invitation controls', () => {

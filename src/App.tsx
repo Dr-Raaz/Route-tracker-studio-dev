@@ -11,6 +11,7 @@ import { DiscoverScreen } from './features/discover/DiscoverScreen';
 import { ConnectFriendsScreen } from './features/friends/ConnectFriendsScreen';
 import { CreateRideScreen } from './features/groupRide/CreateRideScreen';
 import { GroupRideDashboardScreen } from './features/groupRide/GroupRideDashboardScreen';
+import { GroupRideHistoryDetailsScreen } from './features/groupRide/GroupRideHistoryDetailsScreen';
 import { JoinRideScreen } from './features/groupRide/JoinRideScreen';
 import { RideLobbyScreen } from './features/groupRide/RideLobbyScreen';
 import {
@@ -85,6 +86,7 @@ export default function App() {
   const previousHistoryStateRef = useRef<unknown>(null);
   const chatScrollPositionRef = useRef({ pageScrollTop: 0, conversationsScrollTop: 0 });
   const [selectedJourneyId, setSelectedJourneyId] = useState<string | null>(null);
+  const [selectedGroupRideHistoryId, setSelectedGroupRideHistoryId] = useState<string | null>(null);
   const [isSharedMapOpen, setIsSharedMapOpen] = useState(false);
   const [groupRideLiveOrigin, setGroupRideLiveOrigin] = useState<'group-ride-lobby' | 'group-ride'>('group-ride-lobby');
   const groupRideLiveOriginRef = useRef<'group-ride-lobby' | 'group-ride'>(groupRideLiveOrigin);
@@ -270,6 +272,12 @@ export default function App() {
       if (activeRouteRef.current === 'details') {
         setActiveRoute('history');
         setSelectedJourneyId(null);
+        return;
+      }
+
+      if (activeRouteRef.current === 'group-ride-history-details') {
+        setActiveRoute('group-ride');
+        setSelectedGroupRideHistoryId(null);
         return;
       }
 
@@ -507,6 +515,9 @@ export default function App() {
           auth={auth.state}
           activeRides={groupRide.activeRides}
           recentRides={[]}
+          localRideRecords={groupRide.localRideRecords}
+          localRecordingRideId={groupRide.localRecordingRideId}
+          pendingInvitationCount={groupRide.myInvitations.length}
           isLoadingRides={groupRide.isLoadingRides}
           error={groupRide.error}
           unit={settings.unit}
@@ -518,6 +529,10 @@ export default function App() {
           onOpenJoinRide={() => {
             groupRide.clearError();
             setActiveRoute('group-ride-join');
+          }}
+          onOpenLocalHistory={(rideId) => {
+            setSelectedGroupRideHistoryId(rideId);
+            setActiveRoute('group-ride-history-details');
           }}
           onRefreshRides={groupRide.reconcile}
           onOpenProfile={() => setActiveRoute('profile')}
@@ -544,6 +559,7 @@ export default function App() {
             setActiveRoute('group-ride');
           }}
           onOpenProfile={() => setActiveRoute('profile')}
+          onCheckUsernameAvailability={groupRide.checkUsernameAvailability}
           onCreateRide={async (input) => {
             await groupRide.createRide(input);
             setActiveRoute('group-ride-lobby');
@@ -554,11 +570,30 @@ export default function App() {
       {activeRoute === 'group-ride-join' && (
         <JoinRideScreen
           auth={auth.state}
+          myInvitations={groupRide.myInvitations}
+          myJoinRequests={groupRide.myJoinRequests}
+          busyActionKey={groupRide.busyActionKey}
+          serverError={groupRide.error}
           onBack={() => {
             groupRide.clearError();
             setActiveRoute('group-ride');
           }}
           onOpenProfile={() => setActiveRoute('profile')}
+          onPreviewByQr={groupRide.previewByQr}
+          onPreviewByCredentials={groupRide.previewByCredentials}
+          onRequestJoin={groupRide.requestJoin}
+          onCancelJoinRequest={groupRide.cancelMyJoinRequest}
+          onRespondInvitation={groupRide.respondToFriendInvitation}
+          onOpenJoinedRide={(rideId) => {
+            groupRide.selectRide(rideId);
+            const matched = groupRide.activeRides.find((r) => r.id === rideId);
+            if (matched?.status === 'active') {
+              setGroupRideLiveOrigin('group-ride');
+              setActiveRoute('group-ride-live');
+            } else {
+              setActiveRoute('group-ride-lobby');
+            }
+          }}
         />
       )}
 
@@ -566,6 +601,10 @@ export default function App() {
         <RideLobbyScreen
           ride={groupRide.selectedRide}
           currentUserId={resolveCurrentRiderIdentity(auth.state).userId}
+          friends={friends.friends}
+          joinRequests={groupRide.joinRequests}
+          rideInvitations={groupRide.rideInvitations}
+          leaderQrToken={groupRide.leaderQrToken}
           busyActionKey={groupRide.busyActionKey}
           error={groupRide.error}
           onBack={() => {
@@ -575,6 +614,14 @@ export default function App() {
           onAssignSweep={groupRide.assignSweep}
           onTransferLeader={groupRide.transferLeader}
           onSetReadiness={groupRide.setReadiness}
+          onRemoveParticipant={groupRide.removeParticipant}
+          onRespondJoinRequest={groupRide.respondToJoinRequest}
+          onInviteFriends={groupRide.inviteFriends}
+          onCancelRideInvitation={groupRide.cancelRideFriendInvitation}
+          onRegenerateQr={groupRide.regenerateQrCode}
+          onRevokeQr={groupRide.revokeQrCode}
+          onUpdateJoiningSettings={groupRide.updateJoiningSettings}
+          onUpdateCredentials={groupRide.updateCredentials}
           onStartRide={async () => {
             const ride = groupRide.selectedRide;
             if (!ride) return;
@@ -599,6 +646,7 @@ export default function App() {
             ride={groupRide.selectedRide}
             currentUserId={resolveCurrentRiderIdentity(auth.state).userId}
             theme={settings.theme}
+            localRecordingActive={groupRide.localRecordingRideId === groupRide.selectedRide.id}
             onBack={() => setActiveRoute(groupRideLiveOrigin)}
             onEndRide={async () => {
               const ride = groupRide.selectedRide;
@@ -614,6 +662,19 @@ export default function App() {
             }}
           />
         </Suspense>
+      )}
+
+      {activeRoute === 'group-ride-history-details' && selectedGroupRideHistoryId && (
+        <GroupRideHistoryDetailsScreen
+          rideId={selectedGroupRideHistoryId}
+          theme={settings.theme}
+          unit={settings.unit}
+          onBack={() => {
+            setActiveRoute('group-ride');
+            setSelectedGroupRideHistoryId(null);
+          }}
+          onDeleteRecord={groupRide.deleteLocalRideHistory}
+        />
       )}
 
       {activeRoute === 'chat' && (

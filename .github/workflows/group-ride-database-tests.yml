@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   group-ride-pgtap:
-    name: Apply migrations and run 76 Group Ride pgTAP assertions
+    name: Apply migrations and run Group Ride pgTAP suites
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
@@ -34,8 +34,10 @@ jobs:
       - name: Reset local database and apply every repository migration
         run: supabase db reset --local
 
-      - name: Run Group Ride pgTAP suite (76 assertions)
-        run: supabase test db supabase/tests/group_ride_rls.test.sql
+      - name: Run Group Ride core RLS & joining pgTAP suites
+        run: |
+          supabase test db supabase/tests/group_ride_rls.test.sql
+          supabase test db supabase/tests/group_ride_joining.test.sql
 
       - name: Collect Docker diagnostics on failure
         if: failure()

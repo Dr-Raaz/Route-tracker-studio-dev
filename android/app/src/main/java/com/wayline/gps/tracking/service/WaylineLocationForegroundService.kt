@@ -12,6 +12,10 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import androidx.core.app.ServiceCompat
+import com.wayline.gps.tracking.db.GroupRideLocalStatus
+import com.wayline.gps.tracking.db.GroupRideMetadataUpdate
+import com.wayline.gps.tracking.db.GroupRideRepository
+import com.wayline.gps.tracking.db.NewGroupRideRecord
 import com.wayline.gps.tracking.db.TrackingRepository
 import com.wayline.gps.tracking.db.TrackingSessionSource
 import com.wayline.gps.tracking.db.TrackingSessionStatus
@@ -78,6 +82,24 @@ class WaylineLocationForegroundService : Service() {
             val seq: Long,
             val stickyToken: Long
         ) : QueuedCommand(startId)
+
+        class StartGroupRideRecording(
+            startId: Int,
+            val seq: Long,
+            val input: NewGroupRideRecord
+        ) : QueuedCommand(startId)
+
+        class UpdateGroupRideRecording(
+            startId: Int,
+            val rideId: String,
+            val update: GroupRideMetadataUpdate
+        ) : QueuedCommand(startId)
+
+        class StopGroupRideRecording(
+            startId: Int,
+            val seq: Long,
+            val rideId: String?
+        ) : QueuedCommand(startId)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -93,6 +115,7 @@ class WaylineLocationForegroundService : Service() {
     private lateinit var settingsInspector: AndroidLocationSettingsInspector
     private lateinit var locationEngine: FusedLocationEngine
     private lateinit var configStore: TrackingConfigStore
+    private lateinit var groupRideRepository: GroupRideRepository
     private lateinit var controller: TrackingServiceController
 
     private var commandWorkerJob: Job? = null
@@ -114,6 +137,15 @@ class WaylineLocationForegroundService : Service() {
     @Volatile
     private var currentRouteLocationAvailable: Boolean = true
 
+    @Volatile
+    private var currentGroupRideName: String? = null
+
+    @Volatile
+    private var currentGroupRideSampleCount: Int = 0
+
+    @Volatile
+    private var currentGroupRideLocationAvailable: Boolean = true
+
     override fun onCreate() {
         super.onCreate()
         isDestroyed = false
@@ -126,6 +158,7 @@ class WaylineLocationForegroundService : Service() {
         settingsInspector = AndroidLocationSettingsInspector(applicationContext)
         locationEngine = FusedLocationEngine(applicationContext)
         configStore = SharedPreferencesTrackingConfigStore(applicationContext)
+        groupRideRepository = GroupRideRepository.create(applicationContext)
         controller = TrackingServiceController(
             repository = TrackingRepository.create(applicationContext),
             locationEngine = locationEngine,
@@ -169,6 +202,13 @@ class WaylineLocationForegroundService : Service() {
                         updateUnifiedNotification()
                     }
                 }
+            },
+            groupRideRepository = groupRideRepository,
+            onGroupRideNotificationUpdate = { rideName, sampleCount, isLocationAvailable ->
+                currentGroupRideName = rideName
+                currentGroupRideSampleCount = sampleCount
+                currentGroupRideLocationAvailable = isLocationAvailable
+                updateUnifiedNotification()
             }
         )
 
@@ -252,6 +292,12 @@ class WaylineLocationForegroundService : Service() {
                 enqueueRetryLiveShare(startId)
                 if (shouldStayStickyAfterCommand()) START_STICKY else START_NOT_STICKY
             }
+
+            ACTION_START_GROUP_RIDE_RECORDING -> handleStartGroupRideRecording(intent, startId)
+
+            ACTION_UPDATE_GROUP_RIDE_RECORDING -> handleUpdateGroupRideRecording(intent, startId)
+
+            ACTION_STOP_GROUP_RIDE_RECORDING -> handleStopGroupRideRecording(intent, startId)
 
             ACTION_NOTIFICATION_DISMISSED -> {
                 if (isControllerActive()) {
@@ -492,6 +538,128 @@ class WaylineLocationForegroundService : Service() {
                 }
             }
             is QueuedCommand.StickyRecovery -> runStickyRecoveryCommand(cmd)
+            is QueuedCommand.StartGroupRideRecording -> runStartGroupRideRecordingCommand(cmd)
+            is QueuedCommand.UpdateGroupRideRecording -> runUpdateGroupRideRecordingCommand(cmd)
+            is QueuedCommand.StopGroupRideRecording -> runStopGroupRideRecordingCommand(cmd)
+        }
+    }
+
+    private fun handleStartGroupRideRecording(intent: Intent, startId: Int): Int {
+        if (!permissionChecker.hasLocationPermission()) {
+            Log.w(TAG, "Cannot start Group Ride recording without location permission.")
+            if (!isControllerActive()) {
+                promoteBrieflyIfPreApi34ForStop(
+                    TrackingNotificationState(isGroupRideRecording = true)
+                )
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+            return START_STICKY
+        }
+        val input = parseGroupRideStartFromIntent(intent)
+        if (input == null) {
+            Log.w(TAG, "Invalid Group Ride recording start extras.")
+            if (!isControllerActive()) {
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+            return START_STICKY
+        }
+        if (!isForegroundActive) {
+            val saved = NativeLiveShareCredentialStore.load(applicationContext)
+            val initialState = TrackingNotificationState(
+                isRouteRecording = controller.isRouteRecordingActive(),
+                routeSessionName = currentRouteSessionName,
+                routeSampleCount = currentRouteSampleCount,
+                isGroupRideRecording = true,
+                groupRideName = input.name,
+                groupRideSampleCount = 0,
+                isChatLiveSharing = saved?.sessionIds?.isNotEmpty() == true,
+                chatSessionCount = saved?.sessionIds?.size ?: 0,
+                isFamilyLiveSharing = saved?.familyEnabled == true,
+                isLocationAvailable = true
+            )
+            if (!promoteToForegroundOrFail(initialState, startId, stopSelfImmediately = false)) {
+                return START_NOT_STICKY
+            }
+        }
+        val seq = commandCoordinator.registerStartCommand()
+        commandChannel.trySend(QueuedCommand.StartGroupRideRecording(startId, seq, input))
+        return START_STICKY
+    }
+
+    private fun handleUpdateGroupRideRecording(intent: Intent, startId: Int): Int {
+        val rideId = intent.getStringExtra(EXTRA_GROUP_RIDE_ID)?.trim().orEmpty()
+        if (rideId.isEmpty()) {
+            if (!isControllerActive()) stopSelfResult(startId)
+            return if (isControllerActive()) START_STICKY else START_NOT_STICKY
+        }
+        val participantCount = if (intent.hasExtra(EXTRA_GROUP_RIDE_PARTICIPANT_COUNT)) {
+            intent.getIntExtra(EXTRA_GROUP_RIDE_PARTICIPANT_COUNT, 1)
+        } else {
+            null
+        }
+        val update = GroupRideMetadataUpdate(
+            name = intent.getStringExtra(EXTRA_GROUP_RIDE_NAME),
+            groupUsername = intent.getStringExtra(EXTRA_GROUP_RIDE_USERNAME),
+            destination = intent.getStringExtra(EXTRA_GROUP_RIDE_DESTINATION),
+            transportCategory = intent.getStringExtra(EXTRA_GROUP_RIDE_CATEGORY),
+            role = intent.getStringExtra(EXTRA_GROUP_RIDE_ROLE),
+            participantCount = participantCount,
+            participantNamesJson = intent.getStringExtra(EXTRA_GROUP_RIDE_PARTICIPANT_NAMES_JSON)
+        )
+        commandChannel.trySend(QueuedCommand.UpdateGroupRideRecording(startId, rideId, update))
+        return if (shouldStayStickyAfterCommand()) START_STICKY else START_NOT_STICKY
+    }
+
+    private fun handleStopGroupRideRecording(intent: Intent, startId: Int): Int {
+        val rideId = intent.getStringExtra(EXTRA_GROUP_RIDE_ID)?.trim()?.takeIf { it.isNotEmpty() }
+        val seq = commandCoordinator.registerStopCommand()
+        commandChannel.trySend(QueuedCommand.StopGroupRideRecording(startId, seq, rideId))
+        return if (shouldStayStickyAfterCommand()) START_STICKY else START_NOT_STICKY
+    }
+
+    private suspend fun runStartGroupRideRecordingCommand(cmd: QueuedCommand.StartGroupRideRecording) {
+        try {
+            if (isDestroyed) return
+            when (val result = controller.startGroupRideRecording(cmd.input)) {
+                is LocationEngineStartResult.Started -> {
+                    currentGroupRideName = cmd.input.name
+                    commandCoordinator.markStartCommandFinished(cmd.seq)
+                    updateUnifiedNotification()
+                }
+                is LocationEngineStartResult.Rejected -> {
+                    Log.w(TAG, "Group Ride recording rejected: ${result.error.message}")
+                    detachIfCommandPermitsStartFailure(cmd.seq, cmd.startId)
+                }
+            }
+        } finally {
+            commandCoordinator.markStartCommandFinished(cmd.seq)
+        }
+    }
+
+    private suspend fun runUpdateGroupRideRecordingCommand(cmd: QueuedCommand.UpdateGroupRideRecording) {
+        if (isDestroyed) return
+        controller.updateGroupRideRecordingMetadata(cmd.rideId, cmd.update)
+        updateUnifiedNotification()
+    }
+
+    private suspend fun runStopGroupRideRecordingCommand(cmd: QueuedCommand.StopGroupRideRecording) {
+        try {
+            if (isDestroyed) return
+            controller.stopGroupRideRecording(cmd.rideId, GroupRideLocalStatus.COMPLETED)
+            currentGroupRideName = null
+            currentGroupRideSampleCount = 0
+            currentGroupRideLocationAvailable = true
+        } finally {
+            runOnMainThread {
+                if (isDestroyed) return@runOnMainThread
+                if (commandCoordinator.shouldDetachAfterStop(cmd.seq, isControllerActive())) {
+                    detachForegroundAndStop(stopSelfResultId = cmd.startId)
+                } else {
+                    updateUnifiedNotification()
+                }
+            }
         }
     }
 
@@ -668,6 +836,7 @@ class WaylineLocationForegroundService : Service() {
             }
 
             if (!isDestroyed) {
+                runCatching { groupRideRepository.reconcileUnfinishedRecords(activeRideId = null) }
                 reconcileLiveShareFromStore()
             }
         } finally {
@@ -881,6 +1050,7 @@ class WaylineLocationForegroundService : Service() {
         serviceScope.launch {
             try {
                 controller.markUnrecoverableNativeSessionsInterrupted()
+                runCatching { groupRideRepository.reconcileUnfinishedRecords(activeRideId = null) }
             } finally {
                 runOnMainThread {
                     if (isDestroyed) return@runOnMainThread
@@ -922,6 +1092,8 @@ class WaylineLocationForegroundService : Service() {
         val routeState = TrackingServiceStateRegistry.current()
         val liveStatus = NativeLiveShareStatusRegistry.current()
         val isRoute = controller.isRouteRecordingActive()
+        val (_, groupRideNameSnapshot, groupRideSamplesSnapshot) = controller.activeGroupRideInfo()
+        val isGroupRide = controller.isGroupRideRecordingActive()
         val isChat = controller.hasLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
         val isFamily = controller.hasLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE)
         val settingsEnabled = settingsInspector.isLocationEnabled()
@@ -929,13 +1101,22 @@ class WaylineLocationForegroundService : Service() {
             liveStatus.gpsStage == LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
         val locationAvailable = if (isRoute && !isChat && !isFamily) {
             currentRouteLocationAvailable && routeState.isLocationAvailable && settingsEnabled
+        } else if (isGroupRide && !isRoute && !isChat && !isFamily) {
+            currentGroupRideLocationAvailable && settingsEnabled
         } else {
-            currentRouteLocationAvailable && routeState.isLocationAvailable && liveStatus.locationAvailable && settingsEnabled
+            currentRouteLocationAvailable &&
+                currentGroupRideLocationAvailable &&
+                routeState.isLocationAvailable &&
+                liveStatus.locationAvailable &&
+                settingsEnabled
         }
         return TrackingNotificationState(
             isRouteRecording = isRoute,
             routeSessionName = currentRouteSessionName ?: routeState.activeSessionId,
             routeSampleCount = if (currentRouteSampleCount > 0) currentRouteSampleCount else routeState.sampleCount,
+            isGroupRideRecording = isGroupRide,
+            groupRideName = currentGroupRideName ?: groupRideNameSnapshot,
+            groupRideSampleCount = maxOf(currentGroupRideSampleCount, groupRideSamplesSnapshot),
             isChatLiveSharing = isChat,
             chatSessionCount = liveStatus.chatSessionCount,
             isFamilyLiveSharing = isFamily,
@@ -951,6 +1132,8 @@ class WaylineLocationForegroundService : Service() {
         hintRoute: Boolean = false
     ): TrackingNotificationState {
         val isRoute = controller.isRouteRecordingActive() || hintRoute
+        val (_, groupRideNameSnapshot, groupRideSamplesSnapshot) = controller.activeGroupRideInfo()
+        val isGroupRide = controller.isGroupRideRecordingActive()
         val chatCount = saved?.sessionIds?.size ?: if (hintChat) 1 else 0
         val isChat = chatCount > 0 || controller.hasLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
         val isFamily = saved?.familyEnabled == true || hintFamily || controller.hasLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE)
@@ -959,6 +1142,9 @@ class WaylineLocationForegroundService : Service() {
             isRouteRecording = isRoute,
             routeSessionName = currentRouteSessionName,
             routeSampleCount = currentRouteSampleCount,
+            isGroupRideRecording = isGroupRide,
+            groupRideName = currentGroupRideName ?: groupRideNameSnapshot,
+            groupRideSampleCount = maxOf(currentGroupRideSampleCount, groupRideSamplesSnapshot),
             isChatLiveSharing = isChat,
             chatSessionCount = chatCount,
             isFamilyLiveSharing = isFamily,
@@ -1082,8 +1268,9 @@ class WaylineLocationForegroundService : Service() {
         unregisterConnectivityCallback()
         liveLocationPublisher?.close()
         liveLocationPublisher = null
+        val hadPendingWork = controller.hasPendingTeardownWork()
         val pendingSession = controller.beginImmediateTeardown()
-        if (pendingSession == null) {
+        if (!hadPendingWork && pendingSession == null) {
             serviceScope.cancel()
             teardownScope.cancel()
         } else {
@@ -1124,6 +1311,41 @@ class WaylineLocationForegroundService : Service() {
         const val ACTION_CLEAR_ALL_LIVE_SHARING = "com.wayline.gps.tracking.action.CLEAR_ALL_LIVE_SHARING"
         const val ACTION_RETRY_LIVE_SHARING = "com.wayline.gps.tracking.action.RETRY_LIVE_SHARING"
         const val ACTION_NOTIFICATION_DISMISSED = "com.wayline.gps.tracking.action.NOTIFICATION_DISMISSED"
+
+        const val ACTION_START_GROUP_RIDE_RECORDING = "com.wayline.gps.tracking.action.START_GROUP_RIDE_RECORDING"
+        const val ACTION_UPDATE_GROUP_RIDE_RECORDING = "com.wayline.gps.tracking.action.UPDATE_GROUP_RIDE_RECORDING"
+        const val ACTION_STOP_GROUP_RIDE_RECORDING = "com.wayline.gps.tracking.action.STOP_GROUP_RIDE_RECORDING"
+
+        const val EXTRA_GROUP_RIDE_ID = "com.wayline.gps.tracking.extra.GROUP_RIDE_ID"
+        const val EXTRA_GROUP_RIDE_NAME = "com.wayline.gps.tracking.extra.GROUP_RIDE_NAME"
+        const val EXTRA_GROUP_RIDE_USERNAME = "com.wayline.gps.tracking.extra.GROUP_RIDE_USERNAME"
+        const val EXTRA_GROUP_RIDE_DESTINATION = "com.wayline.gps.tracking.extra.GROUP_RIDE_DESTINATION"
+        const val EXTRA_GROUP_RIDE_CATEGORY = "com.wayline.gps.tracking.extra.GROUP_RIDE_CATEGORY"
+        const val EXTRA_GROUP_RIDE_ROLE = "com.wayline.gps.tracking.extra.GROUP_RIDE_ROLE"
+        const val EXTRA_GROUP_RIDE_PARTICIPANT_COUNT = "com.wayline.gps.tracking.extra.GROUP_RIDE_PARTICIPANT_COUNT"
+        const val EXTRA_GROUP_RIDE_PARTICIPANT_NAMES_JSON = "com.wayline.gps.tracking.extra.GROUP_RIDE_PARTICIPANT_NAMES_JSON"
+        const val EXTRA_GROUP_RIDE_CREATED_AT_MS = "com.wayline.gps.tracking.extra.GROUP_RIDE_CREATED_AT_MS"
+
+        internal fun parseGroupRideStartFromIntent(intent: Intent): NewGroupRideRecord? {
+            val rideId = intent.getStringExtra(EXTRA_GROUP_RIDE_ID)?.trim().orEmpty()
+            val name = intent.getStringExtra(EXTRA_GROUP_RIDE_NAME)?.trim().orEmpty()
+            if (rideId.isEmpty() || name.isEmpty()) return null
+            val createdAt = intent.getLongExtra(EXTRA_GROUP_RIDE_CREATED_AT_MS, System.currentTimeMillis())
+                .takeIf { it > 0L } ?: System.currentTimeMillis()
+            return NewGroupRideRecord(
+                rideId = rideId,
+                name = name,
+                groupUsername = intent.getStringExtra(EXTRA_GROUP_RIDE_USERNAME),
+                destination = intent.getStringExtra(EXTRA_GROUP_RIDE_DESTINATION),
+                transportCategory = intent.getStringExtra(EXTRA_GROUP_RIDE_CATEGORY)?.trim()?.ifEmpty { "car" } ?: "car",
+                role = intent.getStringExtra(EXTRA_GROUP_RIDE_ROLE)?.trim()?.ifEmpty { "rider" } ?: "rider",
+                participantCount = maxOf(1, intent.getIntExtra(EXTRA_GROUP_RIDE_PARTICIPANT_COUNT, 1)),
+                participantNamesJson = intent.getStringExtra(EXTRA_GROUP_RIDE_PARTICIPANT_NAMES_JSON)?.ifBlank { "[]" } ?: "[]",
+                createdAt = createdAt,
+                startedAt = createdAt,
+                updatedAt = createdAt
+            )
+        }
 
         const val EXTRA_FROM_PLUGIN = "com.wayline.gps.tracking.extra.FROM_PLUGIN"
 

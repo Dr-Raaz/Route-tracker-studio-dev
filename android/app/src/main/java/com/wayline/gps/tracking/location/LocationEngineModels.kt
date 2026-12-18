@@ -10,7 +10,8 @@ import com.google.android.gms.location.Priority
 enum class TrackingConsumerId {
     ROUTE_RECORDING,
     CHAT_LIVE_SHARE,
-    FAMILY_LIVE_SHARE
+    FAMILY_LIVE_SHARE,
+    GROUP_RIDE_RECORDING
 }
 
 /**

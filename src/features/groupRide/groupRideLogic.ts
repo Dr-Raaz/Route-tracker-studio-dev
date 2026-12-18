@@ -13,6 +13,10 @@ export interface CreateRideValidationErrors {
   destination?: string;
   description?: string;
   transportCategory?: string;
+  groupUsername?: string;
+  groupPassword?: string;
+  confirmGroupPassword?: string;
+  joiningMethods?: string;
 }
 
 export interface CreateRideValidationResult {
@@ -23,6 +27,11 @@ export interface CreateRideValidationResult {
     destination: string | null;
     description: string | null;
     transportCategory: GroupRideTransportCategory;
+    groupUsername: string | null;
+    groupPassword: string | null;
+    allowQrJoining: boolean;
+    allowCredentialJoining: boolean;
+    allowFriendInvitations: boolean;
     maxParticipants: number;
     joiningPolicy: 'restricted';
   };
@@ -32,11 +41,52 @@ const VALID_TRANSPORT_CATEGORIES = new Set<GroupRideTransportCategory>(
   GROUP_RIDE_TRANSPORT_OPTIONS.map((opt) => opt.id)
 );
 
+const GROUP_USERNAME_REGEX = /^[a-z0-9_]{3,32}$/;
+
+export function normalizeGroupUsername(raw: string): string {
+  const trimmed = raw.trim();
+  const withoutAt = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+  return withoutAt.toLowerCase();
+}
+
+export function validateGroupUsername(raw: string): string | null {
+  const normalized = normalizeGroupUsername(raw);
+  if (!normalized) {
+    return 'Enter a Group Username so riders can identify your group.';
+  }
+  if (!GROUP_USERNAME_REGEX.test(normalized)) {
+    return 'Group Username must be 3 to 32 letters, numbers, or underscores.';
+  }
+  return null;
+}
+
+export function validateGroupPassword(
+  password: string,
+  confirmPassword?: string
+): { passwordError?: string; confirmError?: string } {
+  const result: { passwordError?: string; confirmError?: string } = {};
+  if (!password) {
+    result.passwordError = 'Enter a Group Password when credential joining is enabled.';
+  } else if (password.length < 6 || password.length > 128) {
+    result.passwordError = 'Group Password must be between 6 and 128 characters.';
+  }
+  if (confirmPassword !== undefined && password !== confirmPassword) {
+    result.confirmError = 'Group Passwords do not match.';
+  }
+  return result;
+}
+
 export function validateCreateRideInput(input: CreateGroupRideInput): CreateRideValidationResult {
   const errors: CreateRideValidationErrors = {};
   const trimmedName = input.name.trim();
   const trimmedDestination = input.destination.trim();
   const trimmedDescription = input.description.trim();
+
+  const allowQrJoining = input.allowQrJoining ?? true;
+  const allowFriendInvitations = input.allowFriendInvitations ?? true;
+  const allowCredentialJoining =
+    input.allowCredentialJoining ??
+    Boolean(input.groupUsername?.trim() || input.groupPassword);
 
   if (!trimmedName) {
     errors.name = 'Enter a ride name so riders know which group they are joining.';
@@ -58,6 +108,38 @@ export function validateCreateRideInput(input: CreateGroupRideInput): CreateRide
     errors.transportCategory = 'Select a supported transport category.';
   }
 
+  let normalizedUsername: string | null = null;
+  let cleanPassword: string | null = null;
+
+  if (allowCredentialJoining) {
+    const usernameErr = validateGroupUsername(input.groupUsername ?? '');
+    if (usernameErr) {
+      errors.groupUsername = usernameErr;
+    } else {
+      normalizedUsername = normalizeGroupUsername(input.groupUsername ?? '');
+    }
+
+    const pwCheck = validateGroupPassword(
+      input.groupPassword ?? '',
+      input.confirmGroupPassword
+    );
+    if (pwCheck.passwordError) {
+      errors.groupPassword = pwCheck.passwordError;
+    } else {
+      cleanPassword = input.groupPassword ?? '';
+    }
+    if (pwCheck.confirmError) {
+      errors.confirmGroupPassword = pwCheck.confirmError;
+    }
+  } else if (input.groupUsername?.trim()) {
+    const usernameErr = validateGroupUsername(input.groupUsername);
+    if (usernameErr) {
+      errors.groupUsername = usernameErr;
+    } else {
+      normalizedUsername = normalizeGroupUsername(input.groupUsername);
+    }
+  }
+
   return {
     valid: Object.keys(errors).length === 0,
     errors,
@@ -68,6 +150,11 @@ export function validateCreateRideInput(input: CreateGroupRideInput): CreateRide
       transportCategory: VALID_TRANSPORT_CATEGORIES.has(input.transportCategory)
         ? input.transportCategory
         : 'motorcycle',
+      groupUsername: normalizedUsername,
+      groupPassword: cleanPassword,
+      allowQrJoining,
+      allowCredentialJoining,
+      allowFriendInvitations,
       maxParticipants: GROUP_RIDE_MAX_PARTICIPANTS,
       joiningPolicy: 'restricted',
     },
@@ -120,6 +207,15 @@ export function createDraftGroupRideLobby(
     ownerUserId: identity.userId,
     leaderUserId: identity.userId,
     sweepUserId: null,
+    groupUsername: validated.sanitized.groupUsername,
+    hasPassword: validated.sanitized.allowCredentialJoining,
+    allowQrJoining: validated.sanitized.allowQrJoining,
+    allowCredentialJoining: validated.sanitized.allowCredentialJoining,
+    allowFriendInvitations: validated.sanitized.allowFriendInvitations,
+    qrActive: validated.sanitized.allowQrJoining,
+    qrTokenVersion: validated.sanitized.allowQrJoining ? 1 : 0,
+    pendingJoinRequestCount: 0,
+    pendingFriendInviteCount: 0,
     participants: [leader],
     events: [],
     createdAtIso: nowIso,
@@ -179,7 +275,8 @@ export type DiscoverSubRoute =
   | 'group-ride-create'
   | 'group-ride-join'
   | 'group-ride-lobby'
-  | 'group-ride-live';
+  | 'group-ride-live'
+  | 'group-ride-history-details';
 
 export function resolveDiscoverBackAction(
   currentRoute: string,
@@ -193,6 +290,8 @@ export function resolveDiscoverBackAction(
     case 'group-ride-create':
       return 'group-ride';
     case 'group-ride-join':
+      return 'group-ride';
+    case 'group-ride-history-details':
       return 'group-ride';
     case 'group-ride':
       return 'discover';

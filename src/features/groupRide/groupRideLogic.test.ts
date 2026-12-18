@@ -11,10 +11,13 @@ import {
   createDraftGroupRideLobby,
   enforceLobbyParticipantCap,
   isUserLeader,
+  normalizeGroupUsername,
   resolveCurrentRiderIdentity,
   resolveDiscoverBackAction,
   resolveLobbyCapacitySummary,
   validateCreateRideInput,
+  validateGroupPassword,
+  validateGroupUsername,
 } from './groupRideLogic';
 import * as groupRideLogicModule from './groupRideLogic';
 import {
@@ -74,6 +77,7 @@ test('Create Ride validation requires ride name and preserves transport categori
       destination: '  Coastline Vista  ',
       description: '  Meet at 08:00  ',
       transportCategory: option.id,
+      allowCredentialJoining: false,
     });
     assert.equal(ok.valid, true);
     assert.equal(ok.sanitized.transportCategory, option.id);
@@ -84,6 +88,50 @@ test('Create Ride validation requires ride name and preserves transport categori
   }
 });
 
+test('Group Username and Password normalization and credential joining validation enforce SQL parity', () => {
+  assert.equal(normalizeGroupUsername('  @Coast_Loop_1  '), 'coast_loop_1');
+  assert.equal(validateGroupUsername('ab'), 'Group Username must be 3 to 32 letters, numbers, or underscores.');
+  assert.equal(validateGroupUsername('@valid_crew_2026'), null);
+
+  assert.ok(validateGroupPassword('short').passwordError);
+  assert.ok(validateGroupPassword('secret12', 'secret99').confirmError);
+  assert.deepEqual(validateGroupPassword('secret12', 'secret12'), {});
+
+  const missingCreds = validateCreateRideInput({
+    name: 'Sierra Pass Convoy',
+    destination: '',
+    description: '',
+    transportCategory: 'motorcycle',
+    allowCredentialJoining: true,
+    groupUsername: 'ab',
+    groupPassword: '123',
+    confirmGroupPassword: '456',
+  });
+  assert.equal(missingCreds.valid, false);
+  assert.ok(missingCreds.errors.groupUsername);
+  assert.ok(missingCreds.errors.groupPassword);
+  assert.ok(missingCreds.errors.confirmGroupPassword);
+
+  const validCreds = validateCreateRideInput({
+    name: 'Sierra Pass Convoy',
+    destination: 'Sonora Pass',
+    description: '',
+    transportCategory: 'motorcycle',
+    allowQrJoining: true,
+    allowCredentialJoining: true,
+    allowFriendInvitations: true,
+    groupUsername: '@Sierra_Pass_9',
+    groupPassword: 'ridepassword9',
+    confirmGroupPassword: 'ridepassword9',
+  });
+  assert.equal(validCreds.valid, true);
+  assert.equal(validCreds.sanitized.groupUsername, 'sierra_pass_9');
+  assert.equal(validCreds.sanitized.groupPassword, 'ridepassword9');
+  assert.equal(validCreds.sanitized.allowQrJoining, true);
+  assert.equal(validCreds.sanitized.allowCredentialJoining, true);
+  assert.equal(validCreds.sanitized.allowFriendInvitations, true);
+});
+
 test('createDraftGroupRideLobby assigns creator automatically as leader without fake participants or server claim', () => {
   const lobby = createDraftGroupRideLobby(
     {
@@ -91,6 +139,7 @@ test('createDraftGroupRideLobby assigns creator automatically as leader without 
       destination: '',
       description: '',
       transportCategory: 'bicycle',
+      allowCredentialJoining: false,
     },
     signedInAuth,
     '2026-12-17T08:00:00.000Z'
@@ -149,12 +198,13 @@ test('invitation-link parsing and invitation validation helpers are completely r
   assert.equal(moduleKeys.includes('validateJoinRideInvitation'), false);
 });
 
-test('resolveDiscoverBackAction maps every Group Ride screen step cleanly without touching live tracking', () => {
+test('resolveDiscoverBackAction maps every Group Ride screen step cleanly including local history details without touching live tracking', () => {
   assert.equal(resolveDiscoverBackAction('group-ride-live', 'group-ride-lobby'), 'group-ride-lobby');
   assert.equal(resolveDiscoverBackAction('group-ride-live', 'group-ride'), 'group-ride');
   assert.equal(resolveDiscoverBackAction('group-ride-lobby'), 'group-ride');
   assert.equal(resolveDiscoverBackAction('group-ride-create'), 'group-ride');
   assert.equal(resolveDiscoverBackAction('group-ride-join'), 'group-ride');
+  assert.equal(resolveDiscoverBackAction('group-ride-history-details'), 'group-ride');
   assert.equal(resolveDiscoverBackAction('group-ride'), 'discover');
   assert.equal(resolveDiscoverBackAction('discover'), null);
   assert.equal(resolveDiscoverBackAction('live'), null);

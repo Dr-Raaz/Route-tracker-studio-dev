@@ -18,6 +18,10 @@ import {
 } from './groupRideTypes';
 import { getTransportCategoryOption } from './groupRideLogic';
 import { toCompletedGroupRidePresentation } from './groupRideStorageBoundary';
+import {
+  toCompletedGroupRideSummary,
+  type GroupRideLocalRecord,
+} from '../../services/groupRide/groupRideLocalHistoryStore';
 import { GroupRideTransportIcon } from './GroupRideTransportIcon';
 import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
 import { formatDateShort, formatDistance, formatDurationMs } from '../../utils/format';
@@ -28,6 +32,9 @@ interface GroupRideDashboardScreenProps {
   auth?: AuthState;
   activeRides: readonly GroupRideSession[];
   recentRides: readonly CompletedGroupRideSummary[];
+  localRideRecords?: readonly GroupRideLocalRecord[];
+  localRecordingRideId?: string | null;
+  pendingInvitationCount?: number;
   isLoadingRides?: boolean;
   error?: string | null;
   unit?: DistanceUnit;
@@ -36,6 +43,7 @@ interface GroupRideDashboardScreenProps {
   onOpenJoinRide: () => void;
   onOpenActiveRide?: (ride: GroupRideSession) => void;
   onOpenCompletedRide?: (ride: CompletedGroupRideSummary) => void;
+  onOpenLocalHistory?: (rideId: string) => void;
   onRefreshRides?: () => void;
   onOpenProfile?: () => void;
 }
@@ -44,6 +52,9 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
   auth,
   activeRides,
   recentRides,
+  localRideRecords,
+  localRecordingRideId = null,
+  pendingInvitationCount = 0,
   isLoadingRides = false,
   error = null,
   unit = 'km',
@@ -52,6 +63,7 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
   onOpenJoinRide,
   onOpenActiveRide,
   onOpenCompletedRide,
+  onOpenLocalHistory,
   onRefreshRides,
   onOpenProfile,
 }) => {
@@ -198,12 +210,12 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
                   </h2>
                   <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
                     <Lock className="w-3 h-3 shrink-0" />
-                    <span>Friends &amp; group credentials</span>
+                    <span>Invites, QR scan &amp; group credentials</span>
                   </p>
                 </div>
               </div>
               <p className="w3d-muted text-sm text-slate-600 dark:text-slate-300">
-                Link-based invitations have been retired. Joining via Friends requests and Group Username + Password is being prepared.
+                Accept a ChaTrack friend invitation, scan a leader&apos;s ride QR code, or verify with a Group Username and Password.
               </p>
             </div>
 
@@ -214,7 +226,11 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
               data-testid="group-ride-join-btn"
             >
               <UsersRound className="w-4 h-4 shrink-0" />
-              <span>Join Ride</span>
+              <span>
+                {pendingInvitationCount > 0
+                  ? `Join Ride (${pendingInvitationCount} invite${pendingInvitationCount === 1 ? '' : 's'})`
+                  : 'Join Ride'}
+              </span>
             </button>
           </section>
         </div>
@@ -259,7 +275,7 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
                   No active group rides
                 </p>
                 <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                  Create a new ride to open your Ride Lobby. Additional friend and group joining flows are arriving next.
+                  Create a new ride to open your Ride Lobby, or join via Friend Invite, QR scan, or Group Credentials.
                 </p>
               </div>
             ) : (
@@ -294,66 +310,116 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
             )}
           </section>
 
-          {/* D. RECENT RIDES */}
+          {/* D. RECENT RIDES (Local Group Ride History — isolated from solo Journey History) */}
           <section
             aria-labelledby="group-ride-recent-heading"
             className="w3d-card rounded-3xl border border-white/80 dark:border-white/10 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl shadow-[0_10px_30px_rgba(15,23,42,0.06)] p-5 space-y-3"
             data-testid="group-ride-section-recent"
           >
-            <div className="flex items-center justify-between gap-2">
-              <h2
-                id="group-ride-recent-heading"
-                className="text-base font-bold text-slate-900 dark:text-white"
-              >
-                Recent Rides
-              </h2>
-              <span className="w3d-muted text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                {recentRides.length} saved
-              </span>
-            </div>
+            {(() => {
+              const displayedRecords: Array<{
+                id: string;
+                title: string;
+                subtitlePrefix: string;
+                dateMs: number;
+                distanceMeters: number;
+                durationMs: number;
+                isRecordingHere: boolean;
+                summaryObj?: CompletedGroupRideSummary;
+              }> =
+                localRideRecords !== undefined
+                  ? localRideRecords.map((rec) => ({
+                      id: rec.rideId,
+                      title: rec.name,
+                      subtitlePrefix: `${rec.groupUsername ? `@${rec.groupUsername} · ` : ''}${rec.participantCount} ${rec.participantCount === 1 ? 'rider' : 'riders'}`,
+                      dateMs: rec.endedAtMs ?? rec.startedAtMs,
+                      distanceMeters: rec.distanceMeters,
+                      durationMs: rec.durationMs,
+                      isRecordingHere:
+                        rec.status === 'recording' && localRecordingRideId === rec.rideId,
+                    }))
+                  : recentRides.map((rec) => {
+                      const pres = toCompletedGroupRidePresentation(rec);
+                      return {
+                        id: rec.id,
+                        title: pres.title,
+                        subtitlePrefix: pres.subtitle,
+                        dateMs: Date.parse(rec.endedAtIso),
+                        distanceMeters: rec.distanceMeters,
+                        durationMs: rec.durationMs,
+                        isRecordingHere: false,
+                        summaryObj: rec,
+                      };
+                    });
 
-            {recentRides.length === 0 ? (
-              <div
-                className="w3d-surface-secondary rounded-2xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 p-5 text-center space-y-1.5"
-                data-testid="group-ride-recent-empty"
-              >
-                <Clock className="w-6 h-6 mx-auto text-slate-400 dark:text-slate-500" />
-                <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                  No completed group rides yet
-                </p>
-                <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                  Completed Group Rides will be saved privately on your device, separate from your solo Journey History, once device ride recording is enabled.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {recentRides.map((record) => {
-                  const summary = toCompletedGroupRidePresentation(record);
-                  return (
-                    <button
-                      key={record.id}
-                      type="button"
-                      onClick={() => onOpenCompletedRide?.(record)}
-                      className="w3d-row-card w-full min-h-[56px] p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-950/60 hover:border-blue-400 dark:hover:border-blue-500 text-left transition-all flex items-center gap-3"
-                      data-testid={`recent-group-ride-${record.id}`}
+              return (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <h2
+                      id="group-ride-recent-heading"
+                      className="text-base font-bold text-slate-900 dark:text-white"
                     >
-                      <div className="w3d-surface-secondary w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
-                        <Route className="w-5 h-5" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                          {summary.title}
-                        </p>
-                        <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 truncate font-mono tabular-nums">
-                          {formatDateShort(Date.parse(record.endedAtIso))} · {formatDistance(record.distanceMeters, unit)} · {formatDurationMs(record.durationMs)}
-                        </p>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+                      Recent Rides
+                    </h2>
+                    <span className="w3d-muted text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {displayedRecords.length} saved
+                    </span>
+                  </div>
+
+                  {displayedRecords.length === 0 ? (
+                    <div
+                      className="w3d-surface-secondary rounded-2xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 p-5 text-center space-y-1.5"
+                      data-testid="group-ride-recent-empty"
+                    >
+                      <Clock className="w-6 h-6 mx-auto text-slate-400 dark:text-slate-500" />
+                      <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                        No completed group rides yet
+                      </p>
+                      <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
+                        Completed Group Rides are saved privately on your device, separate from your solo Journey History.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {displayedRecords.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            if (onOpenLocalHistory && localRideRecords !== undefined) {
+                              onOpenLocalHistory(item.id);
+                            } else if (item.summaryObj && onOpenCompletedRide) {
+                              onOpenCompletedRide(item.summaryObj);
+                            } else if (onOpenCompletedRide && localRideRecords) {
+                              const found = localRideRecords.find((r) => r.rideId === item.id);
+                              if (found) onOpenCompletedRide(toCompletedGroupRideSummary(found));
+                            }
+                          }}
+                          className="w3d-row-card w-full min-h-[56px] p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-950/60 hover:border-blue-400 dark:hover:border-blue-500 text-left transition-all flex items-center gap-3"
+                          data-testid={`recent-group-ride-${item.id}`}
+                        >
+                          <div className="w3d-surface-secondary w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                            <Route className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                              {item.title}
+                              {item.isRecordingHere ? ' · Recording locally' : ''}
+                            </p>
+                            <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 truncate font-mono tabular-nums">
+                              {item.subtitlePrefix} · {formatDateShort(item.dateMs)} ·{' '}
+                              {formatDistance(item.distanceMeters, unit)} ·{' '}
+                              {formatDurationMs(item.durationMs)}
+                            </p>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </section>
         </div>
       </div>

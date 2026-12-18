@@ -491,4 +491,103 @@ class TrackingDatabaseTest {
         assertEquals(listOf("room-int", "room-rec"), filtered.map { it.id })
         assertTrue(repository.getSessionsByStatuses(emptyList()).isEmpty())
     }
+
+    @Test
+    fun migration1To2PreservesSoloSessionsAndCreatesGroupRideTables() {
+        val dbName = "migration-1-to-2-validation.db"
+        migrationTestHelper.createDatabase(dbName, 1).apply {
+            execSQL(
+                """
+                INSERT INTO tracking_sessions (
+                    id, name, status, source, provider_kind,
+                    created_at, started_at, updated_at, duration_ms,
+                    distance_meters, sample_count, filtered_point_count,
+                    preview_coordinates_json, sample_revision, statistics_version
+                ) VALUES (
+                    'solo-v1-1', 'Solo Morning Loop', 'completed', 'gps', 'android-fused-service',
+                    1760000000000, 1760000000000, 1760000100000, 100000,
+                    1200.5, 2, 2, '[]', 2, 1
+                )
+                """.trimIndent()
+            )
+            close()
+        }
+
+        val migratedDb = migrationTestHelper.runMigrationsAndValidate(
+            dbName,
+            2,
+            true,
+            TrackingDatabaseMigrations.MIGRATION_1_2
+        )
+        migratedDb.query("SELECT id, name FROM tracking_sessions WHERE id = 'solo-v1-1'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("Solo Morning Loop", cursor.getString(1))
+        }
+        migratedDb.query("PRAGMA table_info('group_ride_records')").use { cursor ->
+            assertTrue(cursor.count >= 20)
+        }
+        migratedDb.query("PRAGMA table_info('group_ride_samples')").use { cursor ->
+            assertTrue(cursor.count >= 15)
+        }
+        migratedDb.close()
+    }
+
+    @Test
+    fun groupRideRecordsPersistChronologicalSamplesAndCascadeDelete() = runTest {
+        val groupRideRepo = GroupRideRepository(database)
+        val groupRecordDao = database.groupRideRecordDao()
+        val groupSampleDao = database.groupRideSampleDao()
+
+        var fkViolation = false
+        try {
+            groupSampleDao.insertSample(
+                GroupRideSampleEntity(
+                    rideId = "non-existent-ride",
+                    latitude = 37.8,
+                    longitude = -122.4,
+                    timestamp = 1000L,
+                    capturedAt = 1000L,
+                    accuracyMeters = 5.0
+                )
+            )
+        } catch (_: SQLiteConstraintException) {
+            fkViolation = true
+        }
+        assertTrue(fkViolation)
+
+        groupRideRepo.startOrResumeRecord(
+            NewGroupRideRecord(
+                rideId = "ride-room-1",
+                name = "Coastal Run",
+                groupUsername = "coastal_run",
+                destination = "Half Moon Bay",
+                transportCategory = "motorcycle",
+                role = "leader",
+                participantCount = 3,
+                participantNamesJson = """["Alex","Sam","Jordan"]""",
+                createdAt = 1_760_000_000_000L
+            )
+        )
+
+        groupRideRepo.appendSamples(
+            rideId = "ride-room-1",
+            samples = listOf(
+                NewGpsSample(latitude = 37.8010, longitude = -122.4010, timestamp = 1_760_000_004_000L, accuracyMeters = 4.0, speedMps = 12.0),
+                NewGpsSample(latitude = 37.8020, longitude = -122.4020, timestamp = 1_760_000_008_000L, accuracyMeters = 5.0, speedMps = 14.5)
+            )
+        )
+
+        val stored = groupRideRepo.getRecord("ride-room-1")
+        assertNotNull(stored)
+        assertEquals(2, stored!!.sampleCount)
+        assertTrue(stored.distanceMeters > 50.0)
+        assertEquals(14.5, stored.maxSpeedMps!!, 0.01)
+
+        // Ensure solo tracking_sessions remains strictly separate
+        assertNull(repository.getSession("ride-room-1"))
+
+        assertTrue(groupRideRepo.deleteRecord("ride-room-1"))
+        assertNull(groupRecordDao.getRecordById("ride-room-1"))
+        assertEquals(0, groupSampleDao.getSampleCountForRide("ride-room-1"))
+    }
 }

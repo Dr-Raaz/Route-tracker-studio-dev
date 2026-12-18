@@ -3,12 +3,20 @@ import type { Database } from '../supabase/database.types';
 import type {
   CreateGroupRideInput,
   GroupRideEventItem,
+  GroupRideFriendInvitationItem,
+  GroupRideJoinRequestItem,
+  GroupRideJoiningMethod,
   GroupRideParticipant,
   GroupRideParticipantRole,
+  GroupRideQrSecret,
   GroupRideReadinessStatus,
+  GroupRideSafePreview,
   GroupRideSession,
   GroupRideTransportCategory,
+  MyGroupRideInvitationItem,
+  MyGroupRideRequestItem,
 } from '../../features/groupRide/groupRideTypes';
+import { normalizeGroupUsername } from '../../features/groupRide/groupRideLogic';
 
 export class UserFacingGroupRideError extends Error {
   constructor(message: string) {
@@ -50,9 +58,13 @@ export function toUserFacingGroupRideError(error: unknown): string {
   const normalizedMsg = message?.trim() ?? '';
 
   if (normalizedCode === '23505') {
+    if (normalizedMsg && /username/i.test(normalizedMsg)) {
+      return normalizedMsg;
+    }
     return 'You are already an active participant in this Group Ride.';
   }
   if (normalizedCode === 'P0002') {
+    if (normalizedMsg) return normalizedMsg;
     return 'That Group Ride could not be found.';
   }
   if (normalizedCode === 'P0001') {
@@ -64,11 +76,11 @@ export function toUserFacingGroupRideError(error: unknown): string {
     return 'Check the entered Group Ride details and try again.';
   }
   if (normalizedCode === '42501' || status === 403) {
-    if (/leader/i.test(normalizedMsg)) {
+    if (/leader|friend|permission|verified/i.test(normalizedMsg)) {
+      if (/verified chatrack account/i.test(normalizedMsg)) {
+        return 'Sign in and complete your ChaTrack profile before using Group Ride.';
+      }
       return normalizedMsg;
-    }
-    if (/verified chatrack account/i.test(normalizedMsg)) {
-      return 'Sign in and complete your ChaTrack profile before using Group Ride.';
     }
     return 'You do not have permission for this Group Ride action.';
   }
@@ -193,6 +205,15 @@ type GroupRideRpcRow = {
   owner_user_id: string;
   leader_user_id: string;
   sweep_user_id: string | null;
+  group_username?: string | null;
+  has_password?: boolean;
+  allow_qr_joining?: boolean;
+  allow_credential_joining?: boolean;
+  allow_friend_invitations?: boolean;
+  qr_active?: boolean;
+  qr_token_version?: number;
+  pending_join_request_count?: number;
+  pending_friend_invite_count?: number;
   created_at: string;
   started_at: string | null;
   ended_at: string | null;
@@ -218,11 +239,60 @@ export function mapGroupRideRpcRow(
     ownerUserId: row.owner_user_id,
     leaderUserId: row.leader_user_id,
     sweepUserId: row.sweep_user_id ?? null,
+    groupUsername: row.group_username ?? null,
+    hasPassword: Boolean(row.has_password),
+    allowQrJoining: row.allow_qr_joining ?? true,
+    allowCredentialJoining: row.allow_credential_joining ?? Boolean(row.has_password),
+    allowFriendInvitations: row.allow_friend_invitations ?? true,
+    qrActive: Boolean(row.qr_active),
+    qrTokenVersion: row.qr_token_version ?? 0,
+    pendingJoinRequestCount: row.pending_join_request_count ?? 0,
+    pendingFriendInviteCount: row.pending_friend_invite_count ?? 0,
     participants: mapParticipantsJson(row.participants, currentUserId),
     events: mapEventsJson(row.events),
     createdAtIso: row.created_at,
     startedAtIso: row.started_at ?? null,
     endedAtIso: row.ended_at ?? null,
+  };
+}
+
+function mapSafePreviewRow(row: {
+  ride_id: string;
+  name: string;
+  destination: string | null;
+  transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
+  status: 'lobby' | 'active' | 'completed' | 'cancelled';
+  group_username: string | null;
+  leader_display_name: string;
+  leader_username: string;
+  participant_count: number;
+  max_participants: number;
+  caller_membership_status: 'active' | 'left' | 'removed' | null;
+  existing_request_status:
+    | 'pending'
+    | 'approved'
+    | 'rejected'
+    | 'cancelled'
+    | 'invalidated'
+    | null;
+  allow_qr_joining: boolean;
+  allow_credential_joining: boolean;
+}): GroupRideSafePreview {
+  return {
+    rideId: row.ride_id,
+    name: row.name,
+    destination: row.destination ?? null,
+    transportCategory: asTransportCategory(row.transport_category),
+    status: row.status,
+    groupUsername: row.group_username ?? null,
+    leaderDisplayName: row.leader_display_name,
+    leaderUsername: row.leader_username,
+    participantCount: row.participant_count,
+    maxParticipants: row.max_participants,
+    callerMembershipStatus: row.caller_membership_status ?? null,
+    existingRequestStatus: row.existing_request_status ?? null,
+    allowQrJoining: Boolean(row.allow_qr_joining),
+    allowCredentialJoining: Boolean(row.allow_credential_joining),
   };
 }
 
@@ -256,11 +326,23 @@ export async function createGroupRide(
   input: CreateGroupRideInput,
   currentUserId: string
 ): Promise<GroupRideSession> {
+  const allowCredentialJoining =
+    input.allowCredentialJoining ??
+    Boolean(input.groupUsername?.trim() || input.groupPassword);
+  const normalizedUsername = input.groupUsername?.trim()
+    ? normalizeGroupUsername(input.groupUsername)
+    : null;
+
   const { data, error } = await client.rpc('create_group_ride', {
     p_name: input.name.trim(),
     p_transport_category: input.transportCategory,
     p_destination: input.destination.trim() || null,
     p_description: input.description.trim() || null,
+    p_group_username: normalizedUsername,
+    p_group_password: allowCredentialJoining ? input.groupPassword ?? null : null,
+    p_allow_qr_joining: input.allowQrJoining ?? true,
+    p_allow_credential_joining: allowCredentialJoining,
+    p_allow_friend_invitations: input.allowFriendInvitations ?? true,
   });
   if (error) throw error;
   const row = Array.isArray(data) ? data[0] : null;
@@ -268,6 +350,424 @@ export async function createGroupRide(
     throw new UserFacingGroupRideError('Could not confirm Group Ride creation.');
   }
   return mapGroupRideRpcRow(row, currentUserId);
+}
+
+export async function checkGroupUsernameAvailability(
+  client: SupabaseClient<Database>,
+  candidateUsername: string
+): Promise<boolean> {
+  const normalized = normalizeGroupUsername(candidateUsername);
+  if (!normalized) return false;
+  const { data, error } = await client.rpc('check_group_username_availability', {
+    p_group_username: normalized,
+  });
+  if (error) throw error;
+  return Boolean(data);
+}
+
+export async function updateGroupRideJoiningSettings(
+  client: SupabaseClient<Database>,
+  params: {
+    rideId: string;
+    allowQrJoining: boolean;
+    allowCredentialJoining: boolean;
+    allowFriendInvitations: boolean;
+  }
+): Promise<{
+  rideId: string;
+  allowQrJoining: boolean;
+  allowCredentialJoining: boolean;
+  allowFriendInvitations: boolean;
+  qrActive: boolean;
+  qrTokenVersion: number;
+  eventId: string;
+}> {
+  const { data, error } = await client.rpc('update_group_ride_joining_settings', {
+    p_ride_id: params.rideId,
+    p_allow_qr_joining: params.allowQrJoining,
+    p_allow_credential_joining: params.allowCredentialJoining,
+    p_allow_friend_invitations: params.allowFriendInvitations,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) {
+    throw new UserFacingGroupRideError('Could not update Group Ride joining settings.');
+  }
+  return {
+    rideId: row.ride_id,
+    allowQrJoining: row.allow_qr_joining,
+    allowCredentialJoining: row.allow_credential_joining,
+    allowFriendInvitations: row.allow_friend_invitations,
+    qrActive: row.qr_active,
+    qrTokenVersion: row.qr_token_version,
+    eventId: row.event_id,
+  };
+}
+
+export async function updateGroupRideCredentials(
+  client: SupabaseClient<Database>,
+  params: {
+    rideId: string;
+    groupPassword: string;
+    groupUsername?: string | null;
+  }
+): Promise<{
+  rideId: string;
+  groupUsername: string;
+  hasPassword: boolean;
+  passwordUpdatedAtIso: string;
+  invalidatedRequestCount: number;
+  eventId: string;
+}> {
+  const normalizedUsername = params.groupUsername?.trim()
+    ? normalizeGroupUsername(params.groupUsername)
+    : null;
+  const { data, error } = await client.rpc('update_group_ride_credentials', {
+    p_ride_id: params.rideId,
+    p_group_password: params.groupPassword,
+    p_group_username: normalizedUsername,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) {
+    throw new UserFacingGroupRideError('Could not update Group Ride credentials.');
+  }
+  return {
+    rideId: row.ride_id,
+    groupUsername: row.group_username,
+    hasPassword: row.has_password,
+    passwordUpdatedAtIso: row.password_updated_at,
+    invalidatedRequestCount: row.invalidated_request_count,
+    eventId: row.event_id,
+  };
+}
+
+export async function getGroupRideQrToken(
+  client: SupabaseClient<Database>,
+  rideId: string
+): Promise<GroupRideQrSecret | null> {
+  const { data, error } = await client.rpc('get_group_ride_qr_token', {
+    p_ride_id: rideId,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) return null;
+  return {
+    rideId: row.ride_id,
+    qrToken: row.qr_token,
+    qrTokenVersion: row.qr_token_version,
+    updatedAtIso: row.updated_at,
+  };
+}
+
+export async function regenerateGroupRideQrToken(
+  client: SupabaseClient<Database>,
+  rideId: string
+): Promise<GroupRideQrSecret & { eventId: string }> {
+  const { data, error } = await client.rpc('regenerate_group_ride_qr_token', {
+    p_ride_id: rideId,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) {
+    throw new UserFacingGroupRideError('Could not regenerate the Group Ride QR code.');
+  }
+  return {
+    rideId: row.ride_id,
+    qrToken: row.qr_token,
+    qrTokenVersion: row.qr_token_version,
+    updatedAtIso: row.updated_at,
+    eventId: row.event_id,
+  };
+}
+
+export async function revokeGroupRideQrToken(
+  client: SupabaseClient<Database>,
+  rideId: string
+): Promise<{ rideId: string; qrActive: boolean; revokedAtIso: string; eventId: string }> {
+  const { data, error } = await client.rpc('revoke_group_ride_qr_token', {
+    p_ride_id: rideId,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) {
+    throw new UserFacingGroupRideError('Could not revoke the Group Ride QR code.');
+  }
+  return {
+    rideId: row.ride_id,
+    qrActive: row.qr_active,
+    revokedAtIso: row.revoked_at,
+    eventId: row.event_id,
+  };
+}
+
+export async function removeGroupRideParticipant(
+  client: SupabaseClient<Database>,
+  rideId: string,
+  targetUserId: string
+): Promise<{ rideId: string; removedUserId: string; eventId: string }> {
+  const { data, error } = await client.rpc('remove_group_ride_participant', {
+    p_ride_id: rideId,
+    p_target_user_id: targetUserId,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) {
+    throw new UserFacingGroupRideError('Could not remove that participant.');
+  }
+  return {
+    rideId: row.ride_id,
+    removedUserId: row.removed_user_id,
+    eventId: row.event_id,
+  };
+}
+
+export async function previewGroupRideByQr(
+  client: SupabaseClient<Database>,
+  qrToken: string
+): Promise<GroupRideSafePreview> {
+  const trimmed = qrToken.trim();
+  if (!trimmed) {
+    throw new UserFacingGroupRideError('Scan or enter a valid Group Ride QR token.');
+  }
+  const { data, error } = await client.rpc('preview_group_ride_by_qr', {
+    p_qr_token: trimmed,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) {
+    throw new UserFacingGroupRideError('That Group Ride QR code is invalid or expired.');
+  }
+  return mapSafePreviewRow(row);
+}
+
+export async function previewGroupRideByCredentials(
+  client: SupabaseClient<Database>,
+  groupUsername: string,
+  groupPassword: string
+): Promise<GroupRideSafePreview> {
+  const normalizedUsername = normalizeGroupUsername(groupUsername);
+  if (!normalizedUsername || !groupPassword) {
+    throw new UserFacingGroupRideError('Enter both Group Username and Group Password.');
+  }
+  const { data, error } = await client.rpc('preview_group_ride_by_credentials', {
+    p_group_username: normalizedUsername,
+    p_group_password: groupPassword,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) {
+    throw new UserFacingGroupRideError('Invalid Group Username or Group Password.');
+  }
+  return mapSafePreviewRow(row);
+}
+
+export async function requestJoinGroupRide(
+  client: SupabaseClient<Database>,
+  params: {
+    rideId: string;
+    joinMethod: GroupRideJoiningMethod;
+    secret: string;
+  }
+): Promise<{
+  requestId: string;
+  rideId: string;
+  status: string;
+  joinMethod: GroupRideJoiningMethod;
+  outcome: 'created' | 'already_pending';
+  eventId: string | null;
+  createdAtIso: string;
+}> {
+  const { data, error } = await client.rpc('request_join_group_ride', {
+    p_ride_id: params.rideId,
+    p_join_method: params.joinMethod,
+    p_secret: params.secret,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) {
+    throw new UserFacingGroupRideError('Could not submit your join request.');
+  }
+  return {
+    requestId: row.request_id,
+    rideId: row.ride_id,
+    status: row.status,
+    joinMethod: row.join_method,
+    outcome: row.outcome,
+    eventId: row.event_id ?? null,
+    createdAtIso: row.created_at,
+  };
+}
+
+export async function respondGroupRideJoinRequest(
+  client: SupabaseClient<Database>,
+  requestId: string,
+  decision: 'approve' | 'reject' | 'cancel'
+): Promise<{
+  requestId: string;
+  rideId: string;
+  status: 'approved' | 'rejected' | 'cancelled';
+  reviewedAtIso: string;
+  eventId: string;
+}> {
+  const { data, error } = await client.rpc('respond_group_ride_join_request', {
+    p_request_id: requestId,
+    p_decision: decision,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) {
+    throw new UserFacingGroupRideError('Could not update join request.');
+  }
+  return {
+    requestId: row.request_id,
+    rideId: row.ride_id,
+    status: row.status,
+    reviewedAtIso: row.reviewed_at,
+    eventId: row.event_id,
+  };
+}
+
+export async function listGroupRideJoinRequests(
+  client: SupabaseClient<Database>,
+  rideId: string
+): Promise<GroupRideJoinRequestItem[]> {
+  const { data, error } = await client.rpc('list_group_ride_join_requests', {
+    p_ride_id: rideId,
+  });
+  if (error) throw error;
+  return (data ?? []).map((row) => ({
+    requestId: row.request_id,
+    rideId: row.ride_id,
+    requesterUserId: row.requester_user_id,
+    requesterUsername: row.requester_username,
+    requesterDisplayName: row.requester_display_name,
+    joinMethod: row.join_method,
+    status: row.status,
+    createdAtIso: row.created_at,
+    reviewedAtIso: row.reviewed_at ?? null,
+  }));
+}
+
+export async function listMyGroupRideRequests(
+  client: SupabaseClient<Database>
+): Promise<MyGroupRideRequestItem[]> {
+  const { data, error } = await client.rpc('list_my_group_ride_requests');
+  if (error) throw error;
+  return (data ?? []).map((row) => ({
+    requestId: row.request_id,
+    rideId: row.ride_id,
+    rideName: row.ride_name,
+    groupUsername: row.group_username ?? null,
+    destination: row.destination ?? null,
+    transportCategory: asTransportCategory(row.transport_category),
+    rideStatus: row.ride_status,
+    joinMethod: row.join_method,
+    status: row.status,
+    createdAtIso: row.created_at,
+    reviewedAtIso: row.reviewed_at ?? null,
+  }));
+}
+
+export async function inviteFriendsToGroupRide(
+  client: SupabaseClient<Database>,
+  rideId: string,
+  friendUserIds: string[]
+): Promise<
+  Array<{
+    invitationId: string;
+    rideId: string;
+    invitedUserId: string;
+    status: 'pending';
+    outcome: 'created' | 'already_pending';
+    eventId: string | null;
+  }>
+> {
+  const { data, error } = await client.rpc('invite_friends_to_group_ride', {
+    p_ride_id: rideId,
+    p_friend_user_ids: friendUserIds,
+  });
+  if (error) throw error;
+  return (data ?? []).map((row) => ({
+    invitationId: row.invitation_id,
+    rideId: row.ride_id,
+    invitedUserId: row.invited_user_id,
+    status: row.status,
+    outcome: row.outcome,
+    eventId: row.event_id ?? null,
+  }));
+}
+
+export async function respondGroupRideFriendInvitation(
+  client: SupabaseClient<Database>,
+  invitationId: string,
+  decision: 'accept' | 'decline' | 'cancel'
+): Promise<{
+  invitationId: string;
+  rideId: string;
+  status: 'accepted' | 'declined' | 'cancelled';
+  respondedAtIso: string;
+  eventId: string;
+}> {
+  const { data, error } = await client.rpc('respond_group_ride_friend_invitation', {
+    p_invitation_id: invitationId,
+    p_decision: decision,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) {
+    throw new UserFacingGroupRideError('Could not respond to that ride invitation.');
+  }
+  return {
+    invitationId: row.invitation_id,
+    rideId: row.ride_id,
+    status: row.status,
+    respondedAtIso: row.responded_at,
+    eventId: row.event_id,
+  };
+}
+
+export async function listGroupRideFriendInvitations(
+  client: SupabaseClient<Database>,
+  rideId: string
+): Promise<GroupRideFriendInvitationItem[]> {
+  const { data, error } = await client.rpc('list_group_ride_friend_invitations', {
+    p_ride_id: rideId,
+  });
+  if (error) throw error;
+  return (data ?? []).map((row) => ({
+    invitationId: row.invitation_id,
+    rideId: row.ride_id,
+    invitedUserId: row.invited_user_id,
+    invitedUsername: row.invited_username,
+    invitedDisplayName: row.invited_display_name,
+    status: row.status,
+    createdAtIso: row.created_at,
+    respondedAtIso: row.responded_at ?? null,
+  }));
+}
+
+export async function listMyGroupRideInvitations(
+  client: SupabaseClient<Database>
+): Promise<MyGroupRideInvitationItem[]> {
+  const { data, error } = await client.rpc('list_my_group_ride_invitations');
+  if (error) throw error;
+  return (data ?? []).map((row) => ({
+    invitationId: row.invitation_id,
+    rideId: row.ride_id,
+    rideName: row.ride_name,
+    groupUsername: row.group_username ?? null,
+    destination: row.destination ?? null,
+    transportCategory: asTransportCategory(row.transport_category),
+    rideStatus: row.ride_status,
+    inviterUserId: row.inviter_user_id,
+    inviterUsername: row.inviter_username,
+    inviterDisplayName: row.inviter_display_name,
+    participantCount: row.participant_count,
+    maxParticipants: row.max_participants,
+    status: row.status,
+    createdAtIso: row.created_at,
+  }));
 }
 
 export async function startGroupRide(

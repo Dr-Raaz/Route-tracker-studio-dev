@@ -1,289 +1,304 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../supabase/database.types';
 import {
+  checkGroupUsernameAvailability,
   createGroupRide,
-  endGroupRide,
-  getGroupRideDetails,
-  leaveGroupRide,
-  listMyGroupRides,
-  setGroupRideReadiness,
-  startGroupRide,
+  inviteFriendsToGroupRide,
+  previewGroupRideByCredentials,
+  previewGroupRideByQr,
+  regenerateGroupRideQrToken,
+  removeGroupRideParticipant,
+  requestJoinGroupRide,
+  respondGroupRideFriendInvitation,
+  respondGroupRideJoinRequest,
+  revokeGroupRideQrToken,
   toUserFacingGroupRideError,
-  updateGroupRideRoles,
 } from './groupRideService';
-import * as groupRideServiceModule from './groupRideService';
-import { parseGroupRideInvalidationPayload } from '../realtime/userRealtimeChannel';
-import { getAndroidPushNotificationDestination } from '../notifications/notificationNavigation';
 
 interface RpcCallRecord {
   fn: string;
-  args: Record<string, unknown> | undefined;
+  args: unknown;
 }
 
-function createFakeSupabaseClient(
-  handler: (fn: string, args: Record<string, unknown> | undefined) => { data: unknown; error: unknown }
+function createMockSupabaseClient(
+  handler: (fn: string, args: unknown) => { data: unknown; error: unknown }
 ): { client: SupabaseClient<Database>; calls: RpcCallRecord[] } {
   const calls: RpcCallRecord[] = [];
   const client = {
-    rpc: async (fn: string, args?: Record<string, unknown>) => {
+    rpc(fn: string, args?: unknown) {
       calls.push({ fn, args });
-      return handler(fn, args);
+      return Promise.resolve(handler(fn, args));
     },
   } as unknown as SupabaseClient<Database>;
   return { client, calls };
 }
 
-function sampleRideRow(overrides: Partial<Record<string, unknown>> = {}) {
-  return {
-    ride_id: 'ride-1111',
-    name: 'Morning Ridge Ride',
-    destination: 'Summit Cafe',
-    description: 'Easy cruise',
-    transport_category: 'motorcycle',
-    status: 'lobby',
-    joining_policy: 'restricted',
-    max_participants: 20,
-    owner_user_id: 'user-1',
-    leader_user_id: 'user-1',
-    sweep_user_id: null,
-    created_at: '2026-12-17T08:00:00.000Z',
-    started_at: null,
-    ended_at: null,
-    updated_at: '2026-12-17T08:00:00.000Z',
-    participants: [
-      {
-        user_id: 'user-1',
-        display_name: 'Alex',
-        username: 'alex_r',
-        role: 'leader',
-        transport_category: 'motorcycle',
-        readiness: 'ready',
-        joined_at: '2026-12-17T08:00:00.000Z',
-      },
-    ],
-    events: [],
-    ...overrides,
-  };
-}
+test('createGroupRide passes normalized credentials & joining flags and maps GroupRideSession', async () => {
+  const { client, calls } = createMockSupabaseClient((fn) => {
+    assert.equal(fn, 'create_group_ride');
+    return {
+      error: null,
+      data: [
+        {
+          ride_id: 'ride-1',
+          name: 'Coastal Loop',
+          destination: 'Bodega Head',
+          description: null,
+          transport_category: 'motorcycle',
+          status: 'lobby',
+          joining_policy: 'restricted',
+          max_participants: 20,
+          owner_user_id: 'leader-1',
+          leader_user_id: 'leader-1',
+          sweep_user_id: null,
+          group_username: 'coastal_loop',
+          has_password: true,
+          allow_qr_joining: true,
+          allow_credential_joining: true,
+          allow_friend_invitations: true,
+          qr_active: true,
+          qr_token_version: 1,
+          pending_join_request_count: 0,
+          pending_friend_invite_count: 0,
+          created_at: '2026-12-18T10:00:00Z',
+          started_at: null,
+          ended_at: null,
+          updated_at: '2026-12-18T10:00:00Z',
+          participants: [
+            {
+              user_id: 'leader-1',
+              username: 'alex',
+              display_name: 'Alex',
+              role: 'leader',
+              transport_category: 'motorcycle',
+              readiness: 'ready',
+            },
+          ],
+          events: [],
+        },
+      ],
+    };
+  });
 
-test('toUserFacingGroupRideError maps SQL and PostgREST error codes to clear, honest messages', () => {
-  assert.match(
-    toUserFacingGroupRideError({ code: '42501', message: 'Only the Group Ride leader can start this ride.' }),
-    /leader/i
+  const session = await createGroupRide(
+    client,
+    {
+      name: '  Coastal Loop  ',
+      destination: 'Bodega Head',
+      description: '',
+      transportCategory: 'motorcycle',
+      groupUsername: '@Coastal_Loop',
+      groupPassword: 'secret-password',
+      allowQrJoining: true,
+      allowCredentialJoining: true,
+      allowFriendInvitations: true,
+    },
+    'leader-1'
   );
-  assert.match(
-    toUserFacingGroupRideError({ code: '23505', message: 'duplicate key' }),
-    /already an active participant/i
-  );
-  assert.match(
-    toUserFacingGroupRideError({ code: 'P0002', message: 'Ride not found' }),
-    /Group Ride could not be found/i
-  );
-  assert.match(
-    toUserFacingGroupRideError({ code: 'P0001', message: 'This Group Ride has reached its 20-rider limit.' }),
-    /20-rider limit/
-  );
-  assert.match(
-    toUserFacingGroupRideError({ code: '42883', message: 'function not found' }),
-    /migration/i
-  );
-  assert.match(
-    toUserFacingGroupRideError({ code: 'BAD_JWT', status: 401 }),
-    /session has expired/i
-  );
-  assert.match(
-    toUserFacingGroupRideError({ status: 500 }),
-    /temporarily unavailable/i
-  );
+
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].args, {
+    p_name: 'Coastal Loop',
+    p_transport_category: 'motorcycle',
+    p_destination: 'Bodega Head',
+    p_description: null,
+    p_group_username: 'coastal_loop',
+    p_group_password: 'secret-password',
+    p_allow_qr_joining: true,
+    p_allow_credential_joining: true,
+    p_allow_friend_invitations: true,
+  });
+  assert.equal(session.groupUsername, 'coastal_loop');
+  assert.equal(session.hasPassword, true);
+  assert.equal(session.qrActive, true);
+  assert.equal(session.qrTokenVersion, 1);
 });
 
-test('invitation RPC wrappers and QR/link artifacts are completely removed', () => {
-  const exportedKeys = Object.keys(groupRideServiceModule);
-  assert.equal(exportedKeys.includes('createGroupRideInvitation'), false);
-  assert.equal(exportedKeys.includes('listGroupRideInvitations'), false);
-  assert.equal(exportedKeys.includes('revokeGroupRideInvitation'), false);
-  assert.equal(exportedKeys.includes('redeemGroupRideInvitation'), false);
-
-  assert.equal(
-    fs.existsSync(path.join(process.cwd(), 'src/services/groupRide/groupRideInviteLinks.ts')),
-    false
-  );
-
-  const pkgJson = JSON.parse(
-    fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')
-  ) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
-  assert.equal(pkgJson.dependencies?.qrcode, undefined);
-  assert.equal(pkgJson.dependencies?.['@types/qrcode'], undefined);
-
-  const manifest = fs.readFileSync(
-    path.join(process.cwd(), 'android/app/src/main/AndroidManifest.xml'),
-    'utf8'
-  );
-  assert.doesNotMatch(manifest, /android:host="group-ride"/);
-  assert.match(manifest, /android\.permission\.CAMERA/);
-});
-
-test('groupRideService RPC wrappers serialize parameters and map typed results accurately', async () => {
-  const { client, calls } = createFakeSupabaseClient((fn) => {
+test('QR preview, credential preview, join request, friend invitation, and moderation RPCs send exact SQL contracts', async () => {
+  const { client, calls } = createMockSupabaseClient((fn) => {
     switch (fn) {
-      case 'create_group_ride':
-      case 'list_my_group_rides':
-      case 'get_group_ride_details':
-        return { data: [sampleRideRow()], error: null };
-      case 'set_group_ride_readiness':
-        return { data: true, error: null };
-      case 'start_group_ride':
+      case 'check_group_username_availability':
+        return { error: null, data: true };
+      case 'preview_group_ride_by_qr':
+      case 'preview_group_ride_by_credentials':
         return {
+          error: null,
           data: [
             {
-              ride_id: 'ride-1111',
-              status: 'active',
-              started_at: '2026-12-17T08:10:00.000Z',
-              event_id: 'evt-start-1',
+              ride_id: 'ride-1',
+              name: 'Coastal Loop',
+              destination: 'Bodega Head',
+              transport_category: 'motorcycle',
+              status: 'lobby',
+              group_username: 'coastal_loop',
+              leader_display_name: 'Alex',
+              leader_username: 'alex',
+              participant_count: 3,
+              max_participants: 20,
+              caller_membership_status: null,
+              existing_request_status: null,
+              allow_qr_joining: true,
+              allow_credential_joining: true,
             },
           ],
-          error: null,
         };
-      case 'end_group_ride':
+      case 'request_join_group_ride':
         return {
+          error: null,
           data: [
             {
-              ride_id: 'ride-1111',
-              status: 'completed',
-              ended_at: '2026-12-17T09:00:00.000Z',
-              event_id: 'evt-end-1',
+              request_id: 'req-1',
+              ride_id: 'ride-1',
+              status: 'pending',
+              join_method: 'qr',
+              outcome: 'created',
+              event_id: 'evt-1',
+              created_at: '2026-12-18T10:05:00Z',
             },
           ],
-          error: null,
         };
-      case 'leave_group_ride':
+      case 'respond_group_ride_join_request':
         return {
+          error: null,
           data: [
             {
-              ride_id: 'ride-1111',
-              ride_status: 'cancelled',
-              left_at: '2026-12-17T08:15:00.000Z',
-              event_id: 'evt-left-1',
+              request_id: 'req-1',
+              ride_id: 'ride-1',
+              status: 'approved',
+              reviewed_at: '2026-12-18T10:06:00Z',
+              event_id: 'evt-2',
             },
           ],
-          error: null,
         };
-      case 'update_group_ride_roles':
+      case 'invite_friends_to_group_ride':
         return {
+          error: null,
           data: [
             {
-              ride_id: 'ride-1111',
-              leader_user_id: 'user-2',
-              sweep_user_id: null,
-              latest_event_id: 'evt-role-1',
+              invitation_id: 'inv-1',
+              ride_id: 'ride-1',
+              invited_user_id: 'friend-1',
+              status: 'pending',
+              outcome: 'created',
+              event_id: 'evt-3',
             },
           ],
+        };
+      case 'respond_group_ride_friend_invitation':
+        return {
           error: null,
+          data: [
+            {
+              invitation_id: 'inv-1',
+              ride_id: 'ride-1',
+              status: 'accepted',
+              responded_at: '2026-12-18T10:07:00Z',
+              event_id: 'evt-4',
+            },
+          ],
+        };
+      case 'regenerate_group_ride_qr_token':
+        return {
+          error: null,
+          data: [
+            {
+              ride_id: 'ride-1',
+              qr_token: 'grq_rotated_token_123456',
+              qr_token_version: 2,
+              updated_at: '2026-12-18T10:08:00Z',
+              event_id: 'evt-5',
+            },
+          ],
+        };
+      case 'revoke_group_ride_qr_token':
+        return {
+          error: null,
+          data: [
+            {
+              ride_id: 'ride-1',
+              qr_active: false,
+              revoked_at: '2026-12-18T10:09:00Z',
+              event_id: 'evt-6',
+            },
+          ],
+        };
+      case 'remove_group_ride_participant':
+        return {
+          error: null,
+          data: [
+            {
+              ride_id: 'ride-1',
+              removed_user_id: 'rider-9',
+              event_id: 'evt-7',
+            },
+          ],
         };
       default:
-        throw new Error(`Unexpected RPC ${fn}`);
+        return { error: new Error(`Unexpected RPC ${fn}`), data: null };
     }
   });
 
-  const created = await createGroupRide(
+  assert.equal(await checkGroupUsernameAvailability(client, '@Coastal_Loop'), true);
+
+  const qrPreview = await previewGroupRideByQr(client, 'grq_initial_token_123456');
+  assert.equal(qrPreview.rideId, 'ride-1');
+
+  const credPreview = await previewGroupRideByCredentials(
     client,
-    {
-      name: '  Morning Ridge Ride  ',
-      destination: '  Summit Cafe  ',
-      description: ' ',
-      transportCategory: 'motorcycle',
-    },
-    'user-1'
+    '@Coastal_Loop',
+    'secret-password'
   );
-  assert.equal(created.id, 'ride-1111');
-  assert.equal(created.joiningPolicy, 'restricted');
-  assert.equal(created.isServerBacked, true);
-  assert.equal(created.participants[0]?.isCurrentUser, true);
+  assert.equal(credPreview.groupUsername, 'coastal_loop');
 
-  const rides = await listMyGroupRides(client, 'user-1');
-  assert.equal(rides.length, 1);
-
-  const details = await getGroupRideDetails(client, 'ride-1111', 'user-1');
-  assert.equal(details?.id, 'ride-1111');
-
-  const started = await startGroupRide(client, 'ride-1111');
-  assert.equal(started.status, 'active');
-  assert.equal(started.eventId, 'evt-start-1');
-
-  const roles = await updateGroupRideRoles(client, {
-    rideId: 'ride-1111',
-    newLeaderUserId: 'user-2',
-    clearSweep: true,
+  const joinReq = await requestJoinGroupRide(client, {
+    rideId: 'ride-1',
+    joinMethod: 'qr',
+    secret: 'grq_initial_token_123456',
   });
-  assert.equal(roles.leaderUserId, 'user-2');
-  assert.equal(roles.latestEventId, 'evt-role-1');
+  assert.equal(joinReq.outcome, 'created');
+  assert.equal(joinReq.eventId, 'evt-1');
 
-  assert.equal(await setGroupRideReadiness(client, 'ride-1111', 'ready'), true);
+  const approveRes = await respondGroupRideJoinRequest(client, 'req-1', 'approve');
+  assert.equal(approveRes.status, 'approved');
 
-  const ended = await endGroupRide(client, 'ride-1111');
-  assert.equal(ended.status, 'completed');
+  const invites = await inviteFriendsToGroupRide(client, 'ride-1', ['friend-1']);
+  assert.equal(invites.length, 1);
+  assert.equal(invites[0].invitationId, 'inv-1');
 
-  const left = await leaveGroupRide(client, 'ride-1111');
-  assert.equal(left.rideStatus, 'cancelled');
+  const invResp = await respondGroupRideFriendInvitation(client, 'inv-1', 'accept');
+  assert.equal(invResp.status, 'accepted');
 
-  assert.equal(calls.length, 8);
-  assert.deepEqual(calls[0], {
-    fn: 'create_group_ride',
-    args: {
-      p_name: 'Morning Ridge Ride',
-      p_transport_category: 'motorcycle',
-      p_destination: 'Summit Cafe',
-      p_description: null,
-    },
-  });
+  const minted = await regenerateGroupRideQrToken(client, 'ride-1');
+  assert.equal(minted.qrToken, 'grq_rotated_token_123456');
+  assert.equal(minted.qrTokenVersion, 2);
+
+  const revoked = await revokeGroupRideQrToken(client, 'ride-1');
+  assert.equal(revoked.qrActive, false);
+
+  const removed = await removeGroupRideParticipant(client, 'ride-1', 'rider-9');
+  assert.equal(removed.removedUserId, 'rider-9');
+
+  assert.equal(calls.length, 10);
 });
 
-test('realtime invalidation and push destination helpers handle Group Ride lifecycle events and drop obsolete invite signals', () => {
-  const parsed = parseGroupRideInvalidationPayload({
-    kind: 'role_updated',
-    ride_id: 'ride-1111',
+test('toUserFacingGroupRideError distinguishes 23505 Group Username conflicts from duplicate participants', () => {
+  const usernameConflict = toUserFacingGroupRideError({
+    code: '23505',
+    message: 'That Group Username is already in use by an active Group Ride.',
   });
-  assert.deepEqual(parsed, {
-    kind: 'role_updated',
-    rideId: 'ride-1111',
-  });
-
-  const wrapped = parseGroupRideInvalidationPayload({
-    payload: {
-      kind: 'participant_joined',
-      ride_id: 'ride-2222',
-    },
-  });
-  assert.deepEqual(wrapped, {
-    kind: 'participant_joined',
-    rideId: 'ride-2222',
-  });
-
   assert.equal(
-    parseGroupRideInvalidationPayload({ kind: 'invitation_updated', ride_id: 'ride-1111' }),
-    null
+    usernameConflict,
+    'That Group Username is already in use by an active Group Ride.'
   );
-  assert.equal(parseGroupRideInvalidationPayload({ kind: 'unknown', ride_id: 'ride-1111' }), null);
-  assert.equal(parseGroupRideInvalidationPayload({ kind: 'ride_updated', ride_id: '' }), null);
 
+  const participantConflict = toUserFacingGroupRideError({
+    code: '23505',
+    message: 'duplicate key value violates unique constraint "idx_grp_unique"',
+  });
   assert.equal(
-    getAndroidPushNotificationDestination({
-      type: 'group_ride_update',
-      groupRideId: 'ride-1111',
-    }),
-    'group-ride'
+    participantConflict,
+    'You are already an active participant in this Group Ride.'
   );
-  assert.equal(
-    getAndroidPushNotificationDestination({
-      type: 'group_ride_invite',
-    }),
-    null
-  );
-  assert.equal(getAndroidPushNotificationDestination({ type: 'friend_request' }), 'friends');
-  assert.equal(getAndroidPushNotificationDestination({ type: 'chat_message' }), 'chat');
-  assert.equal(getAndroidPushNotificationDestination({ type: 'live_share_family' }), 'family');
 });

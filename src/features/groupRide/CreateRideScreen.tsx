@@ -1,12 +1,19 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  AtSign,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
   Loader2,
   Lock,
+  QrCode,
   ShieldCheck,
   UserCheck,
   UsersRound,
+  XCircle,
 } from 'lucide-react';
 import type { AuthState } from '../../services/auth/authState';
 import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
@@ -17,8 +24,10 @@ import {
   type GroupRideTransportCategory,
 } from './groupRideTypes';
 import {
+  normalizeGroupUsername,
   resolveCurrentRiderIdentity,
   validateCreateRideInput,
+  validateGroupUsername,
   type CreateRideValidationErrors,
 } from './groupRideLogic';
 import { GroupRideTransportIcon } from './GroupRideTransportIcon';
@@ -29,6 +38,7 @@ interface CreateRideScreenProps {
   serverError?: string | null;
   onCancel: () => void;
   onCreateRide: (input: CreateGroupRideInput) => Promise<void> | void;
+  onCheckUsernameAvailability?: (username: string) => Promise<boolean>;
   onOpenProfile?: () => void;
 }
 
@@ -38,6 +48,7 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
   serverError = null,
   onCancel,
   onCreateRide,
+  onCheckUsernameAvailability,
   onOpenProfile,
 }) => {
   const [name, setName] = useState('');
@@ -45,6 +56,18 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
   const [description, setDescription] = useState('');
   const [transportCategory, setTransportCategory] =
     useState<GroupRideTransportCategory>('motorcycle');
+
+  const [allowQrJoining, setAllowQrJoining] = useState(true);
+  const [allowCredentialJoining, setAllowCredentialJoining] = useState(true);
+  const [allowFriendInvitations, setAllowFriendInvitations] = useState(true);
+  const [groupUsername, setGroupUsername] = useState('');
+  const [groupPassword, setGroupPassword] = useState('');
+  const [confirmGroupPassword, setConfirmGroupPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  const [usernameStatus, setUsernameStatus] = useState<
+    'idle' | 'checking' | 'available' | 'taken'
+  >('idle');
   const [errors, setErrors] = useState<CreateRideValidationErrors>({});
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -57,6 +80,46 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
     auth.phase === 'signed-out' || auth.phase === 'profile-setup';
   const leaderIdentity = resolveCurrentRiderIdentity(auth);
   const effectiveError = localError || serverError;
+
+  useEffect(() => {
+    if (
+      !onCheckUsernameAvailability ||
+      isSignedOut ||
+      (!allowCredentialJoining && !groupUsername.trim())
+    ) {
+      setUsernameStatus('idle');
+      return;
+    }
+    const formatErr = validateGroupUsername(groupUsername);
+    if (formatErr) {
+      setUsernameStatus('idle');
+      return;
+    }
+    const normalized = normalizeGroupUsername(groupUsername);
+    let cancelled = false;
+    setUsernameStatus('checking');
+    const timer = window.setTimeout(() => {
+      void onCheckUsernameAvailability(normalized)
+        .then((available) => {
+          if (!cancelled) {
+            setUsernameStatus(available ? 'available' : 'taken');
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setUsernameStatus('idle');
+        });
+    }, 320);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    allowCredentialJoining,
+    groupUsername,
+    isSignedOut,
+    onCheckUsernameAvailability,
+  ]);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -73,10 +136,22 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
       destination,
       description,
       transportCategory,
+      groupUsername: groupUsername.trim() ? normalizeGroupUsername(groupUsername) : '',
+      groupPassword,
+      confirmGroupPassword,
+      allowQrJoining,
+      allowCredentialJoining,
+      allowFriendInvitations,
     };
     const result = validateCreateRideInput(input);
     if (!result.valid) {
       setErrors(result.errors);
+      return;
+    }
+    if (usernameStatus === 'taken') {
+      setErrors({
+        groupUsername: 'That Group Username is already in use by another active ride.',
+      });
       return;
     }
     setErrors({});
@@ -111,7 +186,7 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
               Create Group Ride
             </h1>
             <p className="w3d-canvas-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-              Configure your ride details and transport mode. You become the ride leader automatically.
+              Configure your ride details, joining controls, and transport mode. You become the ride leader automatically.
             </p>
           </div>
         </div>
@@ -234,61 +309,275 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
             )}
           </fieldset>
 
-          {/* Optional Destination */}
-          <div className="space-y-1.5">
-            <label
-              htmlFor="group-ride-destination"
-              className="block text-sm font-semibold text-slate-900 dark:text-white"
-            >
-              Destination <span className="w3d-muted font-normal text-xs text-slate-500">(optional)</span>
-            </label>
-            <input
-              id="group-ride-destination"
-              type="text"
-              value={destination}
-              maxLength={120}
-              disabled={isSubmitting}
-              placeholder="e.g. Half Moon Bay Overlook"
-              onChange={(e) => {
-                setDestination(e.target.value);
-                if (errors.destination) setErrors((prev) => ({ ...prev, destination: undefined }));
-              }}
-              className="w3d-input w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60"
-              data-testid="create-ride-destination-input"
-            />
-            {errors.destination && (
-              <p role="alert" className="w3d-danger-text text-xs text-rose-600 dark:text-rose-400">
-                {errors.destination}
-              </p>
-            )}
+          {/* Optional Destination & Description */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="group-ride-destination"
+                className="block text-sm font-semibold text-slate-900 dark:text-white"
+              >
+                Destination <span className="w3d-muted font-normal text-xs text-slate-500">(optional)</span>
+              </label>
+              <input
+                id="group-ride-destination"
+                type="text"
+                value={destination}
+                maxLength={120}
+                disabled={isSubmitting}
+                placeholder="e.g. Half Moon Bay Overlook"
+                onChange={(e) => {
+                  setDestination(e.target.value);
+                  if (errors.destination) setErrors((prev) => ({ ...prev, destination: undefined }));
+                }}
+                className="w3d-input w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60"
+                data-testid="create-ride-destination-input"
+              />
+              {errors.destination && (
+                <p role="alert" className="w3d-danger-text text-xs text-rose-600 dark:text-rose-400">
+                  {errors.destination}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="group-ride-description"
+                className="block text-sm font-semibold text-slate-900 dark:text-white"
+              >
+                Notes <span className="w3d-muted font-normal text-xs text-slate-500">(optional)</span>
+              </label>
+              <input
+                id="group-ride-description"
+                type="text"
+                value={description}
+                maxLength={280}
+                disabled={isSubmitting}
+                placeholder="Meetup notes, pace, or fuel stops…"
+                onChange={(e) => {
+                  setDescription(e.target.value);
+                  if (errors.description) setErrors((prev) => ({ ...prev, description: undefined }));
+                }}
+                className="w3d-input w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60"
+                data-testid="create-ride-description-input"
+              />
+              {errors.description && (
+                <p role="alert" className="w3d-danger-text text-xs text-rose-600 dark:text-rose-400">
+                  {errors.description}
+                </p>
+              )}
+            </div>
           </div>
 
-          {/* Optional Description */}
-          <div className="space-y-1.5">
-            <label
-              htmlFor="group-ride-description"
-              className="block text-sm font-semibold text-slate-900 dark:text-white"
-            >
-              Description <span className="w3d-muted font-normal text-xs text-slate-500">(optional)</span>
-            </label>
-            <textarea
-              id="group-ride-description"
-              rows={3}
-              value={description}
-              maxLength={280}
-              disabled={isSubmitting}
-              placeholder="Meetup notes, pace expectations, or planned fuel stops…"
-              onChange={(e) => {
-                setDescription(e.target.value);
-                if (errors.description) setErrors((prev) => ({ ...prev, description: undefined }));
-              }}
-              className="w3d-input w-full px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-y disabled:opacity-60"
-              data-testid="create-ride-description-input"
-            />
-            {errors.description && (
-              <p role="alert" className="w3d-danger-text text-xs text-rose-600 dark:text-rose-400">
-                {errors.description}
+          {/* Joining Methods & Security Setup */}
+          <div className="border-t border-slate-200/80 dark:border-slate-800 pt-5 space-y-4">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Joining &amp; Approval Controls
+              </h2>
+              <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                QR and credential requests always require your approval in the lobby before joining. Friend invites let friends accept directly.
               </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <label className="min-h-[48px] px-3.5 py-2.5 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 flex items-center gap-2.5 cursor-pointer text-xs font-semibold text-slate-800 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={allowQrJoining}
+                  disabled={isSubmitting}
+                  onChange={(e) => setAllowQrJoining(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  data-testid="create-ride-allow-qr"
+                />
+                <QrCode className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                <span>Allow QR Joining</span>
+              </label>
+
+              <label className="min-h-[48px] px-3.5 py-2.5 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 flex items-center gap-2.5 cursor-pointer text-xs font-semibold text-slate-800 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={allowCredentialJoining}
+                  disabled={isSubmitting}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setAllowCredentialJoining(checked);
+                    if (!checked) {
+                      setErrors((prev) => ({
+                        ...prev,
+                        groupPassword: undefined,
+                        confirmGroupPassword: undefined,
+                      }));
+                    }
+                  }}
+                  className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  data-testid="create-ride-allow-credentials"
+                />
+                <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Group Credentials</span>
+              </label>
+
+              <label className="min-h-[48px] px-3.5 py-2.5 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 flex items-center gap-2.5 cursor-pointer text-xs font-semibold text-slate-800 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={allowFriendInvitations}
+                  disabled={isSubmitting}
+                  onChange={(e) => setAllowFriendInvitations(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  data-testid="create-ride-allow-friends"
+                />
+                <UsersRound className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <span>Friend Invites</span>
+              </label>
+            </div>
+
+            {allowCredentialJoining && (
+              <div className="space-y-4 pt-1">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="create-ride-group-username"
+                      className="block text-sm font-semibold text-slate-900 dark:text-white"
+                    >
+                      Group Username <span className="text-rose-600 dark:text-rose-400">*</span>
+                    </label>
+                    {usernameStatus === 'checking' && (
+                      <span className="text-xs text-slate-500 inline-flex items-center gap-1">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Checking…
+                      </span>
+                    )}
+                    {usernameStatus === 'available' && (
+                      <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Available
+                      </span>
+                    )}
+                    {usernameStatus === 'taken' && (
+                      <span className="text-xs font-medium text-rose-600 dark:text-rose-400 inline-flex items-center gap-1">
+                        <XCircle className="w-3.5 h-3.5" />
+                        In use by active ride
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <AtSign className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="create-ride-group-username"
+                      type="text"
+                      value={groupUsername}
+                      maxLength={33}
+                      disabled={isSubmitting}
+                      placeholder="sunday_coastal_loop"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      onChange={(e) => {
+                        setGroupUsername(e.target.value);
+                        if (errors.groupUsername) {
+                          setErrors((prev) => ({ ...prev, groupUsername: undefined }));
+                        }
+                      }}
+                      className="w3d-input w-full min-h-[44px] pl-9 pr-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+                      data-testid="create-ride-group-username-input"
+                    />
+                  </div>
+                  <p className="w3d-muted text-[11px] text-slate-500 dark:text-slate-400">
+                    3–32 lowercase letters, numbers, or underscores. Automatically released when the ride ends.
+                  </p>
+                  {errors.groupUsername && (
+                    <p
+                      role="alert"
+                      className="w3d-danger-text text-xs font-medium text-rose-600 dark:text-rose-400"
+                      data-testid="create-ride-group-username-error"
+                    >
+                      {errors.groupUsername}
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="create-ride-group-password"
+                      className="block text-sm font-semibold text-slate-900 dark:text-white"
+                    >
+                      Group Password <span className="text-rose-600 dark:text-rose-400">*</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="create-ride-group-password"
+                        type={showPassword ? 'text' : 'password'}
+                        value={groupPassword}
+                        maxLength={128}
+                        disabled={isSubmitting}
+                        placeholder="At least 6 characters"
+                        onChange={(e) => {
+                          setGroupPassword(e.target.value);
+                          if (errors.groupPassword) {
+                            setErrors((prev) => ({ ...prev, groupPassword: undefined }));
+                          }
+                        }}
+                        className="w3d-input w-full min-h-[44px] pl-3.5 pr-11 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        data-testid="create-ride-group-password-input"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'Hide Group Password' : 'Show Group Password'}
+                        className="absolute right-0.5 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center text-slate-500 hover:text-slate-700 dark:text-slate-400"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                    {errors.groupPassword && (
+                      <p
+                        role="alert"
+                        className="w3d-danger-text text-xs font-medium text-rose-600 dark:text-rose-400"
+                        data-testid="create-ride-group-password-error"
+                      >
+                        {errors.groupPassword}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="create-ride-confirm-password"
+                      className="block text-sm font-semibold text-slate-900 dark:text-white"
+                    >
+                      Confirm Password <span className="text-rose-600 dark:text-rose-400">*</span>
+                    </label>
+                    <input
+                      id="create-ride-confirm-password"
+                      type={showPassword ? 'text' : 'password'}
+                      value={confirmGroupPassword}
+                      maxLength={128}
+                      disabled={isSubmitting}
+                      placeholder="Re-enter Group Password"
+                      onChange={(e) => {
+                        setConfirmGroupPassword(e.target.value);
+                        if (errors.confirmGroupPassword) {
+                          setErrors((prev) => ({
+                            ...prev,
+                            confirmGroupPassword: undefined,
+                          }));
+                        }
+                      }}
+                      className="w3d-input w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      data-testid="create-ride-confirm-password-input"
+                    />
+                    {errors.confirmGroupPassword && (
+                      <p
+                        role="alert"
+                        className="w3d-danger-text text-xs font-medium text-rose-600 dark:text-rose-400"
+                        data-testid="create-ride-confirm-password-error"
+                      >
+                        {errors.confirmGroupPassword}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
             )}
           </div>
 
@@ -309,7 +598,7 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
                 <span>Joining policy</span>
               </span>
               <span className="font-semibold text-slate-900 dark:text-white">
-                Restricted (Leader-managed)
+                Restricted (Leader-approved)
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">

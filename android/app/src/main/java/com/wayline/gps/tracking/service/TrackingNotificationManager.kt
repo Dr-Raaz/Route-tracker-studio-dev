@@ -20,6 +20,9 @@ data class TrackingNotificationState(
     val isRouteRecording: Boolean = false,
     val routeSessionName: String? = null,
     val routeSampleCount: Int = 0,
+    val isGroupRideRecording: Boolean = false,
+    val groupRideName: String? = null,
+    val groupRideSampleCount: Int = 0,
     val isChatLiveSharing: Boolean = false,
     val chatSessionCount: Int = 0,
     val isFamilyLiveSharing: Boolean = false,
@@ -41,7 +44,7 @@ data class TrackingNotificationSpec(
 
 /**
  * Pure JVM formatter producing truthful notification title, body, and safe notification
- * action across all Route + Chat + Family foreground-service combinations.
+ * action across all Route + Group Ride + Chat + Family foreground-service combinations.
  */
 object TrackingNotificationStateFormatter {
     fun format(state: TrackingNotificationState): TrackingNotificationSpec {
@@ -49,6 +52,10 @@ object TrackingNotificationStateFormatter {
             state.isRouteRecording -> {
                 state.routeSessionName?.trim()?.takeIf { it.isNotEmpty() }
                     ?: "ChaTrack is recording"
+            }
+            state.isGroupRideRecording -> {
+                state.groupRideName?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: "ChaTrack Group Ride"
             }
             state.isChatLiveSharing && state.isFamilyLiveSharing -> "ChaTrack is sharing location"
             state.isChatLiveSharing -> "ChaTrack Live Location"
@@ -63,6 +70,12 @@ object TrackingNotificationStateFormatter {
             else -> ""
         }
 
+        val groupSuffix = if (state.isRouteRecording && state.isGroupRideRecording) {
+            " • Group Ride active"
+        } else {
+            ""
+        }
+
         val body = when {
             !state.isLocationAvailable && state.locationServicesDisabled -> {
                 "Location services unavailable"
@@ -70,6 +83,14 @@ object TrackingNotificationStateFormatter {
             state.isRouteRecording -> {
                 val base = if (state.routeSampleCount > 0) {
                     "Recording active route (${state.routeSampleCount} samples)"
+                } else {
+                    "Acquiring GPS location…"
+                }
+                base + groupSuffix + shareSuffix
+            }
+            state.isGroupRideRecording -> {
+                val base = if (state.groupRideSampleCount > 0) {
+                    "Recording group ride (${state.groupRideSampleCount} samples)"
                 } else {
                     "Acquiring GPS location…"
                 }
@@ -101,6 +122,7 @@ object TrackingNotificationStateFormatter {
 
         val stopTarget = when {
             state.isRouteRecording -> TrackingNotificationStopTarget.STOP_ROUTE_TRACKING
+            state.isGroupRideRecording && !state.isChatLiveSharing -> TrackingNotificationStopTarget.NONE
             state.isChatLiveSharing -> TrackingNotificationStopTarget.STOP_CHAT_LIVE_SHARING
             else -> TrackingNotificationStopTarget.NONE
         }
@@ -115,6 +137,7 @@ object TrackingNotificationStateFormatter {
     fun resolveNotificationType(state: TrackingNotificationState): String? {
         return when {
             state.isRouteRecording -> TrackingNotificationManager.NOTIFICATION_TYPE_TRACKING_ROUTE
+            state.isGroupRideRecording -> TrackingNotificationManager.NOTIFICATION_TYPE_GROUP_RIDE
             state.isChatLiveSharing -> TrackingNotificationManager.NOTIFICATION_TYPE_LIVE_SHARE_CHAT
             state.isFamilyLiveSharing -> TrackingNotificationManager.NOTIFICATION_TYPE_LIVE_SHARE_FAMILY
             else -> null
@@ -178,6 +201,7 @@ class TrackingNotificationManager(
         val openRequestCode = when (notificationType) {
             NOTIFICATION_TYPE_LIVE_SHARE_CHAT -> REQUEST_CODE_OPEN_CHAT
             NOTIFICATION_TYPE_LIVE_SHARE_FAMILY -> REQUEST_CODE_OPEN_FAMILY
+            NOTIFICATION_TYPE_GROUP_RIDE -> REQUEST_CODE_OPEN_GROUP_RIDE
             else -> REQUEST_CODE_OPEN_APP
         }
 
@@ -306,12 +330,14 @@ class TrackingNotificationManager(
         const val NOTIFICATION_TYPE_TRACKING_ROUTE = "tracking_route"
         const val NOTIFICATION_TYPE_LIVE_SHARE_CHAT = "live_share_chat"
         const val NOTIFICATION_TYPE_LIVE_SHARE_FAMILY = "live_share_family"
+        const val NOTIFICATION_TYPE_GROUP_RIDE = "group_ride"
         private const val REQUEST_CODE_OPEN_APP = 24010
         private const val REQUEST_CODE_STOP_TRACKING = 24011
         private const val REQUEST_CODE_STOP_CHAT_LIVE_SHARING = 24012
         private const val REQUEST_CODE_OPEN_CHAT = 24013
         private const val REQUEST_CODE_OPEN_FAMILY = 24014
         private const val REQUEST_CODE_NOTIFICATION_DISMISSED = 24015
+        private const val REQUEST_CODE_OPEN_GROUP_RIDE = 24016
         private val NOTIFICATION_ACCENT_COLOR = Color.parseColor("#2563EB")
     }
 }

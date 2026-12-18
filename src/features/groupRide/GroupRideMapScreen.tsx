@@ -39,6 +39,7 @@ interface GroupRideMapScreenProps {
   ride: GroupRideSession;
   currentUserId: string;
   theme: ThemeMode;
+  localRecordingActive?: boolean;
   onBack: () => void;
   onEndRide: () => Promise<void> | void;
   onLeaveRide?: () => Promise<void> | void;
@@ -80,6 +81,7 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
   ride,
   currentUserId,
   theme,
+  localRecordingActive = false,
   onBack,
   onEndRide,
   onLeaveRide,
@@ -308,6 +310,14 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
             <p className="w3d-muted mt-0.5 leading-relaxed text-slate-600 dark:text-slate-400">
               Ride membership and lifecycle are active. Live GPS rider positions and convoy markers activate once native Group Ride telemetry connects.
             </p>
+            {localRecordingActive && (
+              <p
+                className="mt-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+                data-testid="group-ride-local-recording-status"
+              >
+                Saving ride locally on this device (separate from solo Journeys)
+              </p>
+            )}
           </div>
 
           {tilesUnavailable && (
