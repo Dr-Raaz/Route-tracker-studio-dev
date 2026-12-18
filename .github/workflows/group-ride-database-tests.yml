@@ -1,0 +1,52 @@
+name: Group Ride database tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: group-ride-database-tests-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  group-ride-pgtap:
+    name: Apply migrations and run 76 Group Ride pgTAP assertions
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Check out selected branch
+        uses: actions/checkout@v4
+
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Show Supabase CLI version
+        run: supabase --version
+
+      - name: Start isolated local Supabase stack
+        run: supabase start --debug
+
+      - name: Reset local database and apply every repository migration
+        run: supabase db reset --local
+
+      - name: Run Group Ride pgTAP suite (76 assertions)
+        run: supabase test db supabase/tests/group_ride_rls.test.sql
+
+      - name: Collect Docker diagnostics on failure
+        if: failure()
+        run: |
+          echo "=== Docker containers ==="
+          docker ps -a
+          echo "=== Docker image summary ==="
+          docker system df
+          echo "=== Recent Docker events ==="
+          docker events --since 20m --until 0s || true
+
+      - name: Stop isolated Supabase stack
+        if: always()
+        run: supabase stop --no-backup || true
