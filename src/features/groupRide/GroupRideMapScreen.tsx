@@ -40,6 +40,8 @@ interface GroupRideMapScreenProps {
   currentUserId: string;
   theme: ThemeMode;
   localRecordingActive?: boolean;
+  recordingError?: string | null;
+  onRetryRecording?: () => void;
   onBack: () => void;
   onEndRide: () => Promise<void> | void;
   onLeaveRide?: () => Promise<void> | void;
@@ -82,6 +84,8 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
   currentUserId,
   theme,
   localRecordingActive = false,
+  recordingError = null,
+  onRetryRecording,
   onBack,
   onEndRide,
   onLeaveRide,
@@ -317,6 +321,25 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
               >
                 Saving ride locally on this device (separate from solo Journeys)
               </p>
+            )}
+            {!localRecordingActive && recordingError && (
+              <div
+                className="mt-2 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50/90 dark:bg-rose-950/60 p-2 flex items-center justify-between gap-2 text-[11px] text-rose-800 dark:text-rose-200"
+                role="alert"
+                data-testid="group-ride-local-recording-error"
+              >
+                <span className="min-w-0 flex-1">{recordingError}</span>
+                {onRetryRecording && (
+                  <button
+                    type="button"
+                    onClick={onRetryRecording}
+                    className="shrink-0 min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold"
+                    data-testid="group-ride-local-recording-retry-btn"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
             )}
           </div>
 

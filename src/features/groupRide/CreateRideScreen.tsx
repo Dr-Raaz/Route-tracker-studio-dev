@@ -9,7 +9,6 @@ import {
   KeyRound,
   Loader2,
   Lock,
-  QrCode,
   ShieldCheck,
   UserCheck,
   UsersRound,
@@ -57,7 +56,6 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
   const [transportCategory, setTransportCategory] =
     useState<GroupRideTransportCategory>('motorcycle');
 
-  const [allowQrJoining, setAllowQrJoining] = useState(true);
   const [allowCredentialJoining, setAllowCredentialJoining] = useState(true);
   const [allowFriendInvitations, setAllowFriendInvitations] = useState(true);
   const [groupUsername, setGroupUsername] = useState('');
@@ -139,7 +137,6 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
       groupUsername: groupUsername.trim() ? normalizeGroupUsername(groupUsername) : '',
       groupPassword,
       confirmGroupPassword,
-      allowQrJoining,
       allowCredentialJoining,
       allowFriendInvitations,
     };
@@ -375,24 +372,11 @@ export const CreateRideScreen: React.FC<CreateRideScreenProps> = ({
                 Joining &amp; Approval Controls
               </h2>
               <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                QR and credential requests always require your approval in the lobby before joining. Friend invites let friends accept directly.
+                Credential requests always require your approval in the lobby before joining. Friend invites let ChaTrack friends accept directly.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <label className="min-h-[48px] px-3.5 py-2.5 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 flex items-center gap-2.5 cursor-pointer text-xs font-semibold text-slate-800 dark:text-slate-200">
-                <input
-                  type="checkbox"
-                  checked={allowQrJoining}
-                  disabled={isSubmitting}
-                  onChange={(e) => setAllowQrJoining(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                  data-testid="create-ride-allow-qr"
-                />
-                <QrCode className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                <span>Allow QR Joining</span>
-              </label>
-
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <label className="min-h-[48px] px-3.5 py-2.5 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 flex items-center gap-2.5 cursor-pointer text-xs font-semibold text-slate-800 dark:text-slate-200">
                 <input
                   type="checkbox"

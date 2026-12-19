@@ -210,12 +210,12 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
                   </h2>
                   <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
                     <Lock className="w-3 h-3 shrink-0" />
-                    <span>Invites, QR scan &amp; group credentials</span>
+                    <span>Friend invites &amp; group credentials</span>
                   </p>
                 </div>
               </div>
               <p className="w3d-muted text-sm text-slate-600 dark:text-slate-300">
-                Accept a ChaTrack friend invitation, scan a leader&apos;s ride QR code, or verify with a Group Username and Password.
+                Accept a ChaTrack friend invitation or verify with a Group Username and Password.
               </p>
             </div>
 
@@ -275,7 +275,7 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
                   No active group rides
                 </p>
                 <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                  Create a new ride to open your Ride Lobby, or join via Friend Invite, QR scan, or Group Credentials.
+                  Create a new ride to open your Ride Lobby, or join via Friend Invite or Group Credentials.
                 </p>
               </div>
             ) : (

@@ -500,13 +500,44 @@ class TrackingDatabaseTest {
                 """
                 INSERT INTO tracking_sessions (
                     id, name, status, source, provider_kind,
-                    created_at, started_at, updated_at, duration_ms,
-                    distance_meters, sample_count, filtered_point_count,
-                    preview_coordinates_json, sample_revision, statistics_version
+                    created_at, started_at, ended_at, updated_at, duration_ms,
+                    distance_meters, average_speed_mps, max_speed_mps, sample_count, filtered_point_count,
+                    start_latitude, start_longitude, end_latitude, end_longitude,
+                    preview_coordinates_json, sample_revision, statistics_version, checkpoint_capture_at
                 ) VALUES (
                     'solo-v1-1', 'Solo Morning Loop', 'completed', 'gps', 'android-fused-service',
-                    1760000000000, 1760000000000, 1760000100000, 100000,
-                    1200.5, 2, 2, '[]', 2, 1
+                    1760000000000, 1760000000000, 1760000100000, 1760000100000, 100000,
+                    1200.5, 12.0, 15.2, 2, 2,
+                    37.8000, -122.4000, 37.8100, -122.4100,
+                    '[[37.8,-122.4],[37.81,-122.41]]', 2, 1, 1760000100000
+                )
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO gps_samples (
+                    session_id, ordinal, sample_key, latitude, longitude, timestamp, captured_at,
+                    elapsed_realtime_nanos, accuracy_meters, altitude_meters, vertical_accuracy_meters,
+                    speed_mps, speed_accuracy_mps, bearing_degrees, bearing_accuracy_degrees,
+                    provider, source, is_mock
+                ) VALUES (
+                    'solo-v1-1', 0, 'solo-v1-1:0', 37.8000, -122.4000, 1760000005000, 1760000005100,
+                    1000000000, 4.5, 18.0, 3.0, 10.5, 0.4, 45.0, 5.0,
+                    'fused', 'gps', 0
+                )
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO gps_samples (
+                    session_id, ordinal, sample_key, latitude, longitude, timestamp, captured_at,
+                    elapsed_realtime_nanos, accuracy_meters, altitude_meters, vertical_accuracy_meters,
+                    speed_mps, speed_accuracy_mps, bearing_degrees, bearing_accuracy_degrees,
+                    provider, source, is_mock
+                ) VALUES (
+                    'solo-v1-1', 1, 'solo-v1-1:1', 37.8100, -122.4100, 1760000095000, 1760000095100,
+                    91000000000, 5.2, 22.0, 3.5, 15.2, 0.5, 50.0, 4.0,
+                    'fused', 'gps', 0
                 )
                 """.trimIndent()
             )
@@ -519,15 +550,129 @@ class TrackingDatabaseTest {
             true,
             TrackingDatabaseMigrations.MIGRATION_1_2
         )
-        migratedDb.query("SELECT id, name FROM tracking_sessions WHERE id = 'solo-v1-1'").use { cursor ->
+        migratedDb.execSQL("PRAGMA foreign_keys=ON")
+
+        migratedDb.query(
+            "SELECT id, name, status, sample_count, distance_meters FROM tracking_sessions WHERE id = 'solo-v1-1'"
+        ).use { cursor ->
             assertTrue(cursor.moveToFirst())
             assertEquals("Solo Morning Loop", cursor.getString(1))
+            assertEquals("completed", cursor.getString(2))
+            assertEquals(2, cursor.getInt(3))
+            assertEquals(1200.5, cursor.getDouble(4), 0.01)
         }
+
+        migratedDb.query(
+            "SELECT ordinal, latitude, longitude, timestamp, accuracy_meters, speed_mps, provider FROM gps_samples WHERE session_id = 'solo-v1-1' ORDER BY ordinal ASC"
+        ).use { cursor ->
+            assertEquals(2, cursor.count)
+            assertTrue(cursor.moveToFirst())
+            assertEquals(0, cursor.getInt(0))
+            assertEquals(37.8000, cursor.getDouble(1), 0.0001)
+            assertEquals(-122.4000, cursor.getDouble(2), 0.0001)
+            assertEquals(1760000005000L, cursor.getLong(3))
+            assertEquals(4.5, cursor.getDouble(4), 0.01)
+            assertEquals(10.5, cursor.getDouble(5), 0.01)
+            assertEquals("fused", cursor.getString(6))
+
+            assertTrue(cursor.moveToNext())
+            assertEquals(1, cursor.getInt(0))
+            assertEquals(37.8100, cursor.getDouble(1), 0.0001)
+            assertEquals(-122.4100, cursor.getDouble(2), 0.0001)
+            assertEquals(1760000095000L, cursor.getLong(3))
+            assertEquals(5.2, cursor.getDouble(4), 0.01)
+            assertEquals(15.2, cursor.getDouble(5), 0.01)
+            assertEquals("fused", cursor.getString(6))
+        }
+
         migratedDb.query("PRAGMA table_info('group_ride_records')").use { cursor ->
-            assertTrue(cursor.count >= 20)
+            assertTrue(cursor.count >= 24)
         }
         migratedDb.query("PRAGMA table_info('group_ride_samples')").use { cursor ->
-            assertTrue(cursor.count >= 15)
+            assertTrue(cursor.count >= 19)
+        }
+
+        val recordIndexes = HashSet<String>()
+        migratedDb.query("PRAGMA index_list('group_ride_records')").use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0) recordIndexes.add(cursor.getString(nameIdx))
+            }
+        }
+        assertTrue(recordIndexes.contains("index_group_ride_records_status"))
+        assertTrue(recordIndexes.contains("index_group_ride_records_started_at"))
+        assertTrue(recordIndexes.contains("index_group_ride_records_updated_at"))
+
+        val sampleIndexes = HashSet<String>()
+        migratedDb.query("PRAGMA index_list('group_ride_samples')").use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0) sampleIndexes.add(cursor.getString(nameIdx))
+            }
+        }
+        assertTrue(sampleIndexes.contains("index_group_ride_samples_ride_id"))
+        assertTrue(sampleIndexes.contains("index_group_ride_samples_timestamp"))
+        assertTrue(sampleIndexes.contains("index_group_ride_samples_ride_id_timestamp"))
+        assertTrue(sampleIndexes.contains("index_group_ride_samples_sample_key"))
+
+        var foundFkToRecords = false
+        migratedDb.query("PRAGMA foreign_key_list('group_ride_samples')").use { cursor ->
+            val tableIdx = cursor.getColumnIndex("table")
+            val fromIdx = cursor.getColumnIndex("from")
+            val toIdx = cursor.getColumnIndex("to")
+            while (cursor.moveToNext()) {
+                if (
+                    tableIdx >= 0 && fromIdx >= 0 && toIdx >= 0 &&
+                    cursor.getString(tableIdx) == "group_ride_records" &&
+                    cursor.getString(fromIdx) == "ride_id" &&
+                    cursor.getString(toIdx) == "ride_id"
+                ) {
+                    foundFkToRecords = true
+                }
+            }
+        }
+        assertTrue(foundFkToRecords)
+
+        // Verify post-migration inserts and queries work on the migrated database.
+        migratedDb.execSQL(
+            """
+            INSERT INTO group_ride_records (
+                ride_id, name, group_username, destination, transport_category, role, status,
+                participant_count, participant_names_json, created_at, started_at, ended_at, updated_at,
+                duration_ms, distance_meters, average_speed_mps, max_speed_mps, sample_count,
+                start_latitude, start_longitude, end_latitude, end_longitude,
+                preview_coordinates_json, checkpoint_capture_at
+            ) VALUES (
+                'gr-migrated-1', 'Coastal Convoy', 'coastal_convoy', 'Half Moon Bay', 'motorcycle', 'leader', 'recording',
+                3, '["Alex","Sam","Kai"]', 1760000200000, 1760000200000, NULL, 1760000210000,
+                10000, 250.0, 11.0, 13.0, 1,
+                37.5000, -122.5000, 37.5020, -122.5010,
+                '[[37.5,-122.5],[37.502,-122.501]]', 1760000210000
+            )
+            """.trimIndent()
+        )
+        migratedDb.execSQL(
+            """
+            INSERT INTO group_ride_samples (
+                ride_id, ordinal, sample_key, latitude, longitude, timestamp, captured_at,
+                elapsed_realtime_nanos, accuracy_meters, altitude_meters, vertical_accuracy_meters,
+                speed_mps, speed_accuracy_mps, bearing_degrees, bearing_accuracy_degrees,
+                provider, source, is_mock
+            ) VALUES (
+                'gr-migrated-1', 0, 'gr-migrated-1:0', 37.5000, -122.5000, 1760000205000, 1760000205100,
+                2000000000, 4.0, 10.0, 2.0, 11.0, 0.3, 180.0, 5.0,
+                'fused', 'gps', 0
+            )
+            """.trimIndent()
+        )
+        migratedDb.query("SELECT ride_id, name, status FROM group_ride_records WHERE ride_id = 'gr-migrated-1'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("Coastal Convoy", cursor.getString(1))
+            assertEquals("recording", cursor.getString(2))
+        }
+        migratedDb.query("SELECT COUNT(*) FROM group_ride_samples WHERE ride_id = 'gr-migrated-1'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(0))
         }
         migratedDb.close()
     }

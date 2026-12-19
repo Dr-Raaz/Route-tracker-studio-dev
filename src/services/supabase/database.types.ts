@@ -595,13 +595,8 @@ export interface Database {
           group_username: string | null;
           group_password_hash: string | null;
           password_updated_at: string | null;
-          allow_qr_joining: boolean;
           allow_credential_joining: boolean;
           allow_friend_invitations: boolean;
-          qr_token_hash: string | null;
-          qr_token_version: number;
-          qr_token_updated_at: string | null;
-          qr_token_revoked_at: string | null;
           created_at: string;
           started_at: string | null;
           ended_at: string | null;
@@ -622,13 +617,8 @@ export interface Database {
           group_username?: string | null;
           group_password_hash?: string | null;
           password_updated_at?: string | null;
-          allow_qr_joining?: boolean;
           allow_credential_joining?: boolean;
           allow_friend_invitations?: boolean;
-          qr_token_hash?: string | null;
-          qr_token_version?: number;
-          qr_token_updated_at?: string | null;
-          qr_token_revoked_at?: string | null;
           created_at?: string;
           started_at?: string | null;
           ended_at?: string | null;
@@ -649,13 +639,8 @@ export interface Database {
           group_username?: string | null;
           group_password_hash?: string | null;
           password_updated_at?: string | null;
-          allow_qr_joining?: boolean;
           allow_credential_joining?: boolean;
           allow_friend_invitations?: boolean;
-          qr_token_hash?: string | null;
-          qr_token_version?: number;
-          qr_token_updated_at?: string | null;
-          qr_token_revoked_at?: string | null;
           created_at?: string;
           started_at?: string | null;
           ended_at?: string | null;
@@ -743,10 +728,9 @@ export interface Database {
           id: string;
           ride_id: string;
           requester_user_id: string;
-          join_method: 'qr' | 'credentials';
+          join_method: 'credentials';
           status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated';
           credential_version: string | null;
-          qr_token_version: number | null;
           reviewed_by: string | null;
           reviewed_at: string | null;
           created_at: string;
@@ -756,10 +740,9 @@ export interface Database {
           id?: string;
           ride_id: string;
           requester_user_id: string;
-          join_method: 'qr' | 'credentials';
+          join_method: 'credentials';
           status?: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated';
           credential_version?: string | null;
-          qr_token_version?: number | null;
           reviewed_by?: string | null;
           reviewed_at?: string | null;
           created_at?: string;
@@ -769,10 +752,9 @@ export interface Database {
           id?: string;
           ride_id?: string;
           requester_user_id?: string;
-          join_method?: 'qr' | 'credentials';
+          join_method?: 'credentials';
           status?: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated';
           credential_version?: string | null;
-          qr_token_version?: number | null;
           reviewed_by?: string | null;
           reviewed_at?: string | null;
           created_at?: string;
@@ -1367,7 +1349,6 @@ export interface Database {
           p_description?: string | null;
           p_group_username?: string | null;
           p_group_password?: string | null;
-          p_allow_qr_joining?: boolean;
           p_allow_credential_joining?: boolean | null;
           p_allow_friend_invitations?: boolean;
         };
@@ -1385,11 +1366,8 @@ export interface Database {
           sweep_user_id: string | null;
           group_username: string | null;
           has_password: boolean;
-          allow_qr_joining: boolean;
           allow_credential_joining: boolean;
           allow_friend_invitations: boolean;
-          qr_active: boolean;
-          qr_token_version: number;
           pending_join_request_count: number;
           pending_friend_invite_count: number;
           created_at: string;
@@ -1469,11 +1447,8 @@ export interface Database {
           sweep_user_id: string | null;
           group_username: string | null;
           has_password: boolean;
-          allow_qr_joining: boolean;
           allow_credential_joining: boolean;
           allow_friend_invitations: boolean;
-          qr_active: boolean;
-          qr_token_version: number;
           pending_join_request_count: number;
           pending_friend_invite_count: number;
           created_at: string;
@@ -1500,11 +1475,8 @@ export interface Database {
           sweep_user_id: string | null;
           group_username: string | null;
           has_password: boolean;
-          allow_qr_joining: boolean;
           allow_credential_joining: boolean;
           allow_friend_invitations: boolean;
-          qr_active: boolean;
-          qr_token_version: number;
           pending_join_request_count: number;
           pending_friend_invite_count: number;
           created_at: string;
@@ -1522,17 +1494,13 @@ export interface Database {
       update_group_ride_joining_settings: {
         Args: {
           p_ride_id: string;
-          p_allow_qr_joining: boolean;
           p_allow_credential_joining: boolean;
           p_allow_friend_invitations: boolean;
         };
         Returns: Array<{
           ride_id: string;
-          allow_qr_joining: boolean;
           allow_credential_joining: boolean;
           allow_friend_invitations: boolean;
-          qr_active: boolean;
-          qr_token_version: number;
           updated_at: string;
           event_id: string;
         }>;
@@ -1552,34 +1520,6 @@ export interface Database {
           event_id: string;
         }>;
       };
-      get_group_ride_qr_token: {
-        Args: { p_ride_id: string };
-        Returns: Array<{
-          ride_id: string;
-          qr_token: string;
-          qr_token_version: number;
-          updated_at: string;
-        }>;
-      };
-      regenerate_group_ride_qr_token: {
-        Args: { p_ride_id: string };
-        Returns: Array<{
-          ride_id: string;
-          qr_token: string;
-          qr_token_version: number;
-          updated_at: string;
-          event_id: string;
-        }>;
-      };
-      revoke_group_ride_qr_token: {
-        Args: { p_ride_id: string };
-        Returns: Array<{
-          ride_id: string;
-          qr_active: boolean;
-          revoked_at: string;
-          event_id: string;
-        }>;
-      };
       remove_group_ride_participant: {
         Args: {
           p_ride_id: string;
@@ -1589,25 +1529,6 @@ export interface Database {
           ride_id: string;
           removed_user_id: string;
           event_id: string;
-        }>;
-      };
-      preview_group_ride_by_qr: {
-        Args: { p_qr_token: string };
-        Returns: Array<{
-          ride_id: string;
-          name: string;
-          destination: string | null;
-          transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
-          status: 'lobby' | 'active' | 'completed' | 'cancelled';
-          group_username: string | null;
-          leader_display_name: string;
-          leader_username: string;
-          participant_count: number;
-          max_participants: number;
-          caller_membership_status: 'active' | 'left' | 'removed' | null;
-          existing_request_status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated' | null;
-          allow_qr_joining: boolean;
-          allow_credential_joining: boolean;
         }>;
       };
       preview_group_ride_by_credentials: {
@@ -1628,21 +1549,20 @@ export interface Database {
           max_participants: number;
           caller_membership_status: 'active' | 'left' | 'removed' | null;
           existing_request_status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated' | null;
-          allow_qr_joining: boolean;
           allow_credential_joining: boolean;
         }>;
       };
       request_join_group_ride: {
         Args: {
           p_ride_id: string;
-          p_join_method: 'qr' | 'credentials';
+          p_join_method: 'credentials';
           p_secret: string;
         };
         Returns: Array<{
           request_id: string;
           ride_id: string;
           status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated';
-          join_method: 'qr' | 'credentials';
+          join_method: 'credentials';
           outcome: 'created' | 'already_pending';
           event_id: string | null;
           created_at: string;
@@ -1669,7 +1589,7 @@ export interface Database {
           requester_user_id: string;
           requester_username: string;
           requester_display_name: string;
-          join_method: 'qr' | 'credentials';
+          join_method: 'credentials';
           status: 'pending';
           created_at: string;
           reviewed_at: string | null;
@@ -1685,7 +1605,7 @@ export interface Database {
           destination: string | null;
           transport_category: 'motorcycle' | 'car' | 'bicycle' | 'walking';
           ride_status: 'lobby' | 'active' | 'completed' | 'cancelled';
-          join_method: 'qr' | 'credentials';
+          join_method: 'credentials';
           status: 'pending' | 'rejected' | 'invalidated';
           created_at: string;
           reviewed_at: string | null;

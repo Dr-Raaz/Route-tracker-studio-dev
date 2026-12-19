@@ -6,6 +6,9 @@ import com.wayline.gps.tracking.db.TrackingSession
 import com.wayline.gps.tracking.db.TrackingSessionSource
 import com.wayline.gps.tracking.db.TrackingSessionStatus
 import com.wayline.gps.tracking.db.TrackingStorageException
+import com.wayline.gps.tracking.location.LocationEngineError
+import com.wayline.gps.tracking.location.LocationEngineStartResult
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -34,6 +37,7 @@ class TrackingLifecycleCoordinator {
     private var nextToken = 1L
     private val pendingStartTokens = LinkedHashMap<String, MutableSet<Long>>()
     private val pendingStickyTokens = HashSet<Long>()
+    private val pendingGroupRideStarts = LinkedHashMap<Long, CompletableDeferred<LocationEngineStartResult>>()
 
     fun registerPendingStartDispatch(sessionId: String): Long? {
         val normalized = sessionId.trim()
@@ -84,6 +88,37 @@ class TrackingLifecycleCoordinator {
     fun hasPendingStickyRecovery(): Boolean {
         synchronized(tokenLock) {
             return pendingStickyTokens.isNotEmpty()
+        }
+    }
+
+    fun registerPendingGroupRideStart(): Pair<Long, CompletableDeferred<LocationEngineStartResult>> {
+        synchronized(tokenLock) {
+            val token = nextToken++
+            val deferred = CompletableDeferred<LocationEngineStartResult>()
+            pendingGroupRideStarts[token] = deferred
+            return token to deferred
+        }
+    }
+
+    fun completePendingGroupRideStart(token: Long?, result: LocationEngineStartResult) {
+        if (token == null || token <= 0L) return
+        val deferred = synchronized(tokenLock) {
+            pendingGroupRideStarts.remove(token)
+        } ?: return
+        deferred.complete(result)
+    }
+
+    fun failPendingGroupRideStart(token: Long?, error: LocationEngineError) {
+        completePendingGroupRideStart(token, LocationEngineStartResult.Rejected(error))
+    }
+
+    fun failAllPendingGroupRideStarts(message: String) {
+        val pending = synchronized(tokenLock) {
+            pendingGroupRideStarts.values.toList().also { pendingGroupRideStarts.clear() }
+        }
+        if (pending.isNotEmpty()) {
+            val failure = LocationEngineStartResult.Rejected(LocationEngineError.ProviderFailure(message))
+            pending.forEach { it.complete(failure) }
         }
     }
 
@@ -179,6 +214,7 @@ class TrackingLifecycleCoordinator {
         synchronized(tokenLock) {
             pendingStartTokens.clear()
             pendingStickyTokens.clear()
+            pendingGroupRideStarts.clear()
             nextToken = 1L
         }
     }

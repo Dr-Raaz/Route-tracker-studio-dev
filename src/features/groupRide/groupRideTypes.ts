@@ -6,7 +6,7 @@ export type GroupRideJoiningPolicy = 'restricted';
 
 export type GroupRideStatus = 'lobby' | 'active' | 'completed' | 'cancelled';
 
-export type GroupRideJoiningMethod = 'qr' | 'credentials';
+export type GroupRideJoiningMethod = 'credentials';
 
 export type GroupRideParticipantRole = 'leader' | 'sweep' | 'rider';
 
@@ -84,11 +84,8 @@ export interface GroupRideSession {
   sweepUserId: string | null;
   groupUsername?: string | null;
   hasPassword?: boolean;
-  allowQrJoining?: boolean;
   allowCredentialJoining?: boolean;
   allowFriendInvitations?: boolean;
-  qrActive?: boolean;
-  qrTokenVersion?: number;
   pendingJoinRequestCount?: number;
   pendingFriendInviteCount?: number;
   participants: GroupRideParticipant[];
@@ -106,7 +103,6 @@ export interface CreateGroupRideInput {
   groupUsername?: string;
   groupPassword?: string;
   confirmGroupPassword?: string;
-  allowQrJoining?: boolean;
   allowCredentialJoining?: boolean;
   allowFriendInvitations?: boolean;
 }
@@ -124,7 +120,6 @@ export interface GroupRideSafePreview {
   maxParticipants: number;
   callerMembershipStatus: 'active' | 'left' | 'removed' | null;
   existingRequestStatus: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'invalidated' | null;
-  allowQrJoining: boolean;
   allowCredentialJoining: boolean;
 }
 
@@ -180,13 +175,6 @@ export interface MyGroupRideInvitationItem {
   maxParticipants: number;
   status: 'pending';
   createdAtIso: string;
-}
-
-export interface GroupRideQrSecret {
-  rideId: string;
-  qrToken: string;
-  qrTokenVersion: number;
-  updatedAtIso: string;
 }
 
 export interface CompletedGroupRideSummary {

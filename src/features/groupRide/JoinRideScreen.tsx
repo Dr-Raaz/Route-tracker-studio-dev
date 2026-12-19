@@ -10,7 +10,6 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
-  QrCode,
   ShieldCheck,
   UserCheck,
   UsersRound,
@@ -30,9 +29,8 @@ import {
   validateGroupUsername,
 } from './groupRideLogic';
 import { GroupRideTransportIcon } from './GroupRideTransportIcon';
-import { QrScannerPanel } from './QrScannerPanel';
 
-type JoinTab = 'invites' | 'qr' | 'credentials';
+type JoinTab = 'invites' | 'credentials';
 
 interface JoinRideScreenProps {
   auth: AuthState;
@@ -42,7 +40,6 @@ interface JoinRideScreenProps {
   serverError?: string | null;
   onBack: () => void;
   onOpenProfile?: () => void;
-  onPreviewByQr?: (qrToken: string) => Promise<GroupRideSafePreview>;
   onPreviewByCredentials?: (
     groupUsername: string,
     groupPassword: string
@@ -68,7 +65,6 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
   serverError = null,
   onBack,
   onOpenProfile,
-  onPreviewByQr,
   onPreviewByCredentials,
   onRequestJoin,
   onCancelJoinRequest,
@@ -76,7 +72,7 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
   onOpenJoinedRide,
 }) => {
   const [activeTab, setActiveTab] = useState<JoinTab>(
-    myInvitations.length > 0 ? 'invites' : 'qr'
+    myInvitations.length > 0 ? 'invites' : 'credentials'
   );
   const [credentialUsername, setCredentialUsername] = useState('');
   const [credentialPassword, setCredentialPassword] = useState('');
@@ -99,30 +95,10 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
     auth.phase === 'signed-out' || auth.phase === 'profile-setup';
   const effectiveError = localError || serverError;
 
-  const isPreviewBusy =
-    busyActionKey === 'preview-qr' || busyActionKey === 'preview-credentials';
+  const isPreviewBusy = busyActionKey === 'preview-credentials';
   const isSubmittingRequest =
     previewState !== null &&
     busyActionKey === `request-join:${previewState.preview.rideId}`;
-
-  const handleQrTokenScanned = async (qrToken: string) => {
-    setLocalError(null);
-    setFeedbackBanner(null);
-    if (isSignedOut) {
-      setLocalError('Sign in on My Profile before previewing or joining a Group Ride.');
-      return;
-    }
-    if (!onPreviewByQr) return;
-    try {
-      const preview = await onPreviewByQr(qrToken);
-      setPreviewState({ preview, method: 'qr', secret: qrToken });
-    } catch (err) {
-      setPreviewState(null);
-      setLocalError(
-        err instanceof Error ? err.message : 'Unable to preview that Group Ride QR.'
-      );
-    }
-  };
 
   const handleCredentialsLookup = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -210,9 +186,7 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
     previewState.preview.existingRequestStatus !== 'pending' &&
     (previewState.preview.status === 'lobby' || previewState.preview.status === 'active') &&
     previewState.preview.participantCount < previewState.preview.maxParticipants &&
-    (previewState.method === 'qr'
-      ? previewState.preview.allowQrJoining
-      : previewState.preview.allowCredentialJoining);
+    previewState.preview.allowCredentialJoining;
 
   return (
     <div
@@ -236,7 +210,7 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
               Join Group Ride
             </h1>
             <p className="w3d-canvas-muted mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-              Accept a friend invitation, scan a leader&apos;s Group Ride QR, or verify with Group Username &amp; Password.
+              Accept a ChaTrack friend invitation or verify with Group Username &amp; Password.
             </p>
           </div>
         </div>
@@ -296,7 +270,7 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
         <div
           role="tablist"
           aria-label="Join ride methods"
-          className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-white/80 dark:bg-slate-900/80 border border-white/80 dark:border-white/10 shadow-sm"
+          className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-white/80 dark:bg-slate-900/80 border border-white/80 dark:border-white/10 shadow-sm"
         >
           <button
             type="button"
@@ -315,27 +289,8 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
           >
             <UsersRound className="w-4 h-4 shrink-0" />
             <span>
-              Invites{myInvitations.length > 0 ? ` (${myInvitations.length})` : ''}
+              Friend Invites{myInvitations.length > 0 ? ` (${myInvitations.length})` : ''}
             </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'qr'}
-            onClick={() => {
-              setActiveTab('qr');
-              setLocalError(null);
-            }}
-            className={`min-h-[44px] px-2.5 py-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
-              activeTab === 'qr'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-            data-testid="join-tab-qr"
-          >
-            <QrCode className="w-4 h-4 shrink-0" />
-            <span>Scan QR</span>
           </button>
 
           <button
@@ -354,7 +309,7 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
             data-testid="join-tab-credentials"
           >
             <KeyRound className="w-4 h-4 shrink-0" />
-            <span>Credentials</span>
+            <span>Group Credentials</span>
           </button>
         </div>
 
@@ -378,7 +333,7 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
                     No pending friend invitations
                   </p>
                   <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                    Ask a ride leader who is in your ChaTrack Friends list to invite you, or scan their Group Ride QR code.
+                    Ask a ride leader who is in your ChaTrack Friends list to invite you, or join using Group Username &amp; Password.
                   </p>
                 </div>
               ) : (
@@ -448,15 +403,6 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
                   })}
                 </div>
               )}
-            </div>
-          )}
-
-          {activeTab === 'qr' && (
-            <div className="space-y-4" data-testid="join-qr-panel">
-              <QrScannerPanel
-                isBusy={isPreviewBusy || isSubmittingRequest}
-                onTokenScanned={(token) => void handleQrTokenScanned(token)}
-              />
             </div>
           )}
 
@@ -677,7 +623,7 @@ export const JoinRideScreen: React.FC<JoinRideScreenProps> = ({
                         {req.rideName}
                       </p>
                       <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                        {req.joinMethod === 'qr' ? 'QR Code' : 'Credentials'} · {statusLabel}
+                        Group Credentials · {statusLabel}
                       </p>
                     </div>
 

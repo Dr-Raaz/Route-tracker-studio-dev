@@ -2,19 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../supabase/database.types';
+import * as groupRideService from './groupRideService';
 import {
   checkGroupUsernameAvailability,
   createGroupRide,
   inviteFriendsToGroupRide,
   previewGroupRideByCredentials,
-  previewGroupRideByQr,
-  regenerateGroupRideQrToken,
   removeGroupRideParticipant,
   requestJoinGroupRide,
   respondGroupRideFriendInvitation,
   respondGroupRideJoinRequest,
-  revokeGroupRideQrToken,
   toUserFacingGroupRideError,
+  updateGroupRideJoiningSettings,
 } from './groupRideService';
 
 interface RpcCallRecord {
@@ -35,7 +34,15 @@ function createMockSupabaseClient(
   return { client, calls };
 }
 
-test('createGroupRide passes normalized credentials & joining flags and maps GroupRideSession', async () => {
+test('QR joining RPC helpers are completely removed from groupRideService', () => {
+  const exportedNames = Object.keys(groupRideService);
+  assert.equal(exportedNames.includes('previewGroupRideByQr'), false);
+  assert.equal(exportedNames.includes('getGroupRideQrToken'), false);
+  assert.equal(exportedNames.includes('regenerateGroupRideQrToken'), false);
+  assert.equal(exportedNames.includes('revokeGroupRideQrToken'), false);
+});
+
+test('createGroupRide passes normalized credentials & joining flags and maps GroupRideSession without QR fields', async () => {
   const { client, calls } = createMockSupabaseClient((fn) => {
     assert.equal(fn, 'create_group_ride');
     return {
@@ -55,11 +62,8 @@ test('createGroupRide passes normalized credentials & joining flags and maps Gro
           sweep_user_id: null,
           group_username: 'coastal_loop',
           has_password: true,
-          allow_qr_joining: true,
           allow_credential_joining: true,
           allow_friend_invitations: true,
-          qr_active: true,
-          qr_token_version: 1,
           pending_join_request_count: 0,
           pending_friend_invite_count: 0,
           created_at: '2026-12-18T10:00:00Z',
@@ -91,7 +95,6 @@ test('createGroupRide passes normalized credentials & joining flags and maps Gro
       transportCategory: 'motorcycle',
       groupUsername: '@Coastal_Loop',
       groupPassword: 'secret-password',
-      allowQrJoining: true,
       allowCredentialJoining: true,
       allowFriendInvitations: true,
     },
@@ -106,22 +109,20 @@ test('createGroupRide passes normalized credentials & joining flags and maps Gro
     p_description: null,
     p_group_username: 'coastal_loop',
     p_group_password: 'secret-password',
-    p_allow_qr_joining: true,
     p_allow_credential_joining: true,
     p_allow_friend_invitations: true,
   });
   assert.equal(session.groupUsername, 'coastal_loop');
   assert.equal(session.hasPassword, true);
-  assert.equal(session.qrActive, true);
-  assert.equal(session.qrTokenVersion, 1);
+  assert.equal(session.allowCredentialJoining, true);
+  assert.equal(session.allowFriendInvitations, true);
 });
 
-test('QR preview, credential preview, join request, friend invitation, and moderation RPCs send exact SQL contracts', async () => {
+test('credential preview, join request, friend invitation, settings, and moderation RPCs send exact SQL contracts', async () => {
   const { client, calls } = createMockSupabaseClient((fn) => {
     switch (fn) {
       case 'check_group_username_availability':
         return { error: null, data: true };
-      case 'preview_group_ride_by_qr':
       case 'preview_group_ride_by_credentials':
         return {
           error: null,
@@ -139,7 +140,6 @@ test('QR preview, credential preview, join request, friend invitation, and moder
               max_participants: 20,
               caller_membership_status: null,
               existing_request_status: null,
-              allow_qr_joining: true,
               allow_credential_joining: true,
             },
           ],
@@ -152,7 +152,7 @@ test('QR preview, credential preview, join request, friend invitation, and moder
               request_id: 'req-1',
               ride_id: 'ride-1',
               status: 'pending',
-              join_method: 'qr',
+              join_method: 'credentials',
               outcome: 'created',
               event_id: 'evt-1',
               created_at: '2026-12-18T10:05:00Z',
@@ -199,28 +199,15 @@ test('QR preview, credential preview, join request, friend invitation, and moder
             },
           ],
         };
-      case 'regenerate_group_ride_qr_token':
+      case 'update_group_ride_joining_settings':
         return {
           error: null,
           data: [
             {
               ride_id: 'ride-1',
-              qr_token: 'grq_rotated_token_123456',
-              qr_token_version: 2,
-              updated_at: '2026-12-18T10:08:00Z',
+              allow_credential_joining: true,
+              allow_friend_invitations: false,
               event_id: 'evt-5',
-            },
-          ],
-        };
-      case 'revoke_group_ride_qr_token':
-        return {
-          error: null,
-          data: [
-            {
-              ride_id: 'ride-1',
-              qr_active: false,
-              revoked_at: '2026-12-18T10:09:00Z',
-              event_id: 'evt-6',
             },
           ],
         };
@@ -231,7 +218,7 @@ test('QR preview, credential preview, join request, friend invitation, and moder
             {
               ride_id: 'ride-1',
               removed_user_id: 'rider-9',
-              event_id: 'evt-7',
+              event_id: 'evt-6',
             },
           ],
         };
@@ -242,22 +229,21 @@ test('QR preview, credential preview, join request, friend invitation, and moder
 
   assert.equal(await checkGroupUsernameAvailability(client, '@Coastal_Loop'), true);
 
-  const qrPreview = await previewGroupRideByQr(client, 'grq_initial_token_123456');
-  assert.equal(qrPreview.rideId, 'ride-1');
-
   const credPreview = await previewGroupRideByCredentials(
     client,
     '@Coastal_Loop',
     'secret-password'
   );
   assert.equal(credPreview.groupUsername, 'coastal_loop');
+  assert.equal(credPreview.allowCredentialJoining, true);
 
   const joinReq = await requestJoinGroupRide(client, {
     rideId: 'ride-1',
-    joinMethod: 'qr',
-    secret: 'grq_initial_token_123456',
+    joinMethod: 'credentials',
+    secret: 'secret-password',
   });
   assert.equal(joinReq.outcome, 'created');
+  assert.equal(joinReq.joinMethod, 'credentials');
   assert.equal(joinReq.eventId, 'evt-1');
 
   const approveRes = await respondGroupRideJoinRequest(client, 'req-1', 'approve');
@@ -270,17 +256,18 @@ test('QR preview, credential preview, join request, friend invitation, and moder
   const invResp = await respondGroupRideFriendInvitation(client, 'inv-1', 'accept');
   assert.equal(invResp.status, 'accepted');
 
-  const minted = await regenerateGroupRideQrToken(client, 'ride-1');
-  assert.equal(minted.qrToken, 'grq_rotated_token_123456');
-  assert.equal(minted.qrTokenVersion, 2);
-
-  const revoked = await revokeGroupRideQrToken(client, 'ride-1');
-  assert.equal(revoked.qrActive, false);
+  const settingsRes = await updateGroupRideJoiningSettings(client, {
+    rideId: 'ride-1',
+    allowCredentialJoining: true,
+    allowFriendInvitations: false,
+  });
+  assert.equal(settingsRes.allowCredentialJoining, true);
+  assert.equal(settingsRes.allowFriendInvitations, false);
 
   const removed = await removeGroupRideParticipant(client, 'ride-1', 'rider-9');
   assert.equal(removed.removedUserId, 'rider-9');
 
-  assert.equal(calls.length, 10);
+  assert.equal(calls.length, 8);
 });
 
 test('toUserFacingGroupRideError distinguishes 23505 Group Username conflicts from duplicate participants', () => {

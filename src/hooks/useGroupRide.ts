@@ -1,26 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import type { AuthState } from '../services/auth/authState';
-import { supabaseClient } from '../services/supabase/client';
+import { supabaseClient, supabaseConfiguration } from '../services/supabase/client';
 import { requestPushNotification } from '../services/notifications/pushNotificationService';
 import type {
   CreateGroupRideInput,
   GroupRideFriendInvitationItem,
   GroupRideJoinRequestItem,
   GroupRideJoiningMethod,
-  GroupRideQrSecret,
   GroupRideSafePreview,
   GroupRideSession,
   MyGroupRideInvitationItem,
   MyGroupRideRequestItem,
 } from '../features/groupRide/groupRideTypes';
 import { isUserLeader } from '../features/groupRide/groupRideLogic';
+import { createGroupRideRecordingSyncController } from '../features/groupRide/groupRideRecordingSync';
 import {
   checkGroupUsernameAvailability as checkGroupUsernameAvailabilityRpc,
   createGroupRide as createGroupRideRpc,
   endGroupRide as endGroupRideRpc,
   getGroupRideDetails as getGroupRideDetailsRpc,
-  getGroupRideQrToken as getGroupRideQrTokenRpc,
   inviteFriendsToGroupRide as inviteFriendsToGroupRideRpc,
   leaveGroupRide as leaveGroupRideRpc,
   listGroupRideFriendInvitations as listGroupRideFriendInvitationsRpc,
@@ -29,13 +29,10 @@ import {
   listMyGroupRideRequests as listMyGroupRideRequestsRpc,
   listMyGroupRides as listMyGroupRidesRpc,
   previewGroupRideByCredentials as previewGroupRideByCredentialsRpc,
-  previewGroupRideByQr as previewGroupRideByQrRpc,
-  regenerateGroupRideQrToken as regenerateGroupRideQrTokenRpc,
   removeGroupRideParticipant as removeGroupRideParticipantRpc,
   requestJoinGroupRide as requestJoinGroupRideRpc,
   respondGroupRideFriendInvitation as respondGroupRideFriendInvitationRpc,
   respondGroupRideJoinRequest as respondGroupRideJoinRequestRpc,
-  revokeGroupRideQrToken as revokeGroupRideQrTokenRpc,
   setGroupRideReadiness as setGroupRideReadinessRpc,
   startGroupRide as startGroupRideRpc,
   toUserFacingGroupRideError,
@@ -46,7 +43,25 @@ import {
 import {
   groupRideLocalHistoryStore,
   type GroupRideLocalRecord,
+  type GroupRideNativeAuthCredentials,
 } from '../services/groupRide/groupRideLocalHistoryStore';
+
+async function readNativeAuthCredentials(): Promise<GroupRideNativeAuthCredentials | null> {
+  if (!supabaseClient || !supabaseConfiguration) return null;
+  try {
+    const { data } = await supabaseClient.auth.getSession();
+    const session = data.session;
+    if (!session?.access_token || !session?.refresh_token) return null;
+    return {
+      supabaseUrl: supabaseConfiguration.url,
+      publishableKey: supabaseConfiguration.publishableKey,
+      accessToken: session.access_token,
+      refreshToken: session.refresh_token,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export interface GroupRideController {
   activeRides: GroupRideSession[];
@@ -54,11 +69,11 @@ export interface GroupRideController {
   selectedRide: GroupRideSession | null;
   joinRequests: GroupRideJoinRequestItem[];
   rideInvitations: GroupRideFriendInvitationItem[];
-  leaderQrToken: GroupRideQrSecret | null;
   myJoinRequests: MyGroupRideRequestItem[];
   myInvitations: MyGroupRideInvitationItem[];
   localRideRecords: GroupRideLocalRecord[];
   localRecordingRideId: string | null;
+  recordingError: string | null;
   isLoadingRides: boolean;
   isLoadingLobbyDetails: boolean;
   isSubmitting: boolean;
@@ -67,6 +82,8 @@ export interface GroupRideController {
   selectRide: (rideId: string | null) => void;
   reconcile: () => void;
   refreshLocalHistory: () => Promise<void>;
+  retryLocalRecording: () => Promise<void>;
+  clearRecordingError: () => void;
   deleteLocalRideHistory: (rideId: string) => Promise<void>;
   checkUsernameAvailability: (username: string) => Promise<boolean>;
   createRide: (input: CreateGroupRideInput) => Promise<GroupRideSession>;
@@ -77,7 +94,6 @@ export interface GroupRideController {
   transferLeader: (rideId: string, newLeaderUserId: string) => Promise<void>;
   setReadiness: (rideId: string, readiness: 'waiting' | 'ready') => Promise<void>;
   removeParticipant: (rideId: string, targetUserId: string) => Promise<void>;
-  previewByQr: (qrToken: string) => Promise<GroupRideSafePreview>;
   previewByCredentials: (username: string, password: string) => Promise<GroupRideSafePreview>;
   requestJoin: (params: {
     rideId: string;
@@ -95,11 +111,8 @@ export interface GroupRideController {
     invitationId: string,
     decision: 'accept' | 'decline'
   ) => Promise<string | null>;
-  regenerateQrCode: (rideId: string) => Promise<GroupRideQrSecret>;
-  revokeQrCode: (rideId: string) => Promise<void>;
   updateJoiningSettings: (params: {
     rideId: string;
-    allowQrJoining: boolean;
     allowCredentialJoining: boolean;
     allowFriendInvitations: boolean;
   }) => Promise<void>;
@@ -119,11 +132,11 @@ export function useGroupRide(auth: AuthState): GroupRideController {
   const [selectedRideId, setSelectedRideId] = useState<string | null>(null);
   const [joinRequests, setJoinRequests] = useState<GroupRideJoinRequestItem[]>([]);
   const [rideInvitations, setRideInvitations] = useState<GroupRideFriendInvitationItem[]>([]);
-  const [leaderQrToken, setLeaderQrToken] = useState<GroupRideQrSecret | null>(null);
   const [myJoinRequests, setMyJoinRequests] = useState<MyGroupRideRequestItem[]>([]);
   const [myInvitations, setMyInvitations] = useState<MyGroupRideInvitationItem[]>([]);
   const [localRideRecords, setLocalRideRecords] = useState<GroupRideLocalRecord[]>([]);
   const [localRecordingRideId, setLocalRecordingRideId] = useState<string | null>(null);
+  const [recordingError, setRecordingError] = useState<string | null>(null);
 
   const [isLoadingRides, setIsLoadingRides] = useState(false);
   const [isLoadingLobbyDetails, setIsLoadingLobbyDetails] = useState(false);
@@ -134,7 +147,9 @@ export function useGroupRide(auth: AuthState): GroupRideController {
   activeUserIdRef.current = userId;
   const selectedRideIdRef = useRef<string | null>(selectedRideId);
   selectedRideIdRef.current = selectedRideId;
-  const activeRecordingIdRef = useRef<string | null>(null);
+  const recordingSyncRef = useRef(
+    createGroupRideRecordingSyncController(groupRideLocalHistoryStore)
+  );
 
   const refreshLocalHistory = useCallback(async () => {
     try {
@@ -174,26 +189,21 @@ export function useGroupRide(auth: AuthState): GroupRideController {
       if (!client || !uid || !ride || !isUserLeader(ride, uid)) {
         setJoinRequests([]);
         setRideInvitations([]);
-        setLeaderQrToken(null);
         setIsLoadingLobbyDetails(false);
         return;
       }
 
       setIsLoadingLobbyDetails(true);
       try {
-        const [requestsList, invitationsList, qrSecret] = await Promise.all([
+        const [requestsList, invitationsList] = await Promise.all([
           listGroupRideJoinRequestsRpc(client, ride.id).catch(() => []),
           listGroupRideFriendInvitationsRpc(client, ride.id).catch(() => []),
-          ride.allowQrJoining && ride.qrActive
-            ? getGroupRideQrTokenRpc(client, ride.id).catch(() => null)
-            : Promise.resolve(null),
         ]);
         if (activeUserIdRef.current !== uid || selectedRideIdRef.current !== ride.id) {
           return;
         }
         setJoinRequests(requestsList);
         setRideInvitations(invitationsList);
-        setLeaderQrToken(qrSecret);
       } finally {
         if (activeUserIdRef.current === uid) {
           setIsLoadingLobbyDetails(false);
@@ -212,7 +222,6 @@ export function useGroupRide(auth: AuthState): GroupRideController {
       setMyInvitations([]);
       setJoinRequests([]);
       setRideInvitations([]);
-      setLeaderQrToken(null);
       setIsLoadingRides(false);
       return;
     }
@@ -252,10 +261,10 @@ export function useGroupRide(auth: AuthState): GroupRideController {
       setSelectedRideId(null);
       setJoinRequests([]);
       setRideInvitations([]);
-      setLeaderQrToken(null);
       setMyJoinRequests([]);
       setMyInvitations([]);
       setError(null);
+      setRecordingError(null);
       setBusyActionKey(null);
       return;
     }
@@ -271,7 +280,6 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     if (!isAuthenticated || !selectedRide) {
       setJoinRequests([]);
       setRideInvitations([]);
-      setLeaderQrToken(null);
       return;
     }
     void refreshLeaderArtifacts(selectedRide);
@@ -279,9 +287,6 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     isAuthenticated,
     selectedRide?.id,
     selectedRide?.leaderUserId,
-    selectedRide?.allowQrJoining,
-    selectedRide?.qrActive,
-    selectedRide?.qrTokenVersion,
     selectedRide?.pendingJoinRequestCount,
     selectedRide?.pendingFriendInviteCount,
     refreshLeaderArtifacts,
@@ -293,112 +298,77 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     [activeRides]
   );
 
+  const runRecordingSync = useCallback(
+    async (ride: GroupRideSession | null, forceRetry = false) => {
+      const nativeAuth = ride && userId ? await readNativeAuthCredentials() : null;
+      const outcome = await recordingSyncRef.current.sync({
+        liveActiveRide: ride,
+        userId,
+        auth: nativeAuth,
+        forceRetry,
+      });
+      setLocalRecordingRideId(outcome.activeRecordingId);
+      setRecordingError(outcome.recordingError);
+      return outcome;
+    },
+    [userId]
+  );
+
   useEffect(() => {
     let cancelled = false;
     let watchId: number | null = null;
 
     const syncLocalRecording = async () => {
-      const prevRecordingId = activeRecordingIdRef.current;
+      const outcome = await runRecordingSync(liveActiveRide, false);
+      if (cancelled) return;
 
-      if (liveActiveRide && userId) {
-        const myParticipant = liveActiveRide.participants.find((p) => p.userId === userId);
-        const myRole =
-          myParticipant?.role ??
-          (liveActiveRide.leaderUserId === userId
-            ? 'leader'
-            : liveActiveRide.sweepUserId === userId
-              ? 'sweep'
-              : 'rider');
-        const names = liveActiveRide.participants.map((p) => p.displayName);
+      if (outcome.startedNow || !liveActiveRide) {
+        await refreshLocalHistory();
+      }
 
-        if (prevRecordingId && prevRecordingId !== liveActiveRide.id) {
-          await groupRideLocalHistoryStore
-            .finalizeRideRecording(prevRecordingId)
-            .catch(() => null);
-        }
-
-        if (prevRecordingId !== liveActiveRide.id) {
-          await groupRideLocalHistoryStore
-            .startRecording({
-              rideId: liveActiveRide.id,
-              name: liveActiveRide.name,
-              groupUsername: liveActiveRide.groupUsername ?? null,
-              destination: liveActiveRide.destination ?? null,
-              transportCategory: liveActiveRide.transportCategory,
-              role: myRole,
-              participantCount: Math.max(1, liveActiveRide.participants.length),
-              participantNames: names,
-              startedAtMs: liveActiveRide.startedAtIso
-                ? Date.parse(liveActiveRide.startedAtIso) || Date.now()
-                : Date.now(),
-            })
-            .catch((err) => console.warn('[group-ride] Local recording start failed.', err));
-          activeRecordingIdRef.current = liveActiveRide.id;
-          if (!cancelled) {
-            setLocalRecordingRideId(liveActiveRide.id);
-          }
-        } else {
-          await groupRideLocalHistoryStore
-            .updateMetadata(liveActiveRide.id, {
-              name: liveActiveRide.name,
-              groupUsername: liveActiveRide.groupUsername ?? null,
-              destination: liveActiveRide.destination ?? null,
-              transportCategory: liveActiveRide.transportCategory,
-              role: myRole,
-              participantCount: Math.max(1, liveActiveRide.participants.length),
-              participantNames: names,
-            })
-            .catch(() => undefined);
-        }
-
-        // On Web, mirror browser geolocation fixes directly into isolated wayline-group-ride-db.
-        // On Android native, FusedLocationEngine persists via GROUP_RIDE_RECORDING consumer directly into Room v2.
-        if (
-          !cancelled &&
-          !Capacitor.isNativePlatform() &&
-          typeof navigator !== 'undefined' &&
-          navigator.geolocation
-        ) {
-          watchId = navigator.geolocation.watchPosition(
-            (pos) => {
-              if (cancelled || activeRecordingIdRef.current !== liveActiveRide.id) return;
-              void groupRideLocalHistoryStore
-                .appendTrackPoint(liveActiveRide.id, {
-                  latitude: pos.coords.latitude,
-                  longitude: pos.coords.longitude,
-                  timestampMs: pos.timestamp || Date.now(),
-                  accuracyMeters: Number.isFinite(pos.coords.accuracy)
-                    ? pos.coords.accuracy
+      // On Web, mirror browser geolocation fixes directly into isolated wayline-group-ride-db.
+      // On Android native, FusedLocationEngine persists via GROUP_RIDE_RECORDING consumer directly into Room v2.
+      if (
+        !cancelled &&
+        liveActiveRide &&
+        outcome.isRecordingActive &&
+        !Capacitor.isNativePlatform() &&
+        typeof navigator !== 'undefined' &&
+        navigator.geolocation
+      ) {
+        watchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            if (
+              cancelled ||
+              recordingSyncRef.current.getState().activeRecordingId !== liveActiveRide.id
+            ) {
+              return;
+            }
+            void groupRideLocalHistoryStore
+              .appendTrackPoint(liveActiveRide.id, {
+                latitude: pos.coords.latitude,
+                longitude: pos.coords.longitude,
+                timestampMs: pos.timestamp || Date.now(),
+                accuracyMeters: Number.isFinite(pos.coords.accuracy)
+                  ? pos.coords.accuracy
+                  : null,
+                speedMps:
+                  pos.coords.speed !== null && Number.isFinite(pos.coords.speed)
+                    ? pos.coords.speed
                     : null,
-                  speedMps:
-                    pos.coords.speed !== null && Number.isFinite(pos.coords.speed)
-                      ? pos.coords.speed
-                      : null,
-                  headingDegrees:
-                    pos.coords.heading !== null && Number.isFinite(pos.coords.heading)
-                      ? pos.coords.heading
-                      : null,
-                })
-                .then(() => {
-                  if (!cancelled) void refreshLocalHistory();
-                })
-                .catch(() => undefined);
-            },
-            () => undefined,
-            { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
-          );
-        }
-      } else if (prevRecordingId) {
-        activeRecordingIdRef.current = null;
-        if (!cancelled) {
-          setLocalRecordingRideId(null);
-        }
-        await groupRideLocalHistoryStore
-          .finalizeRideRecording(prevRecordingId)
-          .catch(() => null);
-        if (!cancelled) {
-          await refreshLocalHistory();
-        }
+                headingDegrees:
+                  pos.coords.heading !== null && Number.isFinite(pos.coords.heading)
+                    ? pos.coords.heading
+                    : null,
+              })
+              .then(() => {
+                if (!cancelled) void refreshLocalHistory();
+              })
+              .catch(() => undefined);
+          },
+          () => undefined,
+          { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+        );
       }
     };
 
@@ -424,8 +394,26 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     liveActiveRide?.sweepUserId,
     liveActiveRide?.participants.length,
     userId,
+    runRecordingSync,
     refreshLocalHistory,
   ]);
+
+  const retryLocalRecording = useCallback(async () => {
+    setBusyActionKey('retry-recording');
+    try {
+      const outcome = await runRecordingSync(liveActiveRide, true);
+      if (outcome.isRecordingActive) {
+        await refreshLocalHistory();
+      }
+    } finally {
+      setBusyActionKey(null);
+    }
+  }, [liveActiveRide, runRecordingSync, refreshLocalHistory]);
+
+  const clearRecordingError = useCallback(() => {
+    recordingSyncRef.current.clearError();
+    setRecordingError(null);
+  }, []);
 
   const selectRide = useCallback((rideId: string | null) => {
     setSelectedRideId(rideId);
@@ -433,7 +421,44 @@ export function useGroupRide(auth: AuthState): GroupRideController {
 
   const reconcile = useCallback(() => {
     void refreshAll();
-  }, [refreshAll]);
+    void readNativeAuthCredentials()
+      .then((creds) => groupRideLocalHistoryStore.reconcileRemoteRecording(creds))
+      .then(() => refreshLocalHistory())
+      .catch(() => undefined);
+  }, [refreshAll, refreshLocalHistory]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const handleOnlineOrResume = () => {
+      reconcile();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        reconcile();
+      }
+    };
+    window.addEventListener('online', handleOnlineOrResume);
+    document.addEventListener('visibilitychange', handleVisibility);
+    let appStateHandle: { remove: () => Promise<void> } | null = null;
+    if (Capacitor.isNativePlatform()) {
+      void CapacitorApp.addListener('appStateChange', (state) => {
+        if (state.isActive) {
+          reconcile();
+        }
+      })
+        .then((handle) => {
+          appStateHandle = handle;
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      window.removeEventListener('online', handleOnlineOrResume);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (appStateHandle) {
+        void appStateHandle.remove().catch(() => undefined);
+      }
+    };
+  }, [isAuthenticated, reconcile]);
 
   const checkUsernameAvailability = useCallback(async (username: string): Promise<boolean> => {
     const client = supabaseClient;
@@ -514,13 +539,9 @@ export function useGroupRide(auth: AuthState): GroupRideController {
             event_id: result.eventId,
           });
         }
-        if (activeRecordingIdRef.current === rideId) {
-          activeRecordingIdRef.current = null;
-          setLocalRecordingRideId(null);
-        }
-        await groupRideLocalHistoryStore
-          .finalizeRideRecording(rideId, result.endedAtIso)
-          .catch(() => null);
+        await recordingSyncRef.current.finalizeExplicitly(rideId, result.endedAtIso);
+        setLocalRecordingRideId(recordingSyncRef.current.getState().activeRecordingId);
+        setRecordingError(null);
         await refreshLocalHistory();
 
         setActiveRides((prev) => prev.filter((r) => r.id !== rideId));
@@ -551,13 +572,9 @@ export function useGroupRide(auth: AuthState): GroupRideController {
             event_id: result.eventId,
           });
         }
-        if (activeRecordingIdRef.current === rideId) {
-          activeRecordingIdRef.current = null;
-          setLocalRecordingRideId(null);
-        }
-        await groupRideLocalHistoryStore
-          .finalizeRideRecording(rideId, result.leftAtIso)
-          .catch(() => null);
+        await recordingSyncRef.current.finalizeExplicitly(rideId, result.leftAtIso);
+        setLocalRecordingRideId(recordingSyncRef.current.getState().activeRecordingId);
+        setRecordingError(null);
         await refreshLocalHistory();
 
         setActiveRides((prev) => prev.filter((r) => r.id !== rideId));
@@ -702,26 +719,7 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     []
   );
 
-  const previewByQr = useCallback(
-    async (qrToken: string): Promise<GroupRideSafePreview> => {
-      const client = supabaseClient;
-      if (!client || !activeUserIdRef.current) {
-        throw new Error('Sign in with your ChaTrack account to preview this Group Ride.');
-      }
-      setBusyActionKey('preview-qr');
-      setError(null);
-      try {
-        return await previewGroupRideByQrRpc(client, qrToken);
-      } catch (err) {
-        const msg = toUserFacingGroupRideError(err);
-        setError(msg);
-        throw new Error(msg);
-      } finally {
-        setBusyActionKey(null);
-      }
-    },
-    []
-  );
+
 
   const previewByCredentials = useCallback(
     async (username: string, password: string): Promise<GroupRideSafePreview> => {
@@ -910,64 +908,9 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     [refreshAll]
   );
 
-  const regenerateQrCode = useCallback(
-    async (rideId: string): Promise<GroupRideQrSecret> => {
-      const client = supabaseClient;
-      const uid = activeUserIdRef.current;
-      if (!client || !uid) {
-        throw new Error('Sign in required to regenerate QR code.');
-      }
-      setBusyActionKey(`qr-regenerate:${rideId}`);
-      setError(null);
-      try {
-        const minted = await regenerateGroupRideQrTokenRpc(client, rideId);
-        setLeaderQrToken(minted);
-        const refreshed = await getGroupRideDetailsRpc(client, rideId, uid);
-        if (refreshed) {
-          setActiveRides((prev) =>
-            prev.map((r) => (r.id === refreshed.id ? refreshed : r))
-          );
-        }
-        return minted;
-      } catch (err) {
-        const msg = toUserFacingGroupRideError(err);
-        setError(msg);
-        throw new Error(msg);
-      } finally {
-        setBusyActionKey(null);
-      }
-    },
-    []
-  );
-
-  const revokeQrCode = useCallback(async (rideId: string): Promise<void> => {
-    const client = supabaseClient;
-    const uid = activeUserIdRef.current;
-    if (!client || !uid) return;
-    setBusyActionKey(`qr-revoke:${rideId}`);
-    setError(null);
-    try {
-      await revokeGroupRideQrTokenRpc(client, rideId);
-      setLeaderQrToken(null);
-      const refreshed = await getGroupRideDetailsRpc(client, rideId, uid);
-      if (refreshed) {
-        setActiveRides((prev) =>
-          prev.map((r) => (r.id === refreshed.id ? refreshed : r))
-        );
-      }
-    } catch (err) {
-      const msg = toUserFacingGroupRideError(err);
-      setError(msg);
-      throw new Error(msg);
-    } finally {
-      setBusyActionKey(null);
-    }
-  }, []);
-
   const updateJoiningSettings = useCallback(
     async (params: {
       rideId: string;
-      allowQrJoining: boolean;
       allowCredentialJoining: boolean;
       allowFriendInvitations: boolean;
     }): Promise<void> => {
@@ -1037,11 +980,11 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     selectedRide,
     joinRequests,
     rideInvitations,
-    leaderQrToken,
     myJoinRequests,
     myInvitations,
     localRideRecords,
     localRecordingRideId,
+    recordingError,
     isLoadingRides,
     isLoadingLobbyDetails,
     isSubmitting: busyActionKey !== null,
@@ -1050,6 +993,8 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     selectRide,
     reconcile,
     refreshLocalHistory,
+    retryLocalRecording,
+    clearRecordingError,
     deleteLocalRideHistory,
     checkUsernameAvailability,
     createRide,
@@ -1060,7 +1005,6 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     transferLeader,
     setReadiness,
     removeParticipant,
-    previewByQr,
     previewByCredentials,
     requestJoin,
     cancelMyJoinRequest,
@@ -1068,8 +1012,6 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     inviteFriends,
     cancelRideFriendInvitation,
     respondToFriendInvitation,
-    regenerateQrCode,
-    revokeQrCode,
     updateJoiningSettings,
     updateCredentials,
     clearError,

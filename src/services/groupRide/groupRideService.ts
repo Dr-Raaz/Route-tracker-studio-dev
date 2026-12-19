@@ -8,7 +8,6 @@ import type {
   GroupRideJoiningMethod,
   GroupRideParticipant,
   GroupRideParticipantRole,
-  GroupRideQrSecret,
   GroupRideReadinessStatus,
   GroupRideSafePreview,
   GroupRideSession,
@@ -207,11 +206,8 @@ type GroupRideRpcRow = {
   sweep_user_id: string | null;
   group_username?: string | null;
   has_password?: boolean;
-  allow_qr_joining?: boolean;
   allow_credential_joining?: boolean;
   allow_friend_invitations?: boolean;
-  qr_active?: boolean;
-  qr_token_version?: number;
   pending_join_request_count?: number;
   pending_friend_invite_count?: number;
   created_at: string;
@@ -241,11 +237,8 @@ export function mapGroupRideRpcRow(
     sweepUserId: row.sweep_user_id ?? null,
     groupUsername: row.group_username ?? null,
     hasPassword: Boolean(row.has_password),
-    allowQrJoining: row.allow_qr_joining ?? true,
     allowCredentialJoining: row.allow_credential_joining ?? Boolean(row.has_password),
     allowFriendInvitations: row.allow_friend_invitations ?? true,
-    qrActive: Boolean(row.qr_active),
-    qrTokenVersion: row.qr_token_version ?? 0,
     pendingJoinRequestCount: row.pending_join_request_count ?? 0,
     pendingFriendInviteCount: row.pending_friend_invite_count ?? 0,
     participants: mapParticipantsJson(row.participants, currentUserId),
@@ -275,7 +268,6 @@ function mapSafePreviewRow(row: {
     | 'cancelled'
     | 'invalidated'
     | null;
-  allow_qr_joining: boolean;
   allow_credential_joining: boolean;
 }): GroupRideSafePreview {
   return {
@@ -291,7 +283,6 @@ function mapSafePreviewRow(row: {
     maxParticipants: row.max_participants,
     callerMembershipStatus: row.caller_membership_status ?? null,
     existingRequestStatus: row.existing_request_status ?? null,
-    allowQrJoining: Boolean(row.allow_qr_joining),
     allowCredentialJoining: Boolean(row.allow_credential_joining),
   };
 }
@@ -340,7 +331,6 @@ export async function createGroupRide(
     p_description: input.description.trim() || null,
     p_group_username: normalizedUsername,
     p_group_password: allowCredentialJoining ? input.groupPassword ?? null : null,
-    p_allow_qr_joining: input.allowQrJoining ?? true,
     p_allow_credential_joining: allowCredentialJoining,
     p_allow_friend_invitations: input.allowFriendInvitations ?? true,
   });
@@ -369,22 +359,17 @@ export async function updateGroupRideJoiningSettings(
   client: SupabaseClient<Database>,
   params: {
     rideId: string;
-    allowQrJoining: boolean;
     allowCredentialJoining: boolean;
     allowFriendInvitations: boolean;
   }
 ): Promise<{
   rideId: string;
-  allowQrJoining: boolean;
   allowCredentialJoining: boolean;
   allowFriendInvitations: boolean;
-  qrActive: boolean;
-  qrTokenVersion: number;
   eventId: string;
 }> {
   const { data, error } = await client.rpc('update_group_ride_joining_settings', {
     p_ride_id: params.rideId,
-    p_allow_qr_joining: params.allowQrJoining,
     p_allow_credential_joining: params.allowCredentialJoining,
     p_allow_friend_invitations: params.allowFriendInvitations,
   });
@@ -395,11 +380,8 @@ export async function updateGroupRideJoiningSettings(
   }
   return {
     rideId: row.ride_id,
-    allowQrJoining: row.allow_qr_joining,
     allowCredentialJoining: row.allow_credential_joining,
     allowFriendInvitations: row.allow_friend_invitations,
-    qrActive: row.qr_active,
-    qrTokenVersion: row.qr_token_version,
     eventId: row.event_id,
   };
 }
@@ -442,65 +424,6 @@ export async function updateGroupRideCredentials(
   };
 }
 
-export async function getGroupRideQrToken(
-  client: SupabaseClient<Database>,
-  rideId: string
-): Promise<GroupRideQrSecret | null> {
-  const { data, error } = await client.rpc('get_group_ride_qr_token', {
-    p_ride_id: rideId,
-  });
-  if (error) throw error;
-  const row = Array.isArray(data) ? data[0] : null;
-  if (!row) return null;
-  return {
-    rideId: row.ride_id,
-    qrToken: row.qr_token,
-    qrTokenVersion: row.qr_token_version,
-    updatedAtIso: row.updated_at,
-  };
-}
-
-export async function regenerateGroupRideQrToken(
-  client: SupabaseClient<Database>,
-  rideId: string
-): Promise<GroupRideQrSecret & { eventId: string }> {
-  const { data, error } = await client.rpc('regenerate_group_ride_qr_token', {
-    p_ride_id: rideId,
-  });
-  if (error) throw error;
-  const row = Array.isArray(data) ? data[0] : null;
-  if (!row) {
-    throw new UserFacingGroupRideError('Could not regenerate the Group Ride QR code.');
-  }
-  return {
-    rideId: row.ride_id,
-    qrToken: row.qr_token,
-    qrTokenVersion: row.qr_token_version,
-    updatedAtIso: row.updated_at,
-    eventId: row.event_id,
-  };
-}
-
-export async function revokeGroupRideQrToken(
-  client: SupabaseClient<Database>,
-  rideId: string
-): Promise<{ rideId: string; qrActive: boolean; revokedAtIso: string; eventId: string }> {
-  const { data, error } = await client.rpc('revoke_group_ride_qr_token', {
-    p_ride_id: rideId,
-  });
-  if (error) throw error;
-  const row = Array.isArray(data) ? data[0] : null;
-  if (!row) {
-    throw new UserFacingGroupRideError('Could not revoke the Group Ride QR code.');
-  }
-  return {
-    rideId: row.ride_id,
-    qrActive: row.qr_active,
-    revokedAtIso: row.revoked_at,
-    eventId: row.event_id,
-  };
-}
-
 export async function removeGroupRideParticipant(
   client: SupabaseClient<Database>,
   rideId: string,
@@ -520,25 +443,6 @@ export async function removeGroupRideParticipant(
     removedUserId: row.removed_user_id,
     eventId: row.event_id,
   };
-}
-
-export async function previewGroupRideByQr(
-  client: SupabaseClient<Database>,
-  qrToken: string
-): Promise<GroupRideSafePreview> {
-  const trimmed = qrToken.trim();
-  if (!trimmed) {
-    throw new UserFacingGroupRideError('Scan or enter a valid Group Ride QR token.');
-  }
-  const { data, error } = await client.rpc('preview_group_ride_by_qr', {
-    p_qr_token: trimmed,
-  });
-  if (error) throw error;
-  const row = Array.isArray(data) ? data[0] : null;
-  if (!row) {
-    throw new UserFacingGroupRideError('That Group Ride QR code is invalid or expired.');
-  }
-  return mapSafePreviewRow(row);
 }
 
 export async function previewGroupRideByCredentials(

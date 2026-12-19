@@ -117,7 +117,6 @@ test('Group Username and Password normalization and credential joining validatio
     destination: 'Sonora Pass',
     description: '',
     transportCategory: 'motorcycle',
-    allowQrJoining: true,
     allowCredentialJoining: true,
     allowFriendInvitations: true,
     groupUsername: '@Sierra_Pass_9',
@@ -127,7 +126,6 @@ test('Group Username and Password normalization and credential joining validatio
   assert.equal(validCreds.valid, true);
   assert.equal(validCreds.sanitized.groupUsername, 'sierra_pass_9');
   assert.equal(validCreds.sanitized.groupPassword, 'ridepassword9');
-  assert.equal(validCreds.sanitized.allowQrJoining, true);
   assert.equal(validCreds.sanitized.allowCredentialJoining, true);
   assert.equal(validCreds.sanitized.allowFriendInvitations, true);
 });

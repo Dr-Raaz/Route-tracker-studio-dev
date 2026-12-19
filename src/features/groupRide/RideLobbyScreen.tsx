@@ -6,15 +6,12 @@ import {
   CheckCircle2,
   Copy,
   Crown,
-  Download,
   Eye,
   EyeOff,
   KeyRound,
   Loader2,
   Lock,
   Play,
-  QrCode,
-  RefreshCw,
   Shield,
   ShieldAlert,
   UserMinus,
@@ -28,7 +25,6 @@ import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
 import type {
   GroupRideFriendInvitationItem,
   GroupRideJoinRequestItem,
-  GroupRideQrSecret,
   GroupRideSession,
 } from './groupRideTypes';
 import {
@@ -41,12 +37,6 @@ import {
   validateGroupUsername,
 } from './groupRideLogic';
 import { GroupRideTransportIcon } from './GroupRideTransportIcon';
-import {
-  encodeGroupRideQrPayload,
-  generateQrCodeMatrix,
-  renderQrCodeRgbaBuffer,
-  renderQrCodeSvgPath,
-} from './qrCodeMatrix';
 
 interface RideLobbyScreenProps {
   ride: GroupRideSession;
@@ -54,7 +44,6 @@ interface RideLobbyScreenProps {
   friends?: readonly FriendListItem[];
   joinRequests?: readonly GroupRideJoinRequestItem[];
   rideInvitations?: readonly GroupRideFriendInvitationItem[];
-  leaderQrToken?: GroupRideQrSecret | null;
   busyActionKey?: string | null;
   error?: string | null;
   onBack: () => void;
@@ -70,11 +59,8 @@ interface RideLobbyScreenProps {
   ) => Promise<void> | void;
   onInviteFriends?: (rideId: string, friendUserIds: string[]) => Promise<number | void> | void;
   onCancelRideInvitation?: (invitationId: string) => Promise<void> | void;
-  onRegenerateQr?: (rideId: string) => Promise<GroupRideQrSecret | void> | void;
-  onRevokeQr?: (rideId: string) => Promise<void> | void;
   onUpdateJoiningSettings?: (params: {
     rideId: string;
-    allowQrJoining: boolean;
     allowCredentialJoining: boolean;
     allowFriendInvitations: boolean;
   }) => Promise<void> | void;
@@ -91,7 +77,6 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
   friends = [],
   joinRequests = [],
   rideInvitations = [],
-  leaderQrToken = null,
   busyActionKey = null,
   error = null,
   onBack,
@@ -104,8 +89,6 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
   onRespondJoinRequest,
   onInviteFriends,
   onCancelRideInvitation,
-  onRegenerateQr,
-  onRevokeQr,
   onUpdateJoiningSettings,
   onUpdateCredentials,
 }) => {
@@ -116,10 +99,8 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
   // Leader joining management local UI state
-  const [qrModalOpen, setQrModalOpen] = useState(false);
   const [selectedFriendIds, setSelectedFriendIds] = useState<string[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [draftAllowQr, setDraftAllowQr] = useState(ride.allowQrJoining ?? true);
   const [draftAllowCreds, setDraftAllowCreds] = useState(ride.allowCredentialJoining ?? false);
   const [draftAllowFriends, setDraftAllowFriends] = useState(ride.allowFriendInvitations ?? true);
   const [rotateUsername, setRotateUsername] = useState(ride.groupUsername ?? '');
@@ -128,10 +109,6 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
   const [showRotatePassword, setShowRotatePassword] = useState(false);
 
   useAndroidBackHandler(() => {
-    if (qrModalOpen) {
-      setQrModalOpen(false);
-      return true;
-    }
     onBack();
     return true;
   }, true, 20);
@@ -170,20 +147,6 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
   const effectiveError = actionError || error;
   const isLeaderWithOtherRiders = isLeader && otherParticipants.length > 0;
 
-  const qrSvg = useMemo(() => {
-    if (!leaderQrToken?.qrToken) return null;
-    try {
-      const payload = encodeGroupRideQrPayload(leaderQrToken.qrToken);
-      const matrix = generateQrCodeMatrix(payload);
-      return {
-        matrix,
-        svg: renderQrCodeSvgPath(matrix, 4),
-      };
-    } catch {
-      return null;
-    }
-  }, [leaderQrToken?.qrToken]);
-
   const participantUserIds = useMemo(
     () => new Set(visibleParticipants.map((p) => p.userId)),
     [visibleParticipants]
@@ -212,42 +175,15 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
     }
   };
 
-  const handleCopyQrToken = async () => {
-    if (!leaderQrToken?.qrToken) return;
+  const handleCopyGroupUsername = async () => {
+    if (!ride.groupUsername) return;
+    const handle = `@${ride.groupUsername}`;
     try {
-      await navigator.clipboard.writeText(leaderQrToken.qrToken);
-      setActionFeedback('Group Ride QR token copied to clipboard.');
+      await navigator.clipboard.writeText(handle);
+      setActionError(null);
+      setActionFeedback(`Copied ${handle}. Share the Group Username and Password separately with riders you trust.`);
     } catch {
-      setActionError('Clipboard copy unavailable. Riders can scan the QR directly.');
-    }
-  };
-
-  const handleDownloadQrPng = () => {
-    if (!qrSvg) return;
-    try {
-      const rgba = renderQrCodeRgbaBuffer(qrSvg.matrix, 8, 4);
-      const canvas = document.createElement('canvas');
-      canvas.width = rgba.width;
-      canvas.height = rgba.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      const imgData = new ImageData(
-        new Uint8ClampedArray(rgba.data),
-        rgba.width,
-        rgba.height
-      );
-      ctx.putImageData(imgData, 0, 0);
-      canvas.toBlob((blob) => {
-        if (!blob) return;
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `${ride.groupUsername ?? 'group-ride'}-qr.png`;
-        link.click();
-        URL.revokeObjectURL(url);
-      }, 'image/png');
-    } catch {
-      setActionError('Could not save QR PNG image.');
+      setActionError(`Clipboard unavailable. Group Username: ${handle}`);
     }
   };
 
@@ -269,7 +205,6 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
     await runAction(async () => {
       await onUpdateJoiningSettings({
         rideId: ride.id,
-        allowQrJoining: draftAllowQr,
         allowCredentialJoining: draftAllowCreds,
         allowFriendInvitations: draftAllowFriends,
       });
@@ -391,6 +326,24 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 border-t border-slate-200/70 dark:border-slate-800 w3d-divider-top pt-4 text-xs sm:text-sm">
             <div>
+              <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">Group Username</p>
+              <p className="font-semibold font-mono text-slate-900 dark:text-white mt-0.5 truncate">
+                {ride.groupUsername ? `@${ride.groupUsername}` : 'Invite-only (Friends)'}
+              </p>
+            </div>
+            <div>
+              <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">Leader</p>
+              <p className="font-semibold text-slate-900 dark:text-white mt-0.5 truncate">
+                {visibleParticipants.find((p) => p.role === 'leader')?.displayName ?? 'Leader'}
+              </p>
+            </div>
+            <div>
+              <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">Status</p>
+              <p className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                {ride.status === 'active' ? 'Live' : 'Lobby'}
+              </p>
+            </div>
+            <div>
               <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">Policy</p>
               <p className="font-semibold text-slate-900 dark:text-white mt-0.5 flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -429,7 +382,7 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
                   Pending Join Requests ({joinRequests.length})
                 </h2>
                 <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                  Approve or decline riders requesting access via QR or credentials.
+                  Approve or decline riders requesting access with Group Username &amp; Password.
                 </p>
               </div>
               <ShieldAlert className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0" />
@@ -450,7 +403,7 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
                         {req.requesterDisplayName} (@{req.requesterUsername})
                       </p>
                       <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                        Requested via {req.joinMethod === 'qr' ? 'QR Code' : 'Group Credentials'}
+                        Requested via Group Credentials
                       </p>
                     </div>
                     <div className="flex gap-2 shrink-0">
@@ -490,7 +443,7 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
           </section>
         )}
 
-        {/* LEADER-ONLY: QR Code & Friend Invites & Joining Settings */}
+        {/* LEADER-ONLY: Add Riders, Share Group Username & Manage Password */}
         {isLeader && (
           <section
             aria-labelledby="ride-lobby-access-heading"
@@ -503,29 +456,28 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
                   id="ride-lobby-access-heading"
                   className="text-base font-bold text-slate-900 dark:text-white"
                 >
-                  Invite Riders &amp; Access Controls
+                  Add Riders &amp; Group Access
                 </h2>
                 <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400">
-                  Manage in-person QR access, invite friends, or update group credentials.
+                  Invite ChaTrack friends directly or manage Group Username &amp; Password access.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
-                {onRegenerateQr && (
+                {ride.groupUsername && (
                   <button
                     type="button"
-                    onClick={() => setQrModalOpen(true)}
+                    onClick={() => void handleCopyGroupUsername()}
                     className="w3d-btn-secondary min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white inline-flex items-center gap-1.5"
-                    data-testid="ride-lobby-open-qr-btn"
+                    data-testid="ride-lobby-share-username-btn"
                   >
-                    <QrCode className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                    <span>Show Ride QR</span>
+                    <Copy className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                    <span>Share Group Username</span>
                   </button>
                 )}
                 {(onUpdateJoiningSettings || onUpdateCredentials) && (
                   <button
                     type="button"
                     onClick={() => {
-                      setDraftAllowQr(ride.allowQrJoining ?? true);
                       setDraftAllowCreds(ride.allowCredentialJoining ?? false);
                       setDraftAllowFriends(ride.allowFriendInvitations ?? true);
                       setRotateUsername(ride.groupUsername ?? '');
@@ -535,7 +487,7 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
                     data-testid="ride-lobby-toggle-settings-btn"
                   >
                     <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <span>{settingsOpen ? 'Hide Controls' : 'Credentials & Settings'}</span>
+                    <span>{settingsOpen ? 'Hide Controls' : 'Manage Password'}</span>
                   </button>
                 )}
               </div>
@@ -650,15 +602,7 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
                     <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                       Enabled Joining Methods
                     </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <label className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center gap-2 text-xs font-medium">
-                        <input
-                          type="checkbox"
-                          checked={draftAllowQr}
-                          onChange={(e) => setDraftAllowQr(e.target.checked)}
-                        />
-                        <span>QR Code Joining</span>
-                      </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <label className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center gap-2 text-xs font-medium">
                         <input
                           type="checkbox"
@@ -975,125 +919,6 @@ export const RideLobbyScreen: React.FC<RideLobbyScreenProps> = ({
           </button>
         </section>
       </div>
-
-      {/* Leader QR Access Modal */}
-      {qrModalOpen && isLeader && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="leader-qr-dialog-title"
-          className="fixed inset-0 z-[150] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4"
-          data-testid="ride-lobby-qr-modal"
-        >
-          <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2
-                  id="leader-qr-dialog-title"
-                  className="text-lg font-bold text-slate-900 dark:text-white"
-                >
-                  Group Ride QR Code
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Scanning previews the ride and sends a join request for your approval.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setQrModalOpen(false)}
-                aria-label="Close QR dialog"
-                className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {ride.allowQrJoining && ride.qrActive && qrSvg && leaderQrToken ? (
-              <div className="space-y-3">
-                <div className="mx-auto w-60 h-60 rounded-2xl bg-white p-3 border border-slate-200 shadow-inner flex items-center justify-center">
-                  <svg
-                    viewBox={`0 0 ${qrSvg.svg.viewBoxSize} ${qrSvg.svg.viewBoxSize}`}
-                    className="w-full h-full"
-                    role="img"
-                    aria-label={`QR code for ${ride.name}`}
-                  >
-                    <rect
-                      x={0}
-                      y={0}
-                      width={qrSvg.svg.viewBoxSize}
-                      height={qrSvg.svg.viewBoxSize}
-                      fill="#ffffff"
-                    />
-                    <path d={qrSvg.svg.pathData} fill="#0f172a" />
-                  </svg>
-                </div>
-
-                <p className="text-center text-[11px] font-mono text-slate-500 dark:text-slate-400 break-all">
-                  Version #{leaderQrToken.qrTokenVersion} · Token: {leaderQrToken.qrToken}
-                </p>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyQrToken()}
-                    className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center justify-center gap-1.5"
-                  >
-                    <Copy className="w-4 h-4" />
-                    <span>Copy Token</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDownloadQrPng}
-                    className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center justify-center gap-1.5"
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>Save PNG</span>
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 text-center space-y-2">
-                <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                  QR joining is currently inactive
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Regenerate the QR code to activate a fresh token and invalidate prior scans.
-                </p>
-              </div>
-            )}
-
-            <div className="flex gap-2 pt-1">
-              {onRegenerateQr && (
-                <button
-                  type="button"
-                  disabled={busyActionKey === `qr-regenerate:${ride.id}`}
-                  onClick={() =>
-                    void runAction(async () => {
-                      await onRegenerateQr(ride.id);
-                    })
-                  }
-                  className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
-                  data-testid="ride-lobby-regenerate-qr-btn"
-                >
-                  <RefreshCw className="w-4 h-4" />
-                  <span>{ride.qrActive ? 'Regenerate QR' : 'Activate Fresh QR'}</span>
-                </button>
-              )}
-              {onRevokeQr && ride.qrActive && (
-                <button
-                  type="button"
-                  disabled={busyActionKey === `qr-revoke:${ride.id}`}
-                  onClick={() => void runAction(() => onRevokeQr(ride.id))}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 text-xs font-semibold text-rose-700 dark:text-rose-200 disabled:opacity-60"
-                  data-testid="ride-lobby-revoke-qr-btn"
-                >
-                  Revoke QR
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
 
       <ConfirmDialog
         open={leaveConfirmOpen}

@@ -298,8 +298,10 @@ class TrackingServiceController(
                 LocationEngineError.PermissionDenied("Location permission is required for Group Ride GPS recording.")
             )
         }
+        val cleanedRideId = input.rideId.trim()
         val previousActiveRideId = synchronized(stateLock) { activeGroupRideId }
-        if (previousActiveRideId != null && previousActiveRideId != input.rideId.trim()) {
+        val alreadyHoldingConsumer = TrackingConsumerId.GROUP_RIDE_RECORDING in locationEngine.getActiveConsumerIds()
+        if (previousActiveRideId != null && previousActiveRideId != cleanedRideId) {
             finalizeGroupRideInternalLocked(previousActiveRideId, GroupRideLocalStatus.COMPLETED)
         }
 
@@ -311,6 +313,21 @@ class TrackingServiceController(
                     message = t.message ?: "Failed to initialize local Group Ride record.",
                     cause = t
                 )
+            )
+        }
+
+        if (previousActiveRideId == record.rideId && alreadyHoldingConsumer) {
+            synchronized(stateLock) {
+                activeGroupRideId = record.rideId
+                activeGroupRideName = record.name
+                activeGroupRideSampleCount = record.sampleCount
+                acceptingGroupRideSamplesForId = record.rideId
+            }
+            val reconcileConfig = locationEngine.reconcileActiveRequest()
+            onGroupRideNotificationUpdate(record.name, record.sampleCount, true)
+            return@withLock LocationEngineStartResult.Started(
+                config = reconcileConfig ?: config,
+                locationServicesEnabled = true
             )
         }
 
@@ -342,8 +359,10 @@ class TrackingServiceController(
                         groupRideWriteGeneration += 1L
                     }
                 }
-                runCatching {
-                    repo.finalizeRecord(record.rideId, GroupRideLocalStatus.INTERRUPTED, clockMs())
+                if (previousActiveRideId != record.rideId) {
+                    runCatching {
+                        repo.finalizeRecord(record.rideId, GroupRideLocalStatus.INTERRUPTED, clockMs())
+                    }
                 }
                 result
             }
@@ -1180,11 +1199,26 @@ class TrackingServiceController(
 
     suspend fun handleServiceDestroyed(timeoutMs: Long = DEFAULT_DESTROY_FLUSH_TIMEOUT_MS) {
         val sessionToInterrupt = beginImmediateTeardown()
-        val groupRideToInterrupt = synchronized(stateLock) { activeGroupRideId }
-        if (groupRideToInterrupt != null) {
+        val activeGroupRide = synchronized(stateLock) { activeGroupRideId }
+        if (activeGroupRide != null) {
             withTimeoutOrNull(timeoutMs) {
                 lifecycleMutex.withLock {
-                    finalizeGroupRideInternalLocked(groupRideToInterrupt, GroupRideLocalStatus.INTERRUPTED)
+                    if (TrackingConsumerId.GROUP_RIDE_RECORDING in locationEngine.getActiveConsumerIds()) {
+                        locationEngine.releaseConsumer(TrackingConsumerId.GROUP_RIDE_RECORDING)
+                    }
+                    awaitPendingGroupRideWrites()
+                    // Preserve Room `status = 'recording'` on service kill/process death so
+                    // sticky recovery / connectivity return can verify remote Group Ride status
+                    // instead of blindly marking an ongoing ride as INTERRUPTED.
+                    synchronized(stateLock) {
+                        if (activeGroupRideId == activeGroupRide) {
+                            acceptingGroupRideSamplesForId = null
+                            activeGroupRideId = null
+                            activeGroupRideName = null
+                            activeGroupRideSampleCount = 0
+                            groupRideWriteGeneration += 1L
+                        }
+                    }
                 }
             }
         }

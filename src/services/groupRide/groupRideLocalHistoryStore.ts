@@ -61,6 +61,13 @@ export interface GroupRideLocalSample {
   headingDegrees: number | null;
 }
 
+export interface GroupRideNativeAuthCredentials {
+  supabaseUrl: string;
+  publishableKey: string;
+  accessToken: string;
+  refreshToken: string;
+}
+
 export interface StartLocalGroupRideInput {
   rideId: string;
   name: string;
@@ -71,6 +78,7 @@ export interface StartLocalGroupRideInput {
   participantCount: number;
   participantNames: string[];
   startedAtMs?: number;
+  auth?: GroupRideNativeAuthCredentials | null;
 }
 
 function isAndroidNativeGroupRideBridgeAvailable(): boolean {
@@ -440,10 +448,10 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
     this.webBackend = webBackend ?? createIndexedDbBackend();
   }
 
-  async startRecording(input: StartLocalGroupRideInput): Promise<void> {
+  async startRecording(input: StartLocalGroupRideInput): Promise<{ started: boolean }> {
     const now = input.startedAtMs ?? Date.now();
     if (isAndroidNativeGroupRideBridgeAvailable()) {
-      await WaylineTracking.startGroupRideRecording!({
+      const result = await WaylineTracking.startGroupRideRecording!({
         rideId: input.rideId,
         name: input.name,
         groupUsername: input.groupUsername ?? undefined,
@@ -453,8 +461,19 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
         participantCount: Math.max(1, input.participantCount),
         participantNamesJson: JSON.stringify(input.participantNames),
         createdAtMs: now,
+        ...(input.auth
+          ? {
+              supabaseUrl: input.auth.supabaseUrl,
+              publishableKey: input.auth.publishableKey,
+              accessToken: input.auth.accessToken,
+              refreshToken: input.auth.refreshToken,
+            }
+          : {}),
       });
-      return;
+      if (!result || result.started !== true) {
+        throw new Error('Native Group Ride recording did not confirm startup.');
+      }
+      return { started: true };
     }
 
     const existing = await this.webBackend.getRecord(input.rideId);
@@ -483,6 +502,26 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
       previewCoordinates: existing?.previewCoordinates ?? [],
     };
     await this.webBackend.putRecord(next);
+    return { started: true };
+  }
+
+  async reconcileRemoteRecording(auth?: GroupRideNativeAuthCredentials | null): Promise<void> {
+    if (
+      !isAndroidNativeGroupRideBridgeAvailable() ||
+      typeof WaylineTracking.reconcileGroupRideRecording !== 'function'
+    ) {
+      return;
+    }
+    await WaylineTracking.reconcileGroupRideRecording(
+      auth
+        ? {
+            supabaseUrl: auth.supabaseUrl,
+            publishableKey: auth.publishableKey,
+            accessToken: auth.accessToken,
+            refreshToken: auth.refreshToken,
+          }
+        : undefined
+    );
   }
 
   async updateMetadata(
@@ -568,6 +607,9 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
 
     const existing = await this.webBackend.getRecord(rideId);
     if (!existing) return null;
+    if (existing.status === 'completed' && existing.endedAtMs !== null) {
+      return toCompletedGroupRideSummary(existing);
+    }
     const endedAtMs = Math.max(
       existing.startedAtMs,
       Date.parse(endedAtIso) || Date.now()

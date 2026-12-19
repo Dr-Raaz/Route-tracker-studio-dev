@@ -29,7 +29,6 @@ export interface CreateRideValidationResult {
     transportCategory: GroupRideTransportCategory;
     groupUsername: string | null;
     groupPassword: string | null;
-    allowQrJoining: boolean;
     allowCredentialJoining: boolean;
     allowFriendInvitations: boolean;
     maxParticipants: number;
@@ -82,7 +81,6 @@ export function validateCreateRideInput(input: CreateGroupRideInput): CreateRide
   const trimmedDestination = input.destination.trim();
   const trimmedDescription = input.description.trim();
 
-  const allowQrJoining = input.allowQrJoining ?? true;
   const allowFriendInvitations = input.allowFriendInvitations ?? true;
   const allowCredentialJoining =
     input.allowCredentialJoining ??
@@ -152,7 +150,6 @@ export function validateCreateRideInput(input: CreateGroupRideInput): CreateRide
         : 'motorcycle',
       groupUsername: normalizedUsername,
       groupPassword: cleanPassword,
-      allowQrJoining,
       allowCredentialJoining,
       allowFriendInvitations,
       maxParticipants: GROUP_RIDE_MAX_PARTICIPANTS,
@@ -209,11 +206,8 @@ export function createDraftGroupRideLobby(
     sweepUserId: null,
     groupUsername: validated.sanitized.groupUsername,
     hasPassword: validated.sanitized.allowCredentialJoining,
-    allowQrJoining: validated.sanitized.allowQrJoining,
     allowCredentialJoining: validated.sanitized.allowCredentialJoining,
     allowFriendInvitations: validated.sanitized.allowFriendInvitations,
-    qrActive: validated.sanitized.allowQrJoining,
-    qrTokenVersion: validated.sanitized.allowQrJoining ? 1 : 0,
     pendingJoinRequestCount: 0,
     pendingFriendInviteCount: 0,
     participants: [leader],

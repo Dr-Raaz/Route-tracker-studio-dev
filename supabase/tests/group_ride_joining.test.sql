@@ -4,7 +4,7 @@ set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(54);
+select plan(49);
 
 -- Seed 22 verified users with profiles (71000000-...-0001..0022), plus unverified and profileless users.
 do $$
@@ -48,25 +48,22 @@ values
 insert into public.profiles (user_id, username, display_name)
 values ('71000000-0000-4000-8000-000000000092', 'grj_unverified', 'Unverified Rider');
 
--- 1-8: RLS & table privilege lockdown on all new joining/secret tables
-select ok((select relrowsecurity from pg_class where oid = 'public.group_ride_qr_secrets'::regclass), '1: RLS enabled on group_ride_qr_secrets');
+-- 1-6: RLS & table privilege lockdown on joining tables (and zero QR secret table)
+select ok((select to_regclass('public.group_ride_qr_secrets') is null), '1: group_ride_qr_secrets table does not exist');
 select ok((select relrowsecurity from pg_class where oid = 'public.group_ride_join_attempt_logs'::regclass), '2: RLS enabled on group_ride_join_attempt_logs');
 select ok((select relrowsecurity from pg_class where oid = 'public.group_ride_join_requests'::regclass), '3: RLS enabled on group_ride_join_requests');
 select ok((select relrowsecurity from pg_class where oid = 'public.group_ride_friend_invitations'::regclass), '4: RLS enabled on group_ride_friend_invitations');
 
 set local role authenticated;
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
-select throws_ok($$select * from public.group_ride_qr_secrets$$, '42501', null, '5: authenticated cannot query group_ride_qr_secrets');
-select throws_ok($$select * from public.group_ride_join_attempt_logs$$, '42501', null, '6: authenticated cannot query group_ride_join_attempt_logs');
-select throws_ok($$select * from public.group_ride_join_requests$$, '42501', null, '7: authenticated cannot select group_ride_join_requests directly');
-select throws_ok($$select * from public.group_ride_friend_invitations$$, '42501', null, '8: authenticated cannot select group_ride_friend_invitations directly');
+select throws_ok($$select * from public.group_ride_join_attempt_logs$$, '42501', null, '5: authenticated cannot query group_ride_join_attempt_logs');
+select throws_ok($$select * from public.group_ride_join_requests$$, '42501', null, '6: authenticated cannot select group_ride_join_requests directly');
+select throws_ok($$select * from public.group_ride_friend_invitations$$, '42501', null, '7: authenticated cannot select group_ride_friend_invitations directly');
 
 -- Temp context table
 set local role postgres;
 create temp table grj_ctx (
   ride_id uuid,
-  qr_v1 text,
-  qr_v2 text,
   req_stranger uuid,
   req_cred uuid,
   inv_2 uuid,
@@ -75,142 +72,106 @@ create temp table grj_ctx (
 grant select, insert, update on table grj_ctx to authenticated;
 insert into grj_ctx (ride_id) values (null);
 
--- 9-14: Group Username & Password creation, normalization, bcrypt hashing, and active uniqueness
+-- 8-14: Group Username & Password creation, normalization, bcrypt hashing, and active uniqueness
 set local role authenticated;
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
 
-select is(public.check_group_username_availability('Coast_Run_01'), true, '9: unused group_username is available');
+select is(public.check_group_username_availability('Coast_Run_01'), true, '8: unused group_username is available');
 
 select throws_ok(
-  $$select * from public.create_group_ride('Bad Pass Run', 'motorcycle', null, null, 'bad_pw_run', '123', true, true, true)$$,
+  $$select * from public.create_group_ride('Bad Pass Run', 'motorcycle', null, null, 'bad_pw_run', '123', true, true)$$,
   '23514', null,
-  '10: password shorter than 6 characters is rejected'
+  '9: password shorter than 6 characters is rejected'
 );
 
 update grj_ctx
 set ride_id = (
   select ride_id
   from public.create_group_ride(
-    'Coastal QR & Cred Run',
+    'Coastal Credentials Run',
     'motorcycle',
     'Point Reyes',
     'Leader approved ride',
     'Coast_Run_01',
     'RidePass!234',
     true,
-    true,
     true
   )
 );
 
 select is(
-  (select group_username || ':' || has_password::text || ':' || qr_active::text || ':' || qr_token_version::text from public.get_group_ride_details((select ride_id from grj_ctx))),
-  'coast_run_01:true:true:1',
-  '11: create_group_ride normalizes group_username, sets password flag, and mints QR v1'
+  (select group_username || ':' || has_password::text || ':' || allow_credential_joining::text || ':' || allow_friend_invitations::text from public.get_group_ride_details((select ride_id from grj_ctx))),
+  'coast_run_01:true:true:true',
+  '10: create_group_ride normalizes group_username and sets credential & friend flags'
 );
 
-select is(public.check_group_username_availability('COAST_RUN_01'), false, '12: active group_username is unavailable');
+select is(public.check_group_username_availability('COAST_RUN_01'), false, '11: active group_username is unavailable');
 
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000021';
 select throws_ok(
-  $$select * from public.create_group_ride('Duplicate Username Run', 'car', null, null, 'COAST_RUN_01', 'AnotherPass!1', true, true, true)$$,
+  $$select * from public.create_group_ride('Duplicate Username Run', 'car', null, null, 'COAST_RUN_01', 'AnotherPass!1', true, true)$$,
   '23505', null,
-  '13: duplicate active group_username is strictly rejected'
+  '12: duplicate active group_username is strictly rejected'
 );
 
 set local role postgres;
 select ok(
   (select group_password_hash is not null and group_password_hash <> 'RidePass!234' and group_password_hash like '$2%' from public.group_rides where id = (select ride_id from grj_ctx)),
-  '14: group password is stored only as a bcrypt hash'
+  '13: group password is stored only as a bcrypt hash'
 );
 
--- 15-21: QR Token Non-Disclosure, Safe Preview, Join Request, and QR Regeneration/Revocation
+-- 14-20: Safe Credential Preview, Non-Auto-Join, Explicit Request, Non-Leader Rejection & Leader Reject
 set local role authenticated;
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000021';
-select throws_ok(
-  $$select * from public.get_group_ride_qr_token((select ride_id from grj_ctx))$$,
-  '42501', null,
-  '15: non-leader cannot read active QR token'
-);
-
-set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
-update grj_ctx
-set qr_v1 = (select qr_token from public.get_group_ride_qr_token((select ride_id from grj_ctx)));
-
-select ok((select qr_v1 like 'grq_%' from grj_ctx), '16: active leader retrieves minted grq_ token');
-
--- Stranger previews ride via QR without auto-joining
-set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000021';
 select is(
-  (select ride_id::text || ':' || group_username || ':' || participant_count::text from public.preview_group_ride_by_qr((select qr_v1 from grj_ctx))),
+  (select ride_id::text || ':' || group_username || ':' || participant_count::text from public.preview_group_ride_by_credentials('coast_run_01', 'RidePass!234')),
   (select ride_id::text || ':coast_run_01:1' from grj_ctx),
-  '17: scanning QR shows safe preview metadata before joining'
+  '14: verifying credentials shows safe preview metadata before joining'
 );
 
 select is(
   public._group_ride_rls_is_active_participant((select ride_id from grj_ctx)),
   false,
-  '18: QR preview alone does NOT auto-join user into group_ride_participants'
+  '15: credential preview alone does NOT auto-join user into group_ride_participants'
 );
 
--- Stranger submits explicit join request via QR
 update grj_ctx
 set req_stranger = (
   select request_id
-  from public.request_join_group_ride((select ride_id from grj_ctx), 'qr', (select qr_v1 from grj_ctx))
+  from public.request_join_group_ride((select ride_id from grj_ctx), 'credentials', 'RidePass!234')
 );
 
 select is(
   (select status || ':' || join_method from public.list_my_group_ride_requests() where request_id = (select req_stranger from grj_ctx)),
-  'pending:qr',
-  '19: request_join_group_ride creates pending QR request for leader approval'
+  'pending:credentials',
+  '16: request_join_group_ride creates pending credentials request for leader approval'
 );
 
--- Stranger cannot self-approve or approve their own request
 select throws_ok(
   $$select * from public.respond_group_ride_join_request((select req_stranger from grj_ctx), 'approve')$$,
   '42501', null,
-  '20: non-leader requester cannot approve join request'
+  '17: non-leader requester cannot approve join request'
 );
 
--- Leader regenerates QR -> v2; stale QR v1 rejected & old pending QR request invalidated
-set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
-update grj_ctx
-set qr_v2 = (select qr_token from public.regenerate_group_ride_qr_token((select ride_id from grj_ctx)));
-
-set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000021';
 select throws_ok(
-  $$select * from public.preview_group_ride_by_qr((select qr_v1 from grj_ctx))$$,
-  'P0002', null,
-  '21: old QR token fails immediately after leader regenerates QR'
-);
-
-select is(
-  (select status from public.list_my_group_ride_requests() where request_id = (select req_stranger from grj_ctx)),
-  'invalidated',
-  '22: regenerating QR invalidates stale pending QR join requests'
-);
-
--- Stranger requests with qr_v2 and leader explicitly rejects it
-update grj_ctx
-set req_stranger = (
-  select request_id
-  from public.request_join_group_ride((select ride_id from grj_ctx), 'qr', (select qr_v2 from grj_ctx))
+  $$select * from public.request_join_group_ride((select ride_id from grj_ctx), 'qr', 'grq_disallowed')$$,
+  '23514', null,
+  '18: legacy qr join method is strictly rejected'
 );
 
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
 select is(
   (select status from public.respond_group_ride_join_request((select req_stranger from grj_ctx), 'reject')),
   'rejected',
-  '23: leader rejects pending QR request cleanly'
+  '19: leader rejects pending credential join request cleanly'
 );
 
--- 24-30: Credential Preview, Rate Limit, Password Rotation & Approval
+-- 20-26: Credential Rate Limit, Password Rotation & Approval
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000022';
 select is(
   (select name from public.preview_group_ride_by_credentials('coast_run_01', 'RidePass!234')),
-  'Coastal QR & Cred Run',
-  '24: valid group_username and group_password return safe ride preview'
+  'Coastal Credentials Run',
+  '20: valid group_username and group_password return safe ride preview'
 );
 
 select throws_ok(
@@ -353,21 +314,6 @@ select throws_ok(
   '39: non-leader rider cannot send Group Ride friend invitations'
 );
 
--- 40-43: Leader QR Revocation & Participant Removal
-set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
-select is(
-  (select qr_active from public.revoke_group_ride_qr_token((select ride_id from grj_ctx))),
-  false,
-  '40: leader revokes QR token cleanly'
-);
-
-set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000021';
-select throws_ok(
-  $$select * from public.preview_group_ride_by_qr((select qr_v2 from grj_ctx))$$,
-  'P0002', null,
-  '41: revoked QR token fails preview lookup'
-);
-
 -- Start ride -> publish sample -> remove Rider 2 -> confirm location privacy revoked immediately
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
 perform * from public.start_group_ride((select ride_id from grj_ctx));
@@ -496,20 +442,20 @@ select is(
   '50: historical group_rides record retains original group_username after release'
 );
 select is(
-  (select count(*)::integer from public.group_ride_qr_secrets where ride_id = (select ride_id from grj_ctx)),
-  0,
-  '51: QR secret row is deleted when ride ends'
+  (select allow_credential_joining from public.update_group_ride_joining_settings((select ride_id from grj_ctx), true, true)),
+  true,
+  '51: joining settings RPC accepts credential and friend toggles cleanly'
 );
 
 set local role authenticated;
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000021';
 select is(
-  (select group_username from public.create_group_ride('Reused Username Ride', 'bicycle', null, null, 'coast_run_01', 'NewRidePass!1', true, true, true)),
+  (select group_username from public.create_group_ride('Reused Username Ride', 'bicycle', null, null, 'coast_run_01', 'NewRidePass!1', true, true)),
   'coast_run_01',
   '52: new ride successfully reclaims released group_username'
 );
 
--- 53-54: Function security hygiene invariants across all Group Ride functions
+-- Function & Schema Security Hygiene Invariants
 set local role postgres;
 select is(
   (
@@ -528,6 +474,24 @@ select is(
 select is(
   (
     select count(*)::integer
+    from information_schema.columns c
+    where c.table_schema = 'public'
+      and c.table_name like 'group_ride%'
+      and c.column_name ilike '%qr%'
+  ) + (
+    select count(*)::integer
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.proname ilike '%group_ride%qr%'
+  ),
+  0,
+  '54: zero QR columns or RPCs remain in Group Ride schema'
+);
+
+select is(
+  (
+    select count(*)::integer
     from pg_proc p
     join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public'
@@ -535,14 +499,13 @@ select is(
       and pg_catalog.pg_get_functiondef(p.oid) ilike '%realtime.send%'
       and (
         pg_catalog.pg_get_functiondef(p.oid) ilike '%invite_token%'
-        or pg_catalog.pg_get_functiondef(p.oid) ilike '%qr_token%'
         or pg_catalog.pg_get_functiondef(p.oid) ilike '%password%'
         or pg_catalog.pg_get_functiondef(p.oid) ilike '%latitude%'
         or pg_catalog.pg_get_functiondef(p.oid) ilike '%longitude%'
       )
   ),
   0,
-  '54: Group Ride realtime broadcast never leaks tokens, passwords, or coordinates'
+  '55: Group Ride realtime broadcast never leaks tokens, passwords, or coordinates'
 );
 
 select * from finish();

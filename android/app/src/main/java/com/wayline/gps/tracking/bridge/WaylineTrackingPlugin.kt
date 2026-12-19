@@ -18,11 +18,18 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.wayline.gps.tracking.db.GroupRideRepository
+import com.wayline.gps.tracking.db.NewGroupRideRecord
 import com.wayline.gps.tracking.db.TrackingRepository
 import com.wayline.gps.tracking.location.AndroidLocationPermissionChecker
 import com.wayline.gps.tracking.location.AndroidLocationSettingsInspector
+import com.wayline.gps.tracking.location.LocationEngineError
+import com.wayline.gps.tracking.location.LocationEngineStartResult
+import com.wayline.gps.tracking.service.GroupRideCredentialStateMachine
+import com.wayline.gps.tracking.service.GroupRideRecoveryCoordinator
+import com.wayline.gps.tracking.service.HttpUrlConnectionGroupRideStatusTransport
 import com.wayline.gps.tracking.service.LiveShareCredentialStateMachine
 import com.wayline.gps.tracking.service.LiveShareStatusSnapshot
+import com.wayline.gps.tracking.service.NativeGroupRideCredentialStore
 import com.wayline.gps.tracking.service.NativeLiveShareCredentialStore
 import com.wayline.gps.tracking.service.NativeLiveShareStatusRegistry
 import com.wayline.gps.tracking.service.SharedPreferencesTrackingConfigStore
@@ -39,6 +46,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -71,10 +79,8 @@ open class WaylineTrackingPlugin : Plugin() {
 
     private var stateObserver: WaylineTrackingStateObserver? = null
     private var permissionLauncher: ActivityResultLauncher<Array<String>>? = null
-    private var cameraPermissionLauncher: ActivityResultLauncher<String>? = null
     private val permissionCallLock = Any()
     private var pendingPermissionCall: PluginCall? = null
-    private var pendingCameraPermissionCall: PluginCall? = null
     private val repositoryLock = Any()
     @Volatile
     private var repositoryOverride: TrackingRepository? = null
@@ -104,11 +110,6 @@ open class WaylineTrackingPlugin : Plugin() {
             ActivityResultContracts.RequestMultiplePermissions()
         ) { results ->
             handlePermissionLauncherResult(results)
-        }
-        cameraPermissionLauncher = bridge.registerForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted ->
-            handleCameraPermissionLauncherResult(granted)
         }
 
         initializeStateObserver(Dispatchers.Main.immediate)
@@ -593,6 +594,22 @@ open class WaylineTrackingPlugin : Plugin() {
             return
         }
         val appContext = context.applicationContext
+        val groupRideAuthSync = NativeGroupRideCredentialStore.syncAuthEnvelope(
+            appContext,
+            supabaseUrl,
+            publishableKey,
+            accessToken,
+            refreshToken
+        )
+        if (groupRideAuthSync.status == GroupRideCredentialStateMachine.UpdateStatus.CLEARED_IDENTITY_CHANGED &&
+            WaylineLocationForegroundService.isServiceStartingOrRunning
+        ) {
+            val stopRideIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                action = WaylineLocationForegroundService.ACTION_STOP_GROUP_RIDE_RECORDING
+                putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+            }
+            runCatching { appContext.startService(stopRideIntent) }
+        }
         val result = NativeLiveShareCredentialStore.updateAuthEnvelopeResult(
             appContext,
             supabaseUrl,
@@ -634,7 +651,7 @@ open class WaylineTrackingPlugin : Plugin() {
             }
             LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.IGNORED_STALE_TOKEN,
             LiveShareCredentialStateMachine.AuthEnvelopeUpdateStatus.IGNORED_NO_TARGETS -> {
-                call.resolve(JSObject().put("updated", false))
+                call.resolve(JSObject().put("updated", groupRideAuthSync.status == GroupRideCredentialStateMachine.UpdateStatus.UPDATED))
             }
         }
     }
@@ -644,6 +661,7 @@ open class WaylineTrackingPlugin : Plugin() {
         val appContext = context.applicationContext
         try {
             NativeLiveShareCredentialStore.clearAll(appContext)
+            NativeGroupRideCredentialStore.clearAll(appContext)
             var notifiedService = false
             if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
                 val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
@@ -889,54 +907,6 @@ open class WaylineTrackingPlugin : Plugin() {
     }
 
     @PluginMethod
-    fun checkCameraPermission(call: PluginCall) {
-        val appContext = context.applicationContext
-        val state = evaluateCameraPermissionState(appContext)
-        call.resolve(JSObject().put("camera", state))
-    }
-
-    @PluginMethod
-    fun requestCameraPermission(call: PluginCall) {
-        val appContext = context.applicationContext
-        if (isPermissionGranted(appContext, Manifest.permission.CAMERA)) {
-            permissionPrefs(appContext).edit().remove(Manifest.permission.CAMERA).apply()
-            call.resolve(JSObject().put("camera", WaylineTrackingBridgeMapper.PERMISSION_STATE_GRANTED))
-            return
-        }
-        val launcher = cameraPermissionLauncher
-        if (launcher == null || activity == null || activity.isFinishing || activity.isDestroyed) {
-            call.reject(
-                "Android activity is unavailable to request camera permission.",
-                WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE
-            )
-            return
-        }
-        synchronized(permissionCallLock) {
-            if (pendingCameraPermissionCall != null) {
-                call.reject(
-                    "Camera permission request is already in progress.",
-                    WaylineTrackingBridgeMapper.ERROR_PERMISSION_REQUEST_IN_PROGRESS
-                )
-                return
-            }
-            pendingCameraPermissionCall = call
-        }
-        try {
-            launcher.launch(Manifest.permission.CAMERA)
-        } catch (failure: Throwable) {
-            synchronized(permissionCallLock) {
-                if (pendingCameraPermissionCall === call) {
-                    pendingCameraPermissionCall = null
-                }
-            }
-            call.reject(
-                failure.message ?: "Failed to launch Android camera permission prompt.",
-                WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE
-            )
-        }
-    }
-
-    @PluginMethod
     fun startGroupRideRecording(call: PluginCall) {
         if (isPluginDestroyed) {
             call.reject("WaylineTracking plugin is no longer active.", WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE)
@@ -953,37 +923,61 @@ open class WaylineTrackingPlugin : Plugin() {
             call.reject("Location permission is required to record Group Ride.", WaylineTrackingBridgeMapper.ERROR_PERMISSION_MISSING)
             return
         }
+
+        val liveCreds = NativeLiveShareCredentialStore.load(appContext)
+        val supabaseUrl = call.getString("supabaseUrl")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: liveCreds?.supabaseUrl.orEmpty()
+        val publishableKey = call.getString("publishableKey")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: liveCreds?.publishableKey.orEmpty()
+        val accessToken = call.getString("accessToken")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: liveCreds?.accessToken.orEmpty()
+        val refreshToken = call.getString("refreshToken")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: liveCreds?.refreshToken.orEmpty()
+        if (supabaseUrl.isNotBlank() && publishableKey.isNotBlank() && accessToken.isNotBlank() && refreshToken.isNotBlank()) {
+            NativeGroupRideCredentialStore.saveActiveRideAuth(
+                context = appContext,
+                supabaseUrl = supabaseUrl,
+                publishableKey = publishableKey,
+                accessToken = accessToken,
+                refreshToken = refreshToken,
+                activeRideId = rideId
+            )
+        }
+
+        val coordinator = getLifecycleCoordinator()
+        val (startToken, startDeferred) = coordinator.registerPendingGroupRideStart()
+        val groupUsername = call.getString("groupUsername")?.trim()
+        val destination = call.getString("destination")?.trim()
+        val transportCategory = call.getString("transportCategory")?.trim()
+        val role = call.getString("role")?.trim()
+        val participantCount = call.getInt("participantCount") ?: 1
+        val participantNamesJson = call.getString("participantNamesJson")
+        val createdAtMs = call.getDouble("createdAtMs")?.toLong() ?: getClockMs().invoke()
+
         try {
             WaylineLocationForegroundService.markServiceStartDispatched(true)
             val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
                 action = WaylineLocationForegroundService.ACTION_START_GROUP_RIDE_RECORDING
                 putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+                putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_START_TOKEN, startToken)
                 putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_ID, rideId)
                 putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_NAME, name)
-                call.getString("groupUsername")?.trim()?.let {
-                    putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_USERNAME, it)
-                }
-                call.getString("destination")?.trim()?.let {
-                    putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_DESTINATION, it)
-                }
-                call.getString("transportCategory")?.trim()?.let {
-                    putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_CATEGORY, it)
-                }
-                call.getString("role")?.trim()?.let {
-                    putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_ROLE, it)
-                }
-                val participantCount = call.getInt("participantCount") ?: 1
+                groupUsername?.let { putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_USERNAME, it) }
+                destination?.let { putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_DESTINATION, it) }
+                transportCategory?.let { putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_CATEGORY, it) }
+                role?.let { putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_ROLE, it) }
                 putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_PARTICIPANT_COUNT, participantCount)
-                call.getString("participantNamesJson")?.let {
-                    putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_PARTICIPANT_NAMES_JSON, it)
-                }
-                val createdAtMs = call.getDouble("createdAtMs")?.toLong() ?: getClockMs().invoke()
+                participantNamesJson?.let { putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_PARTICIPANT_NAMES_JSON, it) }
                 putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_CREATED_AT_MS, createdAtMs)
             }
             ContextCompat.startForegroundService(appContext, serviceIntent)
-            call.resolve(JSObject().put("started", true).put("rideId", rideId))
         } catch (failure: Throwable) {
             WaylineLocationForegroundService.markServiceStartDispatched(false)
+            coordinator.failPendingGroupRideStart(
+                startToken,
+                LocationEngineError.ProviderFailure(failure.message ?: "Failed to start native Group Ride recording.", failure)
+            )
+            NativeGroupRideCredentialStore.clearRide(appContext, rideId)
             val code = if (
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 failure is android.app.ForegroundServiceStartNotAllowedException
@@ -993,6 +987,41 @@ open class WaylineTrackingPlugin : Plugin() {
                 WaylineTrackingBridgeMapper.ERROR_SERVICE_START_FAILED
             }
             call.reject(failure.message ?: "Failed to start native Group Ride recording.", code)
+            return
+        }
+
+        val scope = pluginIoScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO).also { pluginIoScope = it }
+        scope.launch {
+            val result = withTimeoutOrNull(GROUP_RIDE_START_CONFIRMATION_TIMEOUT_MS) {
+                startDeferred.await()
+            }
+            if (isPluginDestroyed) return@launch
+            when (result) {
+                is LocationEngineStartResult.Started -> {
+                    call.resolve(JSObject().put("started", true).put("rideId", rideId))
+                }
+                is LocationEngineStartResult.Rejected -> {
+                    NativeGroupRideCredentialStore.clearRide(appContext, rideId)
+                    val code = when (result.error) {
+                        is LocationEngineError.PermissionDenied -> WaylineTrackingBridgeMapper.ERROR_PERMISSION_MISSING
+                        is LocationEngineError.InvalidConfiguration -> WaylineTrackingBridgeMapper.ERROR_INVALID_START_REQUEST
+                        is LocationEngineError.AlreadyRunning -> WaylineTrackingBridgeMapper.ERROR_SESSION_CONFLICT
+                        is LocationEngineError.LocationServicesDisabled,
+                        is LocationEngineError.ProviderFailure -> WaylineTrackingBridgeMapper.ERROR_LOCATION_ENGINE_FAILURE
+                    }
+                    call.reject(result.error.message, code)
+                }
+                null -> {
+                    coordinator.failPendingGroupRideStart(
+                        startToken,
+                        LocationEngineError.ProviderFailure("Timed out waiting for native Group Ride GPS confirmation.")
+                    )
+                    call.reject(
+                        "Timed out waiting for native Group Ride GPS recording to confirm startup.",
+                        WaylineTrackingBridgeMapper.ERROR_SERVICE_START_FAILED
+                    )
+                }
+            }
         }
     }
 
@@ -1044,6 +1073,7 @@ open class WaylineTrackingPlugin : Plugin() {
     fun stopGroupRideRecording(call: PluginCall) {
         val appContext = context.applicationContext
         val rideId = call.getString("rideId")?.trim()?.takeIf { it.isNotEmpty() }
+        NativeGroupRideCredentialStore.clearRide(appContext, rideId)
         var notifiedService = false
         if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
             val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
@@ -1063,6 +1093,116 @@ open class WaylineTrackingPlugin : Plugin() {
             }
         }
         call.resolve(JSObject().put("stopped", true))
+    }
+
+    @PluginMethod
+    fun reconcileGroupRideRecording(call: PluginCall) {
+        if (isPluginDestroyed) {
+            call.reject("WaylineTracking plugin is no longer active.", WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE)
+            return
+        }
+        val appContext = context.applicationContext
+        val supabaseUrl = call.getString("supabaseUrl")?.trim()?.takeIf { it.isNotEmpty() }
+        val publishableKey = call.getString("publishableKey")?.trim()?.takeIf { it.isNotEmpty() }
+        val accessToken = call.getString("accessToken")?.trim()?.takeIf { it.isNotEmpty() }
+        val refreshToken = call.getString("refreshToken")?.trim()?.takeIf { it.isNotEmpty() }
+        if (accessToken != null && refreshToken != null) {
+            NativeGroupRideCredentialStore.syncAuthEnvelope(
+                appContext,
+                supabaseUrl,
+                publishableKey,
+                accessToken,
+                refreshToken
+            )
+        }
+
+        if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
+            val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                action = WaylineLocationForegroundService.ACTION_RECONCILE_GROUP_RIDE_RECORDING
+                putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+            }
+            runCatching { appContext.startService(serviceIntent) }
+            call.resolve(
+                JSObject()
+                    .put("checked", true)
+                    .put("dispatchedToService", true)
+            )
+            return
+        }
+
+        val scope = pluginIoScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO).also { pluginIoScope = it }
+        val repo = getGroupRideRepository()
+        scope.launch {
+            try {
+                val coordinator = GroupRideRecoveryCoordinator(
+                    repository = repo,
+                    transport = HttpUrlConnectionGroupRideStatusTransport()
+                )
+                val summary = coordinator.reconcileUnfinishedRecords(
+                    loadCredentials = { recordRideId ->
+                        if (supabaseUrl != null && publishableKey != null && accessToken != null && refreshToken != null) {
+                            NativeGroupRideCredentialStore.GroupRideCredentials(
+                                supabaseUrl = supabaseUrl,
+                                publishableKey = publishableKey,
+                                accessToken = accessToken,
+                                refreshToken = refreshToken,
+                                activeRideId = recordRideId
+                            )
+                        } else {
+                            NativeGroupRideCredentialStore.resolveForRide(appContext, recordRideId)
+                        }
+                    },
+                    onTokensRotated = { rotatedAccess, rotatedRefresh ->
+                        NativeGroupRideCredentialStore.syncAuthEnvelope(
+                            appContext,
+                            supabaseUrl = null,
+                            publishableKey = null,
+                            accessToken = rotatedAccess,
+                            refreshToken = rotatedRefresh
+                        )
+                    },
+                    onResumeRide = { record, outcome ->
+                        if (!AndroidLocationPermissionChecker(appContext).hasLocationPermission()) {
+                            false
+                        } else {
+                            val resumeIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                                action = WaylineLocationForegroundService.ACTION_START_GROUP_RIDE_RECORDING
+                                putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+                                putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_ID, record.rideId)
+                                putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_NAME, outcome.name ?: record.name)
+                                record.groupUsername?.let { putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_USERNAME, it) }
+                                record.destination?.let { putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_DESTINATION, it) }
+                                putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_CATEGORY, record.transportCategory)
+                                putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_ROLE, record.role)
+                                putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_PARTICIPANT_COUNT, outcome.participantCount)
+                                putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_PARTICIPANT_NAMES_JSON, record.participantNamesJson)
+                                putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_CREATED_AT_MS, record.createdAt)
+                            }
+                            runCatching {
+                                ContextCompat.startForegroundService(appContext, resumeIntent)
+                            }.isSuccess
+                        }
+                    },
+                    onRideFinalized = { finalizedRideId ->
+                        NativeGroupRideCredentialStore.clearRide(appContext, finalizedRideId)
+                    }
+                )
+                if (isPluginDestroyed) return@launch
+                call.resolve(
+                    JSObject()
+                        .put("checked", true)
+                        .put("inspectedCount", summary.inspectedCount)
+                        .put("resumedCount", summary.resumedRideIds.size)
+                        .put("finalizedCount", summary.finalizedRideIds.size)
+                        .put("pendingRetryCount", summary.pendingRetryRideIds.size)
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                if (isPluginDestroyed) return@launch
+                resolveOrRejectCall(call, WaylineTrackingBridgeMapper.mapReconcileFailure(failure))
+            }
+        }
     }
 
     @PluginMethod
@@ -1162,6 +1302,45 @@ open class WaylineTrackingPlugin : Plugin() {
         if (isPluginDestroyed || context == null) return
         evaluateCurrentPermissionStatus()
         syncEnvironmentToRegistryAndServiceIfNeeded(reconcileServiceIfNeeded = true)
+        reconcileGroupRideOnResume()
+    }
+
+    private fun reconcileGroupRideOnResume() {
+        val appContext = context?.applicationContext ?: return
+        if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
+            val serviceIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                action = WaylineLocationForegroundService.ACTION_RECONCILE_GROUP_RIDE_RECORDING
+                putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+            }
+            runCatching { appContext.startService(serviceIntent) }
+            return
+        }
+        val scope = pluginIoScope ?: return
+        val repo = getGroupRideRepository()
+        scope.launch {
+            runCatching {
+                val coordinator = GroupRideRecoveryCoordinator(
+                    repository = repo,
+                    transport = HttpUrlConnectionGroupRideStatusTransport()
+                )
+                coordinator.reconcileUnfinishedRecords(
+                    loadCredentials = { rideId -> NativeGroupRideCredentialStore.resolveForRide(appContext, rideId) },
+                    onTokensRotated = { rotatedAccess, rotatedRefresh ->
+                        NativeGroupRideCredentialStore.syncAuthEnvelope(
+                            appContext,
+                            supabaseUrl = null,
+                            publishableKey = null,
+                            accessToken = rotatedAccess,
+                            refreshToken = rotatedRefresh
+                        )
+                    },
+                    onResumeRide = { _, _ -> false },
+                    onRideFinalized = { finalizedRideId ->
+                        NativeGroupRideCredentialStore.clearRide(appContext, finalizedRideId)
+                    }
+                )
+            }
+        }
     }
 
     override fun handleOnDestroy() {
@@ -1169,18 +1348,9 @@ open class WaylineTrackingPlugin : Plugin() {
         val orphanedCall = synchronized(permissionCallLock) {
             pendingPermissionCall.also { pendingPermissionCall = null }
         }
-        val orphanedCameraCall = synchronized(permissionCallLock) {
-            pendingCameraPermissionCall.also { pendingCameraPermissionCall = null }
-        }
         if (orphanedCall != null) {
             orphanedCall.reject(
                 "Plugin destroyed before permission request completed.",
-                WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE
-            )
-        }
-        if (orphanedCameraCall != null) {
-            orphanedCameraCall.reject(
-                "Plugin destroyed before camera permission request completed.",
                 WaylineTrackingBridgeMapper.ERROR_UNAVAILABLE
             )
         }
@@ -1193,48 +1363,7 @@ open class WaylineTrackingPlugin : Plugin() {
         pluginIoScope?.cancel()
         pluginIoScope = null
         permissionLauncher = null
-        cameraPermissionLauncher = null
         super.handleOnDestroy()
-    }
-
-    private fun evaluateCameraPermissionState(appContext: Context): String {
-        val granted = isPermissionGranted(appContext, Manifest.permission.CAMERA)
-        if (granted) {
-            permissionPrefs(appContext).edit().remove(Manifest.permission.CAMERA).apply()
-            return WaylineTrackingBridgeMapper.PERMISSION_STATE_GRANTED
-        }
-        val currentActivity = activity
-        val rationale = currentActivity != null &&
-            ActivityCompat.shouldShowRequestPermissionRationale(currentActivity, Manifest.permission.CAMERA)
-        return WaylineTrackingBridgeMapper.resolveRuntimePermissionState(
-            granted = false,
-            shouldShowRationale = rationale,
-            cachedDenialState = permissionPrefs(appContext).getString(Manifest.permission.CAMERA, null)
-        )
-    }
-
-    private fun handleCameraPermissionLauncherResult(granted: Boolean) {
-        val activeCall = synchronized(permissionCallLock) {
-            pendingCameraPermissionCall.also { pendingCameraPermissionCall = null }
-        } ?: return
-        val appContext = context.applicationContext
-        val editor = permissionPrefs(appContext).edit()
-        if (granted) {
-            editor.remove(Manifest.permission.CAMERA)
-        } else {
-            val currentActivity = activity
-            val rationale = currentActivity != null &&
-                ActivityCompat.shouldShowRequestPermissionRationale(currentActivity, Manifest.permission.CAMERA)
-            val cached = if (rationale) {
-                WaylineTrackingBridgeMapper.PERMISSION_STATE_PROMPT_WITH_RATIONALE
-            } else {
-                WaylineTrackingBridgeMapper.PERMISSION_STATE_DENIED
-            }
-            editor.putString(Manifest.permission.CAMERA, cached)
-        }
-        editor.apply()
-        val state = evaluateCameraPermissionState(appContext)
-        activeCall.resolve(JSObject().put("camera", state))
     }
 
     private fun handlePermissionLauncherResult(results: Map<String, Boolean>) {
@@ -1480,6 +1609,7 @@ open class WaylineTrackingPlugin : Plugin() {
 
     companion object {
         private const val PREFS_NAME = "wayline_tracking_permission_prefs"
+        private const val GROUP_RIDE_START_CONFIRMATION_TIMEOUT_MS = 8_000L
     }
 }
 

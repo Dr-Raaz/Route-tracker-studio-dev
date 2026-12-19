@@ -105,7 +105,8 @@ test('GroupRideDashboardScreen renders Create Ride, Join Ride, Active Rides, Rec
   assert.ok(emptyHtml.includes('No active group rides'));
   assert.ok(emptyHtml.includes('No completed group rides yet'));
   assert.ok(!/invitation-only/i.test(emptyHtml));
-  assert.ok(emptyHtml.includes('Invites, QR scan'));
+  assert.ok(emptyHtml.includes('Friend invites &amp; group credentials'));
+  assert.ok(!/\bqr\b/i.test(emptyHtml));
 
   const recentRide: CompletedGroupRideSummary = {
     id: 'completed-1',
@@ -155,12 +156,13 @@ test('CreateRideScreen renders all 4 transport categories, 20-rider limit, restr
   assert.ok(html.includes('data-testid="transport-option-walking"'));
   assert.ok(html.includes('20 (including leader)'));
   assert.ok(html.includes('Restricted (Leader-approved)'));
-  assert.ok(html.includes('data-testid="create-ride-allow-qr"'));
+  assert.ok(!html.includes('data-testid="create-ride-allow-qr"'));
   assert.ok(html.includes('data-testid="create-ride-allow-credentials"'));
   assert.ok(html.includes('data-testid="create-ride-allow-friends"'));
   assert.ok(html.includes('data-testid="create-ride-group-username-input"'));
   assert.ok(html.includes('data-testid="create-ride-group-password-input"'));
   assert.ok(!/invitation-only/i.test(html));
+  assert.ok(!/\bqr\b/i.test(html));
   assert.ok(html.includes('Alex Rider (Automatic)'));
   assert.ok(html.includes('data-testid="create-ride-cancel-btn"'));
   assert.ok(html.includes('data-testid="create-ride-submit-btn"'));
@@ -179,7 +181,7 @@ test('CreateRideScreen renders all 4 transport categories, 20-rider limit, restr
   assert.ok(signedOutCreateHtml.includes('data-testid="create-ride-open-profile-btn"'));
 });
 
-test('JoinRideScreen renders Invites, Scan QR, and Credentials tabs without invitation links', () => {
+test('JoinRideScreen renders Friend Invites and Group Credentials tabs without QR or invitation links', () => {
   const signedOutHtml = renderToStaticMarkup(
     React.createElement(JoinRideScreen, {
       auth: signedOutAuth,
@@ -192,9 +194,10 @@ test('JoinRideScreen renders Invites, Scan QR, and Credentials tabs without invi
   assert.ok(signedOutHtml.includes('data-testid="join-ride-auth-permission-state"'));
   assert.ok(signedOutHtml.includes('data-testid="join-ride-open-profile-btn"'));
   assert.ok(signedOutHtml.includes('data-testid="join-tab-invites"'));
-  assert.ok(signedOutHtml.includes('data-testid="join-tab-qr"'));
+  assert.ok(!signedOutHtml.includes('data-testid="join-tab-qr"'));
   assert.ok(signedOutHtml.includes('data-testid="join-tab-credentials"'));
   assert.ok(!signedOutHtml.includes('data-testid="join-mode-link-tab"'));
+  assert.ok(!/\bqr\b/i.test(signedOutHtml));
 
   const signedInHtml = renderToStaticMarkup(
     React.createElement(JoinRideScreen, {
@@ -203,7 +206,9 @@ test('JoinRideScreen renders Invites, Scan QR, and Credentials tabs without invi
     })
   );
   assert.ok(!signedInHtml.includes('data-testid="join-ride-auth-permission-state"'));
-  assert.ok(signedInHtml.includes('data-testid="join-tab-qr"'));
+  assert.ok(!signedInHtml.includes('data-testid="join-tab-qr"'));
+  assert.ok(signedInHtml.includes('data-testid="join-tab-invites"'));
+  assert.ok(signedInHtml.includes('data-testid="join-tab-credentials"'));
 });
 
 test('RideLobbyScreen renders participants, Sweep assignment, leadership transfer, and Start/Leave controls with no invitation controls', () => {
@@ -319,6 +324,22 @@ test('GroupRideMapScreen renders dedicated map screen with Follow button, Partic
   assert.ok(html.includes('data-testid="group-ride-alert-sos-btn"'));
   assert.ok(html.includes('data-testid="group-ride-end-btn"'));
   assert.ok(html.includes('End Ride'));
+
+  const errorHtml = renderToStaticMarkup(
+    React.createElement(GroupRideMapScreen, {
+      ride: lobby,
+      currentUserId: 'user-leader-1',
+      theme: 'light',
+      localRecordingActive: false,
+      recordingError: 'Location permission required.',
+      onRetryRecording: () => undefined,
+      onBack: () => undefined,
+      onEndRide: () => undefined,
+    })
+  );
+  assert.ok(errorHtml.includes('data-testid="group-ride-local-recording-error"'));
+  assert.ok(errorHtml.includes('data-testid="group-ride-local-recording-retry-btn"'));
+  assert.ok(!errorHtml.includes('data-testid="group-ride-local-recording-status"'));
 });
 
 test('Discover and Group Ride files use ChaTrack branding and have no leftover QR or invite-link code', () => {
@@ -334,6 +355,6 @@ test('Discover and Group Ride files use ChaTrack branding and have no leftover Q
   for (const relPath of checkedFiles) {
     const src = fs.readFileSync(path.join(process.cwd(), relPath), 'utf8');
     assert.doesNotMatch(src, /Wayline|Route Tracker|Safety Check-In/);
-    assert.doesNotMatch(src, /BarcodeDetector|grInvite|invitation-only/i);
+    assert.doesNotMatch(src, /BarcodeDetector|grInvite|invitation-only|jsqr|\bqr\b|allow-qr|tab-qr/i);
   }
 });

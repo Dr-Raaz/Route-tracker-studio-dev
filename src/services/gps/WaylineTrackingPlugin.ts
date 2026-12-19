@@ -289,6 +289,26 @@ export interface WaylineStartGroupRideRecordingOptions {
   participantCount?: number;
   participantNamesJson?: string;
   createdAtMs?: number;
+  supabaseUrl?: string;
+  publishableKey?: string;
+  accessToken?: string;
+  refreshToken?: string;
+}
+
+export interface WaylineReconcileGroupRideRecordingOptions {
+  supabaseUrl?: string;
+  publishableKey?: string;
+  accessToken?: string;
+  refreshToken?: string;
+}
+
+export interface WaylineReconcileGroupRideRecordingResult {
+  checked: boolean;
+  dispatchedToService?: boolean;
+  inspectedCount?: number;
+  resumedCount?: number;
+  finalizedCount?: number;
+  pendingRetryCount?: number;
 }
 
 export interface WaylineUpdateGroupRideRecordingMetadataOptions {
@@ -338,8 +358,6 @@ export interface WaylineGetGroupRideSamplesResult {
 
 export interface WaylineTrackingPluginInterface {
   checkPermissions(): Promise<WaylinePermissionStatus>;
-  checkCameraPermission?(): Promise<{ camera: WaylineRuntimePermissionState }>;
-  requestCameraPermission?(): Promise<{ camera: WaylineRuntimePermissionState }>;
   startGroupRideRecording?(
     options: WaylineStartGroupRideRecordingOptions
   ): Promise<{ started: boolean; rideId: string }>;
@@ -347,6 +365,9 @@ export interface WaylineTrackingPluginInterface {
     options: WaylineUpdateGroupRideRecordingMetadataOptions
   ): Promise<{ updated: boolean }>;
   stopGroupRideRecording?(options?: { rideId?: string }): Promise<{ stopped: boolean }>;
+  reconcileGroupRideRecording?(
+    options?: WaylineReconcileGroupRideRecordingOptions
+  ): Promise<WaylineReconcileGroupRideRecordingResult>;
   getGroupRideRecords?(): Promise<{ count: number; records: WaylinePersistedGroupRideRecord[] }>;
   getGroupRideSamples?(options: {
     rideId: string;

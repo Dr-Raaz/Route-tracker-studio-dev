@@ -1,4 +1,4 @@
--- ChaTrack Group Ride — Complete Joining System, QR Access, Credentials,
+-- ChaTrack Group Ride — Complete Joining System: Group Credentials,
 -- Friend Invitations & Participant Removal
 -- Forward-only migration: never modifies committed migration history.
 -- Preserves Friends, Private Chat, Family Safety, and solo Route Tracker cleanly.
@@ -6,33 +6,22 @@
 create extension if not exists pgcrypto with schema extensions;
 
 -- ============================================================================
--- 1. Extend group_rides with Username, Password Hash, Joining Controls & QR State
+-- 1. Extend group_rides with Username, Password Hash & Joining Controls
 -- ============================================================================
 
 alter table public.group_rides
   add column if not exists group_username text,
   add column if not exists group_password_hash text,
   add column if not exists password_updated_at timestamptz,
-  add column if not exists allow_qr_joining boolean not null default true,
   add column if not exists allow_credential_joining boolean not null default true,
-  add column if not exists allow_friend_invitations boolean not null default true,
-  add column if not exists qr_token_hash text,
-  add column if not exists qr_token_version integer not null default 0,
-  add column if not exists qr_token_updated_at timestamptz,
-  add column if not exists qr_token_revoked_at timestamptz;
+  add column if not exists allow_friend_invitations boolean not null default true;
 
 alter table public.group_rides
-  drop constraint if exists group_rides_group_username_format,
-  drop constraint if exists group_rides_qr_token_version_valid,
-  drop constraint if exists group_rides_qr_hash_format;
+  drop constraint if exists group_rides_group_username_format;
 
 alter table public.group_rides
   add constraint group_rides_group_username_format
-    check (group_username is null or (group_username collate "C") ~ '^[a-z0-9_]{3,32}$'),
-  add constraint group_rides_qr_token_version_valid
-    check (qr_token_version >= 0),
-  add constraint group_rides_qr_hash_format
-    check (qr_token_hash is null or qr_token_hash ~ '^[0-9a-f]{64}$');
+    check (group_username is null or (group_username collate "C") ~ '^[a-z0-9_]{3,32}$');
 
 -- Unique ONLY while a ride is lobby or active; ended (completed/cancelled) rides
 -- release their group_username automatically for reuse while preserving history.
@@ -40,32 +29,9 @@ create unique index if not exists group_rides_active_username_unique
   on public.group_rides ((pg_catalog.lower(group_username collate "C")))
   where group_username is not null and status in ('lobby', 'active');
 
-create unique index if not exists group_rides_qr_token_hash_unique
-  on public.group_rides (qr_token_hash)
-  where qr_token_hash is not null;
-
 -- ============================================================================
--- 2. Private Locked-Down Tables for Active QR Secrets & Rate-Limit Logs
+-- 2. Private Locked-Down Table for Rate-Limit Attempt Logs
 -- ============================================================================
-
-create table if not exists public.group_ride_qr_secrets (
-  ride_id uuid primary key references public.group_rides (id) on delete cascade,
-  qr_token text not null,
-  token_version integer not null,
-  updated_at timestamptz not null default pg_catalog.clock_timestamp(),
-  constraint group_ride_qr_secrets_token_format
-    check (pg_catalog.char_length(qr_token) between 24 and 128)
-);
-
-alter table public.group_ride_qr_secrets enable row level security;
-revoke all on table public.group_ride_qr_secrets from public, anon, authenticated;
-
-drop policy if exists group_ride_qr_secrets_deny_all on public.group_ride_qr_secrets;
-create policy group_ride_qr_secrets_deny_all
-  on public.group_ride_qr_secrets
-  for select
-  to authenticated
-  using (false);
 
 create table if not exists public.group_ride_join_attempt_logs (
   id bigint generated always as identity primary key,
@@ -75,7 +41,7 @@ create table if not exists public.group_ride_join_attempt_logs (
   succeeded boolean not null,
   created_at timestamptz not null default pg_catalog.clock_timestamp(),
   constraint group_ride_join_attempt_kind_valid
-    check (attempt_kind in ('credentials_preview', 'credentials_request', 'qr_preview', 'qr_request'))
+    check (attempt_kind in ('credentials_preview', 'credentials_request'))
 );
 
 create index if not exists group_ride_join_attempt_logs_caller_idx
@@ -102,13 +68,12 @@ create table if not exists public.group_ride_join_requests (
   join_method text not null,
   status text not null default 'pending',
   credential_version timestamptz,
-  qr_token_version integer,
   reviewed_by uuid references public.profiles (user_id) on delete set null,
   reviewed_at timestamptz,
   created_at timestamptz not null default pg_catalog.clock_timestamp(),
   updated_at timestamptz not null default pg_catalog.clock_timestamp(),
   constraint group_ride_join_requests_method_valid
-    check (join_method in ('qr', 'credentials')),
+    check (join_method in ('credentials')),
   constraint group_ride_join_requests_status_valid
     check (status in ('pending', 'approved', 'rejected', 'cancelled', 'invalidated'))
 );
@@ -192,7 +157,7 @@ create policy group_ride_friend_invitations_select_policy
     )
   );
 
--- Extend event check constraint for joining, credential, QR, and invitation events.
+-- Extend event check constraint for joining, credential, and invitation events.
 alter table public.group_ride_events
   drop constraint if exists group_ride_events_type_valid;
 
@@ -211,8 +176,6 @@ alter table public.group_ride_events
       'sweep_changed',
       'settings_updated',
       'password_changed',
-      'qr_regenerated',
-      'qr_revoked',
       'join_requested',
       'join_approved',
       'join_rejected',
@@ -231,21 +194,6 @@ alter table public.group_ride_events
 -- ============================================================================
 -- 4. Private Security Helpers (search_path = '', non-colliding names)
 -- ============================================================================
-
-create or replace function public._group_ride_hash_qr_token(p_value text)
-returns text
-language sql
-immutable
-security definer
-set search_path = ''
-as $$
-  select pg_catalog.encode(
-    pg_catalog.sha256(pg_catalog.convert_to(p_value, 'UTF8')),
-    'hex'
-  );
-$$;
-
-revoke all on function public._group_ride_hash_qr_token(text) from public, anon, authenticated;
 
 create or replace function public._group_ride_normalize_username(p_raw text)
 returns text
@@ -312,50 +260,6 @@ as $$
 $$;
 
 revoke all on function public._group_ride_verify_password(text, text) from public, anon, authenticated;
-
-create or replace function public._group_ride_mint_qr_secret(
-  p_ride_id uuid,
-  p_now timestamptz
-)
-returns table (
-  qr_token text,
-  qr_token_version integer
-)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_raw_token text;
-  v_token_hash text;
-  v_next_version integer;
-begin
-  v_raw_token := 'grq_' || pg_catalog.encode(extensions.gen_random_bytes(24), 'hex');
-  v_token_hash := public._group_ride_hash_qr_token(v_raw_token);
-
-  update public.group_rides as gr
-  set
-    qr_token_hash = v_token_hash,
-    qr_token_version = coalesce(gr.qr_token_version, 0) + 1,
-    qr_token_updated_at = p_now,
-    qr_token_revoked_at = null,
-    updated_at = p_now
-  where gr.id = p_ride_id
-  returning gr.qr_token_version into v_next_version;
-
-  insert into public.group_ride_qr_secrets (ride_id, qr_token, token_version, updated_at)
-  values (p_ride_id, v_raw_token, v_next_version, p_now)
-  on conflict (ride_id) do update
-  set
-    qr_token = excluded.qr_token,
-    token_version = excluded.token_version,
-    updated_at = excluded.updated_at;
-
-  return query select v_raw_token, v_next_version;
-end;
-$$;
-
-revoke all on function public._group_ride_mint_qr_secret(uuid, timestamptz) from public, anon, authenticated;
 
 create or replace function public._group_ride_check_join_rate_limit(
   p_caller_id uuid,
@@ -445,7 +349,6 @@ create or replace function public.create_group_ride(
   p_description text default null,
   p_group_username text default null,
   p_group_password text default null,
-  p_allow_qr_joining boolean default true,
   p_allow_credential_joining boolean default null,
   p_allow_friend_invitations boolean default true
 )
@@ -463,11 +366,8 @@ returns table (
   sweep_user_id uuid,
   group_username text,
   has_password boolean,
-  allow_qr_joining boolean,
   allow_credential_joining boolean,
   allow_friend_invitations boolean,
-  qr_active boolean,
-  qr_token_version integer,
   pending_join_request_count integer,
   pending_friend_invite_count integer,
   created_at timestamptz,
@@ -490,7 +390,6 @@ declare
   v_username text;
   v_password_hash text;
   v_password_updated_at timestamptz;
-  v_allow_qr boolean := coalesce(p_allow_qr_joining, true);
   v_allow_credentials boolean;
   v_allow_friends boolean := coalesce(p_allow_friend_invitations, true);
   v_ride public.group_rides%rowtype;
@@ -579,7 +478,6 @@ begin
     group_username,
     group_password_hash,
     password_updated_at,
-    allow_qr_joining,
     allow_credential_joining,
     allow_friend_invitations,
     created_at,
@@ -599,18 +497,12 @@ begin
     v_username,
     v_password_hash,
     v_password_updated_at,
-    v_allow_qr,
     v_allow_credentials,
     v_allow_friends,
     v_now,
     v_now
   )
   returning * into v_ride;
-
-  if v_allow_qr then
-    perform * from public._group_ride_mint_qr_secret(v_ride.id, v_now);
-    select * into v_ride from public.group_rides where id = v_ride.id;
-  end if;
 
   insert into public.group_ride_participants (
     ride_id,
@@ -650,7 +542,6 @@ begin
     'ride_created',
     pg_catalog.jsonb_build_object(
       'transport_category', v_ride.transport_category,
-      'allow_qr_joining', v_allow_qr,
       'allow_credential_joining', v_allow_credentials,
       'allow_friend_invitations', v_allow_friends
     ),
@@ -674,11 +565,8 @@ begin
     v_ride.sweep_user_id,
     v_ride.group_username,
     (v_ride.group_password_hash is not null),
-    v_ride.allow_qr_joining,
     v_ride.allow_credential_joining,
     v_ride.allow_friend_invitations,
-    (v_ride.allow_qr_joining and v_ride.qr_token_hash is not null and v_ride.qr_token_revoked_at is null),
-    v_ride.qr_token_version,
     0,
     0,
     v_ride.created_at,
@@ -690,8 +578,8 @@ begin
 end;
 $$;
 
-revoke all on function public.create_group_ride(text, text, text, text, text, text, boolean, boolean, boolean) from public, anon;
-grant execute on function public.create_group_ride(text, text, text, text, text, text, boolean, boolean, boolean) to authenticated;
+revoke all on function public.create_group_ride(text, text, text, text, text, text, boolean, boolean) from public, anon;
+grant execute on function public.create_group_ride(text, text, text, text, text, text, boolean, boolean) to authenticated;
 
 drop function if exists public.list_my_group_rides();
 create or replace function public.list_my_group_rides()
@@ -709,11 +597,8 @@ returns table (
   sweep_user_id uuid,
   group_username text,
   has_password boolean,
-  allow_qr_joining boolean,
   allow_credential_joining boolean,
   allow_friend_invitations boolean,
-  qr_active boolean,
-  qr_token_version integer,
   pending_join_request_count integer,
   pending_friend_invite_count integer,
   created_at timestamptz,
@@ -747,11 +632,8 @@ begin
     gr.sweep_user_id,
     gr.group_username,
     (gr.group_password_hash is not null),
-    gr.allow_qr_joining,
     gr.allow_credential_joining,
     gr.allow_friend_invitations,
-    (gr.allow_qr_joining and gr.qr_token_hash is not null and gr.qr_token_revoked_at is null),
-    gr.qr_token_version,
     case
       when gr.leader_user_id = v_caller_id then (
         select count(*)::integer
@@ -805,11 +687,8 @@ returns table (
   sweep_user_id uuid,
   group_username text,
   has_password boolean,
-  allow_qr_joining boolean,
   allow_credential_joining boolean,
   allow_friend_invitations boolean,
-  qr_active boolean,
-  qr_token_version integer,
   pending_join_request_count integer,
   pending_friend_invite_count integer,
   created_at timestamptz,
@@ -852,11 +731,8 @@ begin
     gr.sweep_user_id,
     gr.group_username,
     (gr.group_password_hash is not null),
-    gr.allow_qr_joining,
     gr.allow_credential_joining,
     gr.allow_friend_invitations,
-    (gr.allow_qr_joining and gr.qr_token_hash is not null and gr.qr_token_revoked_at is null),
-    gr.qr_token_version,
     case
       when gr.leader_user_id = v_caller_id then (
         select count(*)::integer
@@ -887,7 +763,7 @@ $$;
 revoke all on function public.get_group_ride_details(uuid) from public, anon;
 grant execute on function public.get_group_ride_details(uuid) to authenticated;
 
--- Update end_group_ride and leave_group_ride to clean up QR secrets and pending
+-- Update end_group_ride and leave_group_ride to clean up pending
 -- requests/invites when a ride closes, freeing active group_username immediately.
 create or replace function public.end_group_ride(
   p_ride_id uuid
@@ -963,13 +839,9 @@ begin
   set
     status = v_next_status,
     ended_at = v_now,
-    qr_token_hash = null,
-    qr_token_revoked_at = coalesce(qr_token_revoked_at, v_now),
     updated_at = v_now
   where id = v_ride.id
   returning * into v_ride;
-
-  delete from public.group_ride_qr_secrets where ride_id = v_ride.id;
 
   update public.group_ride_join_requests
   set status = 'invalidated', updated_at = v_now
@@ -1132,13 +1004,9 @@ begin
     set
       status = case when status = 'active' then 'completed' else 'cancelled' end,
       ended_at = v_now,
-      qr_token_hash = null,
-      qr_token_revoked_at = coalesce(qr_token_revoked_at, v_now),
       updated_at = v_now
     where id = v_ride.id
     returning * into v_ride;
-
-    delete from public.group_ride_qr_secrets where ride_id = v_ride.id;
 
     update public.group_ride_join_requests
     set status = 'invalidated', updated_at = v_now
@@ -1175,7 +1043,7 @@ revoke all on function public.leave_group_ride(uuid) from public, anon;
 grant execute on function public.leave_group_ride(uuid) to authenticated;
 
 -- ============================================================================
--- 6. Username Availability & Leader Credential / Settings / QR / Removal RPCs
+-- 6. Username Availability & Leader Credential / Settings / Removal RPCs
 -- ============================================================================
 
 create or replace function public.check_group_username_availability(
@@ -1207,17 +1075,13 @@ grant execute on function public.check_group_username_availability(text) to auth
 
 create or replace function public.update_group_ride_joining_settings(
   p_ride_id uuid,
-  p_allow_qr_joining boolean,
   p_allow_credential_joining boolean,
   p_allow_friend_invitations boolean
 )
 returns table (
   ride_id uuid,
-  allow_qr_joining boolean,
   allow_credential_joining boolean,
   allow_friend_invitations boolean,
-  qr_active boolean,
-  qr_token_version integer,
   updated_at timestamptz,
   event_id uuid
 )
@@ -1268,17 +1132,11 @@ begin
 
   update public.group_rides as gr
   set
-    allow_qr_joining = coalesce(p_allow_qr_joining, gr.allow_qr_joining),
     allow_credential_joining = coalesce(p_allow_credential_joining, gr.allow_credential_joining),
     allow_friend_invitations = coalesce(p_allow_friend_invitations, gr.allow_friend_invitations),
     updated_at = v_now
   where gr.id = v_ride.id
   returning gr.* into v_ride;
-
-  if v_ride.allow_qr_joining and (v_ride.qr_token_hash is null or v_ride.qr_token_revoked_at is not null) then
-    perform * from public._group_ride_mint_qr_secret(v_ride.id, v_now);
-    select * into v_ride from public.group_rides where id = v_ride.id;
-  end if;
 
   insert into public.group_ride_events (
     ride_id, actor_user_id, event_type, metadata, created_at
@@ -1288,7 +1146,6 @@ begin
     v_caller_id,
     'settings_updated',
     pg_catalog.jsonb_build_object(
-      'allow_qr_joining', v_ride.allow_qr_joining,
       'allow_credential_joining', v_ride.allow_credential_joining,
       'allow_friend_invitations', v_ride.allow_friend_invitations
     ),
@@ -1301,18 +1158,15 @@ begin
   return query
   select
     v_ride.id,
-    v_ride.allow_qr_joining,
     v_ride.allow_credential_joining,
     v_ride.allow_friend_invitations,
-    (v_ride.allow_qr_joining and v_ride.qr_token_hash is not null and v_ride.qr_token_revoked_at is null),
-    v_ride.qr_token_version,
     v_ride.updated_at,
     v_event_id;
 end;
 $$;
 
-revoke all on function public.update_group_ride_joining_settings(uuid, boolean, boolean, boolean) from public, anon;
-grant execute on function public.update_group_ride_joining_settings(uuid, boolean, boolean, boolean) to authenticated;
+revoke all on function public.update_group_ride_joining_settings(uuid, boolean, boolean) from public, anon;
+grant execute on function public.update_group_ride_joining_settings(uuid, boolean, boolean) to authenticated;
 
 create or replace function public.update_group_ride_credentials(
   p_ride_id uuid,
@@ -1455,257 +1309,6 @@ $$;
 revoke all on function public.update_group_ride_credentials(uuid, text, text) from public, anon;
 grant execute on function public.update_group_ride_credentials(uuid, text, text) to authenticated;
 
-create or replace function public.get_group_ride_qr_token(
-  p_ride_id uuid
-)
-returns table (
-  ride_id uuid,
-  qr_token text,
-  qr_token_version integer,
-  updated_at timestamptz
-)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_caller_id uuid;
-  v_now timestamptz := pg_catalog.clock_timestamp();
-  v_ride public.group_rides%rowtype;
-  v_secret public.group_ride_qr_secrets%rowtype;
-  v_minted record;
-begin
-  v_caller_id := public._group_ride_assert_verified_user();
-  if p_ride_id is null then
-    raise exception using errcode = '23514', message = 'Ride ID is required.';
-  end if;
-
-  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('group_ride:' || p_ride_id::text));
-
-  select * into v_ride
-  from public.group_rides as gr
-  where gr.id = p_ride_id
-  for update;
-
-  if not found then
-    raise exception using errcode = 'P0002', message = 'Group Ride could not be found.';
-  end if;
-
-  if v_ride.leader_user_id <> v_caller_id or not public._group_ride_is_active_participant(v_ride.id, v_caller_id) then
-    raise exception using
-      errcode = '42501',
-      message = 'Only the active ride leader can display the Group Ride QR code.';
-  end if;
-
-  if v_ride.status not in ('lobby', 'active') then
-    raise exception using
-      errcode = 'P0001',
-      message = 'QR access is unavailable after a ride ends.';
-  end if;
-
-  if not v_ride.allow_qr_joining then
-    raise exception using
-      errcode = 'P0001',
-      message = 'QR joining is currently disabled for this ride. Enable it in Group Details or regenerate a fresh QR code.';
-  end if;
-
-  select * into v_secret
-  from public.group_ride_qr_secrets as s
-  where s.ride_id = v_ride.id;
-
-  if not found
-     or v_ride.qr_token_hash is null
-     or v_ride.qr_token_revoked_at is not null
-     or public._group_ride_hash_qr_token(v_secret.qr_token) <> v_ride.qr_token_hash then
-    select * into v_minted from public._group_ride_mint_qr_secret(v_ride.id, v_now);
-    return query select v_ride.id, v_minted.qr_token, v_minted.qr_token_version, v_now;
-    return;
-  end if;
-
-  return query select v_ride.id, v_secret.qr_token, v_secret.token_version, v_secret.updated_at;
-end;
-$$;
-
-revoke all on function public.get_group_ride_qr_token(uuid) from public, anon;
-grant execute on function public.get_group_ride_qr_token(uuid) to authenticated;
-
-create or replace function public.regenerate_group_ride_qr_token(
-  p_ride_id uuid
-)
-returns table (
-  ride_id uuid,
-  qr_token text,
-  qr_token_version integer,
-  updated_at timestamptz,
-  event_id uuid
-)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_caller_id uuid;
-  v_now timestamptz := pg_catalog.clock_timestamp();
-  v_ride public.group_rides%rowtype;
-  v_minted record;
-  v_affected_requesters uuid[];
-  v_event_id uuid;
-begin
-  v_caller_id := public._group_ride_assert_verified_user();
-  if p_ride_id is null then
-    raise exception using errcode = '23514', message = 'Ride ID is required.';
-  end if;
-
-  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('group_ride:' || p_ride_id::text));
-
-  select * into v_ride
-  from public.group_rides as gr
-  where gr.id = p_ride_id
-  for update;
-
-  if not found then
-    raise exception using errcode = 'P0002', message = 'Group Ride could not be found.';
-  end if;
-
-  if v_ride.leader_user_id <> v_caller_id or not public._group_ride_is_active_participant(v_ride.id, v_caller_id) then
-    raise exception using
-      errcode = '42501',
-      message = 'Only the active ride leader can regenerate the Group Ride QR code.';
-  end if;
-
-  if v_ride.status not in ('lobby', 'active') then
-    raise exception using
-      errcode = 'P0001',
-      message = 'Cannot regenerate QR access after a ride ends.';
-  end if;
-
-  select coalesce(pg_catalog.array_agg(jr.requester_user_id), array[]::uuid[])
-  into v_affected_requesters
-  from public.group_ride_join_requests as jr
-  where jr.ride_id = v_ride.id
-    and jr.status = 'pending'
-    and jr.join_method = 'qr';
-
-  update public.group_ride_join_requests
-  set status = 'invalidated', reviewed_by = v_caller_id, reviewed_at = v_now, updated_at = v_now
-  where ride_id = v_ride.id
-    and status = 'pending'
-    and join_method = 'qr';
-
-  update public.group_rides
-  set allow_qr_joining = true, updated_at = v_now
-  where id = v_ride.id;
-
-  select * into v_minted from public._group_ride_mint_qr_secret(v_ride.id, v_now);
-
-  insert into public.group_ride_events (
-    ride_id, actor_user_id, event_type, metadata, created_at
-  )
-  values (
-    v_ride.id, v_caller_id, 'qr_regenerated',
-    pg_catalog.jsonb_build_object('qr_token_version', v_minted.qr_token_version),
-    v_now
-  )
-  returning id into v_event_id;
-
-  perform public._group_ride_emit_invalidation('ride_updated', v_ride.id, v_affected_requesters);
-
-  return query select v_ride.id, v_minted.qr_token, v_minted.qr_token_version, v_now, v_event_id;
-end;
-$$;
-
-revoke all on function public.regenerate_group_ride_qr_token(uuid) from public, anon;
-grant execute on function public.regenerate_group_ride_qr_token(uuid) to authenticated;
-
-create or replace function public.revoke_group_ride_qr_token(
-  p_ride_id uuid
-)
-returns table (
-  ride_id uuid,
-  qr_active boolean,
-  revoked_at timestamptz,
-  event_id uuid
-)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_caller_id uuid;
-  v_now timestamptz := pg_catalog.clock_timestamp();
-  v_ride public.group_rides%rowtype;
-  v_affected_requesters uuid[];
-  v_event_id uuid;
-begin
-  v_caller_id := public._group_ride_assert_verified_user();
-  if p_ride_id is null then
-    raise exception using errcode = '23514', message = 'Ride ID is required.';
-  end if;
-
-  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('group_ride:' || p_ride_id::text));
-
-  select * into v_ride
-  from public.group_rides as gr
-  where gr.id = p_ride_id
-  for update;
-
-  if not found then
-    raise exception using errcode = 'P0002', message = 'Group Ride could not be found.';
-  end if;
-
-  if v_ride.leader_user_id <> v_caller_id or not public._group_ride_is_active_participant(v_ride.id, v_caller_id) then
-    raise exception using
-      errcode = '42501',
-      message = 'Only the active ride leader can revoke the Group Ride QR code.';
-  end if;
-
-  if v_ride.status not in ('lobby', 'active') then
-    raise exception using
-      errcode = 'P0001',
-      message = 'Cannot revoke QR access after a ride ends.';
-  end if;
-
-  select coalesce(pg_catalog.array_agg(jr.requester_user_id), array[]::uuid[])
-  into v_affected_requesters
-  from public.group_ride_join_requests as jr
-  where jr.ride_id = v_ride.id
-    and jr.status = 'pending'
-    and jr.join_method = 'qr';
-
-  update public.group_ride_join_requests
-  set status = 'invalidated', reviewed_by = v_caller_id, reviewed_at = v_now, updated_at = v_now
-  where ride_id = v_ride.id
-    and status = 'pending'
-    and join_method = 'qr';
-
-  delete from public.group_ride_qr_secrets where ride_id = v_ride.id;
-
-  update public.group_rides as gr
-  set
-    allow_qr_joining = false,
-    qr_token_hash = null,
-    qr_token_revoked_at = v_now,
-    updated_at = v_now
-  where gr.id = v_ride.id
-  returning gr.* into v_ride;
-
-  insert into public.group_ride_events (
-    ride_id, actor_user_id, event_type, metadata, created_at
-  )
-  values (
-    v_ride.id, v_caller_id, 'qr_revoked', '{}'::jsonb, v_now
-  )
-  returning id into v_event_id;
-
-  perform public._group_ride_emit_invalidation('ride_updated', v_ride.id, v_affected_requesters);
-
-  return query select v_ride.id, false, v_now, v_event_id;
-end;
-$$;
-
-revoke all on function public.revoke_group_ride_qr_token(uuid) from public, anon;
-grant execute on function public.revoke_group_ride_qr_token(uuid) to authenticated;
-
 create or replace function public.remove_group_ride_participant(
   p_ride_id uuid,
   p_target_user_id uuid
@@ -1809,7 +1412,7 @@ revoke all on function public.remove_group_ride_participant(uuid, uuid) from pub
 grant execute on function public.remove_group_ride_participant(uuid, uuid) to authenticated;
 
 -- ============================================================================
--- 7. QR & Credential Safe Preview + Request to Join + Leader Approval Flow
+-- 7. Credential Safe Preview + Request to Join + Leader Approval Flow
 -- ============================================================================
 
 create or replace function public._group_ride_build_safe_preview(
@@ -1829,7 +1432,6 @@ returns table (
   max_participants integer,
   caller_membership_status text,
   existing_request_status text,
-  allow_qr_joining boolean,
   allow_credential_joining boolean
 )
 language sql
@@ -1866,82 +1468,12 @@ as $$
       order by jr.created_at desc
       limit 1
     ),
-    p_ride.allow_qr_joining,
     p_ride.allow_credential_joining
   from public.profiles as lp
   where lp.user_id = p_ride.leader_user_id;
 $$;
 
 revoke all on function public._group_ride_build_safe_preview(public.group_rides, uuid) from public, anon, authenticated;
-
-create or replace function public.preview_group_ride_by_qr(
-  p_qr_token text
-)
-returns table (
-  ride_id uuid,
-  name text,
-  destination text,
-  transport_category text,
-  status text,
-  group_username text,
-  leader_display_name text,
-  leader_username text,
-  participant_count integer,
-  max_participants integer,
-  caller_membership_status text,
-  existing_request_status text,
-  allow_qr_joining boolean,
-  allow_credential_joining boolean
-)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_caller_id uuid;
-  v_trimmed text;
-  v_token_hash text;
-  v_ride public.group_rides%rowtype;
-begin
-  v_caller_id := public._group_ride_assert_verified_user();
-  perform public._group_ride_check_join_rate_limit(v_caller_id, 'qr_preview');
-
-  v_trimmed := pg_catalog.btrim(coalesce(p_qr_token, ''), E' \t\r\n');
-  if pg_catalog.char_length(v_trimmed) < 16 or pg_catalog.char_length(v_trimmed) > 256 then
-    perform public._group_ride_log_join_attempt(v_caller_id, 'qr_preview', 'short_qr', false);
-    raise exception using errcode = 'P0002', message = 'That Group Ride QR code is invalid or expired.';
-  end if;
-
-  v_token_hash := public._group_ride_hash_qr_token(v_trimmed);
-
-  select * into v_ride
-  from public.group_rides as gr
-  where gr.qr_token_hash = v_token_hash
-  limit 1;
-
-  if not found then
-    perform public._group_ride_log_join_attempt(v_caller_id, 'qr_preview', 'unknown_qr', false);
-    raise exception using errcode = 'P0002', message = 'That Group Ride QR code is invalid, revoked, or expired.';
-  end if;
-
-  if v_ride.status not in ('lobby', 'active') then
-    perform public._group_ride_log_join_attempt(v_caller_id, 'qr_preview', v_ride.id::text, false);
-    raise exception using errcode = 'P0001', message = 'This Group Ride has already ended.';
-  end if;
-
-  if not v_ride.allow_qr_joining or v_ride.qr_token_revoked_at is not null then
-    perform public._group_ride_log_join_attempt(v_caller_id, 'qr_preview', v_ride.id::text, false);
-    raise exception using errcode = 'P0001', message = 'QR joining is currently disabled by the ride leader.';
-  end if;
-
-  perform public._group_ride_log_join_attempt(v_caller_id, 'qr_preview', v_ride.id::text, true);
-
-  return query select * from public._group_ride_build_safe_preview(v_ride, v_caller_id);
-end;
-$$;
-
-revoke all on function public.preview_group_ride_by_qr(text) from public, anon;
-grant execute on function public.preview_group_ride_by_qr(text) to authenticated;
 
 create or replace function public.preview_group_ride_by_credentials(
   p_group_username text,
@@ -1960,7 +1492,6 @@ returns table (
   max_participants integer,
   caller_membership_status text,
   existing_request_status text,
-  allow_qr_joining boolean,
   allow_credential_joining boolean
 )
 language plpgsql
@@ -2031,7 +1562,7 @@ declare
   v_caller_id uuid;
   v_now timestamptz := pg_catalog.clock_timestamp();
   v_ride public.group_rides%rowtype;
-  v_attempt_kind text;
+  v_attempt_kind text := 'credentials_request';
   v_existing_part_status text;
   v_active_count integer;
   v_existing_req public.group_ride_join_requests%rowtype;
@@ -2040,11 +1571,10 @@ declare
 begin
   v_caller_id := public._group_ride_assert_verified_user();
 
-  if p_ride_id is null or p_join_method not in ('qr', 'credentials') then
+  if p_ride_id is null or p_join_method <> 'credentials' then
     raise exception using errcode = '23514', message = 'Invalid Group Ride join request.';
   end if;
 
-  v_attempt_kind := case when p_join_method = 'qr' then 'qr_request' else 'credentials_request' end;
   perform public._group_ride_check_join_rate_limit(v_caller_id, v_attempt_kind);
 
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('group_ride:' || p_ride_id::text));
@@ -2059,20 +1589,10 @@ begin
     raise exception using errcode = 'P0002', message = 'This Group Ride is no longer active.';
   end if;
 
-  if p_join_method = 'qr' then
-    if not v_ride.allow_qr_joining
-       or v_ride.qr_token_revoked_at is not null
-       or v_ride.qr_token_hash is null
-       or public._group_ride_hash_qr_token(pg_catalog.btrim(coalesce(p_secret, ''), E' \t\r\n')) <> v_ride.qr_token_hash then
-      perform public._group_ride_log_join_attempt(v_caller_id, v_attempt_kind, v_ride.id::text, false);
-      raise exception using errcode = '42501', message = 'That Group Ride QR code is invalid or revoked.';
-    end if;
-  else
-    if not v_ride.allow_credential_joining
-       or not public._group_ride_verify_password(p_secret, v_ride.group_password_hash) then
-      perform public._group_ride_log_join_attempt(v_caller_id, v_attempt_kind, v_ride.id::text, false);
-      raise exception using errcode = '42501', message = 'Group credentials are no longer valid.';
-    end if;
+  if not v_ride.allow_credential_joining
+     or not public._group_ride_verify_password(p_secret, v_ride.group_password_hash) then
+    perform public._group_ride_log_join_attempt(v_caller_id, v_attempt_kind, v_ride.id::text, false);
+    raise exception using errcode = '42501', message = 'Group credentials are no longer valid.';
   end if;
 
   perform public._group_ride_log_join_attempt(v_caller_id, v_attempt_kind, v_ride.id::text, true);
@@ -2131,17 +1651,15 @@ begin
     join_method,
     status,
     credential_version,
-    qr_token_version,
     created_at,
     updated_at
   )
   values (
     v_ride.id,
     v_caller_id,
-    p_join_method,
+    'credentials',
     'pending',
-    case when p_join_method = 'credentials' then v_ride.password_updated_at else null end,
-    case when p_join_method = 'qr' then v_ride.qr_token_version else null end,
+    v_ride.password_updated_at,
     v_now,
     v_now
   )
@@ -2308,7 +1826,7 @@ begin
     return;
   end if;
 
-  -- Approve path: re-validate credentials/QR version and participant cap.
+  -- Approve path: re-validate credential version and participant cap.
   if v_req.join_method = 'credentials'
      and v_req.credential_version is distinct from v_ride.password_updated_at then
     update public.group_ride_join_requests
@@ -2317,16 +1835,6 @@ begin
     raise exception using
       errcode = 'P0001',
       message = 'This request used an older group password and was invalidated.';
-  end if;
-
-  if v_req.join_method = 'qr'
-     and (not v_ride.allow_qr_joining or v_req.qr_token_version is distinct from v_ride.qr_token_version) then
-    update public.group_ride_join_requests
-    set status = 'invalidated', reviewed_by = v_caller_id, reviewed_at = v_now, updated_at = v_now
-    where id = v_req.id;
-    raise exception using
-      errcode = 'P0001',
-      message = 'This request used an older or revoked QR code and was invalidated.';
   end if;
 
   select grp.status into v_existing_part_status

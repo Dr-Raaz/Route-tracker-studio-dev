@@ -579,7 +579,6 @@ export default function App() {
             setActiveRoute('group-ride');
           }}
           onOpenProfile={() => setActiveRoute('profile')}
-          onPreviewByQr={groupRide.previewByQr}
           onPreviewByCredentials={groupRide.previewByCredentials}
           onRequestJoin={groupRide.requestJoin}
           onCancelJoinRequest={groupRide.cancelMyJoinRequest}
@@ -604,7 +603,6 @@ export default function App() {
           friends={friends.friends}
           joinRequests={groupRide.joinRequests}
           rideInvitations={groupRide.rideInvitations}
-          leaderQrToken={groupRide.leaderQrToken}
           busyActionKey={groupRide.busyActionKey}
           error={groupRide.error}
           onBack={() => {
@@ -618,8 +616,6 @@ export default function App() {
           onRespondJoinRequest={groupRide.respondToJoinRequest}
           onInviteFriends={groupRide.inviteFriends}
           onCancelRideInvitation={groupRide.cancelRideFriendInvitation}
-          onRegenerateQr={groupRide.regenerateQrCode}
-          onRevokeQr={groupRide.revokeQrCode}
           onUpdateJoiningSettings={groupRide.updateJoiningSettings}
           onUpdateCredentials={groupRide.updateCredentials}
           onStartRide={async () => {
@@ -647,6 +643,10 @@ export default function App() {
             currentUserId={resolveCurrentRiderIdentity(auth.state).userId}
             theme={settings.theme}
             localRecordingActive={groupRide.localRecordingRideId === groupRide.selectedRide.id}
+            recordingError={groupRide.recordingError}
+            onRetryRecording={() => {
+              void groupRide.retryLocalRecording();
+            }}
             onBack={() => setActiveRoute(groupRideLiveOrigin)}
             onEndRide={async () => {
               const ride = groupRide.selectedRide;
