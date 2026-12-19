@@ -218,20 +218,23 @@ class GroupRideRecordingTest {
         for (sample in samples) {
             val prevTail = acceptedSoFar.takeLast(16)
             val prevLast = acceptedSoFar.lastOrNull()
-            val stats = if (prevLast == null || sample.timestamp > prevLast.timestamp) {
+            val incrementalStats = if (prevLast == null || sample.timestamp > prevLast.timestamp) {
                 GroupRideRouteStatsCalculator.computeIncremental(
                     existingRecord = runningEntity,
                     earliestSample = earliest.takeIf { acceptedSoFar.isNotEmpty() },
                     priorTailChronological = prevTail,
                     newSamplesChronological = listOf(sample)
-                )!!
-            } else {
-                GroupRideRouteStatsCalculator.compute(
-                    startedAtMs = runningEntity.startedAt,
-                    endedAtMs = runningEntity.endedAt,
-                    samplesChronological = acceptedSoFar + sample
                 )
+            } else {
+                null
             }
+            // A missing prior anchor in the bounded tail must trigger the same canonical
+            // fallback used by GroupRideRepository, never silently reset the route anchor.
+            val stats = incrementalStats ?: GroupRideRouteStatsCalculator.compute(
+                startedAtMs = runningEntity.startedAt,
+                endedAtMs = runningEntity.endedAt,
+                samplesChronological = acceptedSoFar + sample
+            )
             acceptedSoFar.add(sample)
             runningEntity = runningEntity.copy(
                 sampleCount = acceptedSoFar.size,
