@@ -394,7 +394,8 @@ class TrackingServiceController(
 
     suspend fun stopGroupRideRecording(
         rideId: String? = null,
-        targetStatus: GroupRideLocalStatus = GroupRideLocalStatus.COMPLETED
+        targetStatus: GroupRideLocalStatus = GroupRideLocalStatus.COMPLETED,
+        endedAtMs: Long? = null
     ): GroupRideRecord? = lifecycleMutex.withLock {
         val targetId = synchronized(stateLock) {
             val current = activeGroupRideId
@@ -403,12 +404,13 @@ class TrackingServiceController(
             }
             current
         } ?: return@withLock null
-        finalizeGroupRideInternalLocked(targetId, targetStatus)
+        finalizeGroupRideInternalLocked(targetId, targetStatus, endedAtMs)
     }
 
     private suspend fun finalizeGroupRideInternalLocked(
         rideId: String,
-        targetStatus: GroupRideLocalStatus
+        targetStatus: GroupRideLocalStatus,
+        endedAtMs: Long? = null
     ): GroupRideRecord? {
         synchronized(stateLock) {
             if (activeGroupRideId == rideId) {
@@ -419,10 +421,17 @@ class TrackingServiceController(
             locationEngine.releaseConsumer(TrackingConsumerId.GROUP_RIDE_RECORDING)
         }
         awaitPendingGroupRideWrites()
+        val now = clockMs()
+        val resolvedEndedAt = endedAtMs?.takeIf { it > 0L } ?: now
         val finalized = groupRideRepository?.let { repo ->
             runCatching {
                 groupRideWriteMutex.withLock {
-                    repo.finalizeRecord(rideId, targetStatus, clockMs())
+                    repo.finalizeRecord(
+                        rideId = rideId,
+                        status = targetStatus,
+                        endedAt = resolvedEndedAt,
+                        updatedAt = maxOf(now, resolvedEndedAt)
+                    )
                 }
             }.getOrNull()
         }

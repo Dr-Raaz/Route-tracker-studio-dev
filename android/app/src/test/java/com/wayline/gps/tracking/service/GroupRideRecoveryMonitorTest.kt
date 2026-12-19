@@ -269,13 +269,230 @@ class GroupRideRecoveryMonitorTest {
         val removedFromParticipants = GroupRideRemoteStatusParser.classifyResponse("r1", 200, activeJson, "u99")
         assertTrue(removedFromParticipants is GroupRideRemoteStatusOutcome.EndedOrRemoved)
 
-        val completedJson = """[{"ride_id":"r1","name":"Pacific Coast","status":"completed","participants":[{"user_id":"u1","status":"active"}]}]"""
-        assertTrue(GroupRideRemoteStatusParser.classifyResponse("r1", 200, completedJson, "u1") is GroupRideRemoteStatusOutcome.EndedOrRemoved)
+        val completedJson = """[{"ride_id":"r1","name":"Pacific Coast","status":"completed","ended_at":"2026-12-19T10:15:30.250Z","participants":[{"user_id":"u1","status":"active"}]}]"""
+        val completedOutcome = GroupRideRemoteStatusParser.classifyResponse("r1", 200, completedJson, "u1")
+        assertTrue(completedOutcome is GroupRideRemoteStatusOutcome.EndedOrRemoved)
+        assertEquals(
+            1_797_675_330_250L,
+            (completedOutcome as GroupRideRemoteStatusOutcome.EndedOrRemoved).endedAtMs
+        )
 
         assertTrue(GroupRideRemoteStatusParser.classifyResponse("r1", 200, "[]", "u1") is GroupRideRemoteStatusOutcome.EndedOrRemoved)
         assertTrue(GroupRideRemoteStatusParser.classifyResponse("r1", 403, """{"code":"42501","message":"forbidden"}""", "u1") is GroupRideRemoteStatusOutcome.EndedOrRemoved)
         assertTrue(GroupRideRemoteStatusParser.classifyResponse("r1", 0, """{"message":"timeout"}""", "u1") is GroupRideRemoteStatusOutcome.TransientFailure)
         assertTrue(GroupRideRemoteStatusParser.classifyResponse("r1", 503, "", "u1") is GroupRideRemoteStatusOutcome.TransientFailure)
+    }
+
+    @Test
+    fun remoteEndedAtParserHandlesOffsetsFractionalSecondsAndRejectsInvalidValues() {
+        val utcMs = GroupRideRemoteStatusParser.parseRemoteEndedAtMs("2026-12-19T10:15:30.25Z")
+        assertEquals(1_797_675_330_250L, utcMs)
+        // +05:30 offset representing the exact same instant
+        assertEquals(utcMs, GroupRideRemoteStatusParser.parseRemoteEndedAtMs("2026-12-19T15:45:30.250000+05:30"))
+        // -05:00 offset representing the exact same instant
+        assertEquals(utcMs, GroupRideRemoteStatusParser.parseRemoteEndedAtMs("2026-12-19T05:15:30.250-05:00"))
+        // PostgreSQL space separator + short +00 offset
+        assertEquals(1_797_675_330_000L, GroupRideRemoteStatusParser.parseRemoteEndedAtMs("2026-12-19 10:15:30+00"))
+
+        assertNull(GroupRideRemoteStatusParser.parseRemoteEndedAtMs(null))
+        assertNull(GroupRideRemoteStatusParser.parseRemoteEndedAtMs(""))
+        assertNull(GroupRideRemoteStatusParser.parseRemoteEndedAtMs("not-a-timestamp"))
+        assertNull(GroupRideRemoteStatusParser.parseRemoteEndedAtMs("2026-02-30T10:00:00Z"))
+        assertNull(GroupRideRemoteStatusParser.parseRemoteEndedAtMs("2026-13-01T00:00:00Z"))
+        assertNull(GroupRideRemoteStatusParser.parseRemoteEndedAtMs("2026-12-19T25:00:00Z"))
+        assertNull(GroupRideRemoteStatusParser.parseRemoteEndedAtMs("1970-01-01T00:00:00Z"))
+        assertNull(GroupRideRemoteStatusParser.parseRemoteEndedAtMs(12345))
+    }
+
+    @Test
+    fun recoveryCoordinatorPreservesAuthoritativeEndedAtForCompletedCancelledAndLateReconnect() = runTest {
+        val startedAtMs = 1_797_670_000_000L
+        val completedRemoteEndedAtMs = startedAtMs + 1_800_000L // +30 min
+        val cancelledRemoteEndedAtMs = startedAtMs + 300_000L // +5 min
+        val delayedReconnectNowMs = startedAtMs + 86_400_000L // +24 hours later!
+
+        val groupStore = InMemoryGroupRideLocalStore()
+        val groupRepo = GroupRideRepository(groupStore, UnconfinedTestDispatcher(testScheduler)) { delayedReconnectNowMs }
+
+        groupRepo.startOrResumeRecord(
+            NewGroupRideRecord(
+                rideId = "ride-completed",
+                name = "Morning Run",
+                createdAt = startedAtMs,
+                startedAt = startedAtMs
+            )
+        )
+        groupRepo.appendSamples(
+            "ride-completed",
+            listOf(
+                NewGpsSample(latitude = 37.80, longitude = -122.40, timestamp = startedAtMs + 60_000L, accuracyMeters = 4.0),
+                NewGpsSample(latitude = 37.81, longitude = -122.41, timestamp = startedAtMs + 120_000L, accuracyMeters = 4.0)
+            )
+        )
+
+        groupRepo.startOrResumeRecord(
+            NewGroupRideRecord(
+                rideId = "ride-cancelled",
+                name = "Cancelled Ride",
+                createdAt = startedAtMs,
+                startedAt = startedAtMs
+            )
+        )
+        groupRepo.appendSample(
+            "ride-cancelled",
+            NewGpsSample(latitude = 37.82, longitude = -122.42, timestamp = startedAtMs + 30_000L, accuracyMeters = 5.0)
+        )
+
+        val transport = object : GroupRideRemoteStatusTransport {
+            override fun checkRideStatus(
+                credentials: NativeGroupRideCredentialStore.GroupRideCredentials
+            ): GroupRideRemoteStatusOutcome {
+                return when (credentials.activeRideId) {
+                    "ride-completed" -> GroupRideRemoteStatusOutcome.EndedOrRemoved(
+                        rideId = credentials.activeRideId,
+                        reason = "Group Ride remote status is 'completed'.",
+                        endedAtMs = completedRemoteEndedAtMs
+                    )
+                    "ride-cancelled" -> GroupRideRemoteStatusOutcome.EndedOrRemoved(
+                        rideId = credentials.activeRideId,
+                        reason = "Group Ride remote status is 'cancelled'.",
+                        endedAtMs = cancelledRemoteEndedAtMs
+                    )
+                    else -> GroupRideRemoteStatusOutcome.TransientFailure("Unexpected ride")
+                }
+            }
+        }
+
+        val coordinator = GroupRideRecoveryCoordinator(groupRepo, transport) { delayedReconnectNowMs }
+        val summary = coordinator.reconcileUnfinishedRecords(
+            loadCredentials = { rideId ->
+                NativeGroupRideCredentialStore.GroupRideCredentials(
+                    supabaseUrl = "https://example.supabase.co",
+                    publishableKey = "anon-key",
+                    accessToken = "token",
+                    refreshToken = "refresh",
+                    activeRideId = rideId
+                )
+            },
+            onResumeRide = { _, _ -> false }
+        )
+
+        assertEquals(listOf("ride-completed", "ride-cancelled"), summary.finalizedRideIds)
+
+        // Completed ride preserves authoritative ended_at rather than 24h-later reconnect time.
+        val completedRecord = groupRepo.getRecord("ride-completed")!!
+        assertEquals(GroupRideLocalStatus.COMPLETED, completedRecord.status)
+        assertEquals(completedRemoteEndedAtMs, completedRecord.endedAt)
+        assertEquals(completedRemoteEndedAtMs - startedAtMs, completedRecord.durationMs)
+        // All GPS samples remain completely intact after finalization.
+        assertEquals(2, completedRecord.sampleCount)
+        assertEquals(2, groupRepo.getSamplesChronological("ride-completed").size)
+
+        // Cancelled ride also preserves authoritative remote ended_at.
+        val cancelledRecord = groupRepo.getRecord("ride-cancelled")!!
+        assertEquals(GroupRideLocalStatus.COMPLETED, cancelledRecord.status)
+        assertEquals(cancelledRemoteEndedAtMs, cancelledRecord.endedAt)
+        assertEquals(1, cancelledRecord.sampleCount)
+        assertEquals(1, groupRepo.getSamplesChronological("ride-cancelled").size)
+
+        // Repeated reconciliation and repeated direct finalizeRecord must NOT overwrite original endedAt.
+        val secondPass = coordinator.reconcileUnfinishedRecords(
+            loadCredentials = { rideId ->
+                NativeGroupRideCredentialStore.GroupRideCredentials(
+                    supabaseUrl = "https://example.supabase.co",
+                    publishableKey = "anon-key",
+                    accessToken = "token",
+                    refreshToken = "refresh",
+                    activeRideId = rideId
+                )
+            },
+            onResumeRide = { _, _ -> false }
+        )
+        assertEquals(0, secondPass.inspectedCount)
+
+        val directRefinalize = groupRepo.finalizeRecord(
+            rideId = "ride-completed",
+            status = GroupRideLocalStatus.COMPLETED,
+            endedAt = delayedReconnectNowMs + 99_999L,
+            updatedAt = delayedReconnectNowMs + 99_999L
+        )
+        assertEquals(completedRemoteEndedAtMs, directRefinalize.endedAt)
+        assertEquals(2, groupRepo.getSamplesChronological("ride-completed").size)
+    }
+
+    @Test
+    fun recoveryCoordinatorFallsBackSafelyForMissingMalformedAndSkewedRemoteTimestamps() = runTest {
+        val startedAtMs = 1_797_670_000_000L
+        val checkpointAtMs = startedAtMs + 45_000L
+        val clockNowMs = startedAtMs + 600_000L
+
+        val groupStore = InMemoryGroupRideLocalStore()
+        val groupRepo = GroupRideRepository(groupStore, UnconfinedTestDispatcher(testScheduler)) { clockNowMs }
+
+        // Ride A: missing remote ended_at + valid checkpointCaptureAt -> uses checkpointCaptureAt
+        groupRepo.startOrResumeRecord(
+            NewGroupRideRecord(rideId = "ride-fallback-checkpoint", name = "Checkpoint Ride", createdAt = startedAtMs, startedAt = startedAtMs)
+        )
+        groupRepo.appendSample(
+            "ride-fallback-checkpoint",
+            NewGpsSample(latitude = 37.80, longitude = -122.40, timestamp = checkpointAtMs, accuracyMeters = 4.0)
+        )
+
+        // Ride B: malformed remote ended_at + no checkpointCaptureAt -> uses fallback clockMs
+        groupRepo.startOrResumeRecord(
+            NewGroupRideRecord(rideId = "ride-fallback-clock", name = "Clock Ride", createdAt = startedAtMs, startedAt = startedAtMs)
+        )
+
+        // Ride C: skewed remote ended_at earlier than startedAt -> clamped to >= startedAt
+        groupRepo.startOrResumeRecord(
+            NewGroupRideRecord(rideId = "ride-skewed-early", name = "Skewed Ride", createdAt = startedAtMs, startedAt = startedAtMs)
+        )
+
+        val transport = object : GroupRideRemoteStatusTransport {
+            override fun checkRideStatus(
+                credentials: NativeGroupRideCredentialStore.GroupRideCredentials
+            ): GroupRideRemoteStatusOutcome {
+                return when (credentials.activeRideId) {
+                    "ride-fallback-checkpoint" -> GroupRideRemoteStatusOutcome.EndedOrRemoved(
+                        rideId = credentials.activeRideId,
+                        reason = "missing ended_at",
+                        endedAtMs = null
+                    )
+                    "ride-fallback-clock" -> GroupRideRemoteStatusParser.classifyResponse(
+                        rideId = credentials.activeRideId,
+                        httpStatus = 200,
+                        responseBody = """[{"ride_id":"ride-fallback-clock","status":"completed","ended_at":"invalid-date","participants":[]}]""",
+                        callerUserId = "u1"
+                    )
+                    "ride-skewed-early" -> GroupRideRemoteStatusOutcome.EndedOrRemoved(
+                        rideId = credentials.activeRideId,
+                        reason = "clock skew",
+                        endedAtMs = startedAtMs - 10_000L
+                    )
+                    else -> GroupRideRemoteStatusOutcome.TransientFailure("Unexpected")
+                }
+            }
+        }
+
+        val coordinator = GroupRideRecoveryCoordinator(groupRepo, transport) { clockNowMs }
+        val summary = coordinator.reconcileUnfinishedRecords(
+            loadCredentials = { rideId ->
+                NativeGroupRideCredentialStore.GroupRideCredentials(
+                    supabaseUrl = "https://example.supabase.co",
+                    publishableKey = "anon-key",
+                    accessToken = "token",
+                    refreshToken = "refresh",
+                    activeRideId = rideId
+                )
+            },
+            onResumeRide = { _, _ -> false }
+        )
+
+        assertEquals(3, summary.finalizedRideIds.size)
+        assertEquals(checkpointAtMs, groupRepo.getRecord("ride-fallback-checkpoint")?.endedAt)
+        assertEquals(clockNowMs, groupRepo.getRecord("ride-fallback-clock")?.endedAt)
+        assertEquals(startedAtMs, groupRepo.getRecord("ride-skewed-early")?.endedAt)
+        assertEquals(1, groupRepo.getSamplesChronological("ride-fallback-checkpoint").size)
     }
 
     @Test
@@ -546,15 +763,16 @@ class GroupRideRecoveryMonitorTest {
 
         override suspend fun finalizeRecord(rideId: String, status: GroupRideLocalStatus, endedAt: Long, updatedAt: Long): GroupRideRecord {
             val existing = records[rideId] ?: throw SessionNotFoundException(rideId)
-            if (existing.status == GroupRideLocalStatus.COMPLETED.wireValue && status == GroupRideLocalStatus.INTERRUPTED) {
+            if (existing.status == GroupRideLocalStatus.COMPLETED.wireValue && existing.endedAt != null) {
                 return existing.toDomain()
             }
+            val resolvedEndAt = maxOf(endedAt, existing.startedAt)
             val ordered = getSamplesChronological(rideId)
-            val stats = GroupRideRouteStatsCalculator.compute(existing.startedAt, endedAt, ordered)
+            val stats = GroupRideRouteStatsCalculator.compute(existing.startedAt, resolvedEndAt, ordered)
             val updated = existing.copy(
                 status = status.wireValue,
-                endedAt = endedAt,
-                updatedAt = updatedAt,
+                endedAt = resolvedEndAt,
+                updatedAt = maxOf(updatedAt, existing.updatedAt),
                 durationMs = stats.durationMs,
                 distanceMeters = stats.totalDistanceMeters,
                 sampleCount = ordered.size

@@ -221,6 +221,23 @@ $$;
 
 revoke all on function public._group_ride_normalize_username(text) from public, anon, authenticated;
 
+create or replace function public._group_ride_password_prehash(p_password text)
+returns text
+language sql
+immutable
+security definer
+set search_path = ''
+as $$
+  -- Pre-hash UTF-8 password bytes with SHA-256 hex (64 ASCII bytes) so bcrypt's
+  -- 72-byte Blowfish input limit can never truncate passwords up to 128 characters.
+  select pg_catalog.encode(
+    extensions.digest(pg_catalog.convert_to(p_password, 'UTF8'), 'sha256'),
+    'hex'
+  );
+$$;
+
+revoke all on function public._group_ride_password_prehash(text) from public, anon, authenticated;
+
 create or replace function public._group_ride_hash_password(p_password text)
 returns text
 language plpgsql
@@ -228,15 +245,25 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_len integer;
+  v_char_len integer;
+  v_byte_len integer;
 begin
-  v_len := pg_catalog.char_length(coalesce(p_password, ''));
-  if v_len < 6 or v_len > 128 then
+  if p_password is null then
     raise exception using
       errcode = '23514',
       message = 'Group Password must be between 6 and 128 characters.';
   end if;
-  return extensions.crypt(p_password, extensions.gen_salt('bf', 10));
+  v_char_len := pg_catalog.char_length(p_password);
+  v_byte_len := pg_catalog.octet_length(pg_catalog.convert_to(p_password, 'UTF8'));
+  if v_char_len < 6 or v_char_len > 128 or v_byte_len < 6 or v_byte_len > 512 then
+    raise exception using
+      errcode = '23514',
+      message = 'Group Password must be between 6 and 128 characters.';
+  end if;
+  return extensions.crypt(
+    public._group_ride_password_prehash(p_password),
+    extensions.gen_salt('bf', 10)
+  );
 end;
 $$;
 
@@ -255,8 +282,10 @@ as $$
   select
     p_password is not null
     and p_hash is not null
-    and pg_catalog.char_length(p_password) between 1 and 128
-    and extensions.crypt(p_password, p_hash) = p_hash;
+    and pg_catalog.char_length(p_password) between 6 and 128
+    and pg_catalog.octet_length(pg_catalog.convert_to(p_password, 'UTF8')) between 6 and 512
+    and p_hash ~ '^\$2[abxy]\$[0-9]{2}\$[./A-Za-z0-9]{53}$'
+    and extensions.crypt(public._group_ride_password_prehash(p_password), p_hash) = p_hash;
 $$;
 
 revoke all on function public._group_ride_verify_password(text, text) from public, anon, authenticated;

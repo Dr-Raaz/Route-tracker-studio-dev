@@ -74,6 +74,10 @@ export function toUserFacingGroupRideError(error: unknown): string {
     if (normalizedMsg) return normalizedMsg;
     return 'Check the entered Group Ride details and try again.';
   }
+  if (normalizedCode === 'P0429' || status === 429) {
+    if (normalizedMsg) return normalizedMsg;
+    return 'Too many Group Ride attempts. Please wait a few minutes before trying again.';
+  }
   if (normalizedCode === '42501' || status === 403) {
     if (/leader|friend|permission|verified/i.test(normalizedMsg)) {
       if (/verified chatrack account/i.test(normalizedMsg)) {

@@ -185,7 +185,7 @@ internal class RoomGroupRideLocalStore(
             database.withTransaction {
                 val existing = recordDao.getRecordById(rideId) ?: throw SessionNotFoundException(rideId)
                 if (existing.status == GroupRideLocalStatus.COMPLETED.wireValue &&
-                    status == GroupRideLocalStatus.INTERRUPTED
+                    existing.endedAt != null
                 ) {
                     return@withTransaction existing.toDomain()
                 }

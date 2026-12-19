@@ -1063,7 +1063,11 @@ class WaylineLocationForegroundService : Service() {
                                 outcome.rotatedRefreshToken
                             )
                         }
-                        controller.stopGroupRideRecording(activeRideId, GroupRideLocalStatus.COMPLETED)
+                        controller.stopGroupRideRecording(
+                            rideId = activeRideId,
+                            targetStatus = GroupRideLocalStatus.COMPLETED,
+                            endedAtMs = outcome.endedAtMs
+                        )
                         NativeGroupRideCredentialStore.clearRide(applicationContext, activeRideId)
                         pendingGroupRideRecovery = false
                         currentGroupRideName = null

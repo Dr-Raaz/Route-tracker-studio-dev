@@ -885,7 +885,7 @@ export function useGroupRide(auth: AuthState): GroupRideController {
           invitationId,
           decision
         );
-        if (res.eventId) {
+        if (decision === 'accept' && res.eventId) {
           void requestPushNotification(client, {
             kind: 'group_ride_event',
             event_id: res.eventId,

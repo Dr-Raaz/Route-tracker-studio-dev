@@ -6,6 +6,9 @@ import com.wayline.gps.tracking.db.GroupRideRepository
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Calendar
+import java.util.GregorianCalendar
+import java.util.TimeZone
 
 internal sealed class GroupRideRemoteStatusOutcome {
     data class StillActive(
@@ -19,6 +22,7 @@ internal sealed class GroupRideRemoteStatusOutcome {
     data class EndedOrRemoved(
         val rideId: String,
         val reason: String,
+        val endedAtMs: Long? = null,
         val rotatedAccessToken: String? = null,
         val rotatedRefreshToken: String? = null
     ) : GroupRideRemoteStatusOutcome()
@@ -63,6 +67,7 @@ internal object GroupRideRemoteStatusParser {
 
             val status = (parsedRow["status"] as? String)?.trim()?.lowercase().orEmpty()
             val name = (parsedRow["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val endedAtMs = parseRemoteEndedAtMs(parsedRow["ended_at"])
             @Suppress("UNCHECKED_CAST")
             val participants = (parsedRow["participants"] as? List<Any?>).orEmpty()
                 .mapNotNull { it as? Map<String, Any?> }
@@ -71,6 +76,7 @@ internal object GroupRideRemoteStatusParser {
                 return GroupRideRemoteStatusOutcome.EndedOrRemoved(
                     rideId = rideId,
                     reason = "Group Ride remote status is '$status'.",
+                    endedAtMs = endedAtMs,
                     rotatedAccessToken = rotatedAccessToken,
                     rotatedRefreshToken = rotatedRefreshToken
                 )
@@ -130,6 +136,56 @@ internal object GroupRideRemoteStatusParser {
                 retryable = httpStatus != 400 && httpStatus != 401
             )
         }
+    }
+
+    private val ISO_TIMESTAMP_REGEX = Regex(
+        """^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2})(?::?(\d{2}))?)$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Parses PostgreSQL/PostgREST RFC3339 / ISO-8601 timestamptz values into epoch millis
+     * without requiring `java.time` (keeps compatibility with Android minSdk 24 without desugaring).
+     * Returns null for null, blank, malformed, calendar-invalid, or non-positive timestamps.
+     */
+    internal fun parseRemoteEndedAtMs(raw: Any?): Long? {
+        val text = (raw as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val match = ISO_TIMESTAMP_REGEX.matchEntire(text) ?: return null
+        val year = match.groupValues[1].toIntOrNull() ?: return null
+        val month = match.groupValues[2].toIntOrNull() ?: return null
+        val day = match.groupValues[3].toIntOrNull() ?: return null
+        val hour = match.groupValues[4].toIntOrNull() ?: return null
+        val minute = match.groupValues[5].toIntOrNull() ?: return null
+        val second = match.groupValues[6].toIntOrNull() ?: return null
+        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) {
+            return null
+        }
+
+        val frac = match.groupValues[7]
+        val millis = if (frac.isEmpty()) 0 else frac.padEnd(3, '0').take(3).toIntOrNull() ?: return null
+
+        val zone = match.groupValues[8]
+        val offsetMs = if (zone.equals("Z", ignoreCase = true)) {
+            0L
+        } else {
+            val sign = if (match.groupValues[9] == "-") -1L else 1L
+            val offsetHour = match.groupValues[10].toIntOrNull() ?: return null
+            val offsetMin = if (match.groupValues[11].isEmpty()) 0 else match.groupValues[11].toIntOrNull() ?: return null
+            if (offsetHour !in 0..18 || offsetMin !in 0..59) return null
+            sign * ((offsetHour * 60L) + offsetMin) * 60_000L
+        }
+
+        val utcMillis = runCatching {
+            val calendar = GregorianCalendar(TimeZone.getTimeZone("UTC")).apply {
+                isLenient = false
+                clear()
+                set(year, month - 1, day, hour, minute, second)
+                set(Calendar.MILLISECOND, millis)
+            }
+            calendar.timeInMillis - offsetMs
+        }.getOrNull() ?: return null
+
+        return utcMillis.takeIf { it > 0L }
     }
 
     private fun extractFirstRowMap(trimmedJson: String): Map<String, Any?>? {
@@ -318,12 +374,18 @@ internal class GroupRideRecoveryCoordinator(
                     if (outcome.rotatedAccessToken != null && outcome.rotatedRefreshToken != null) {
                         onTokensRotated(outcome.rotatedAccessToken, outcome.rotatedRefreshToken)
                     }
-                    val endedAt = record.checkpointCaptureAt?.takeIf { it > record.startedAt } ?: clockMs()
+                    val now = clockMs()
+                    val resolvedEndedAt = resolveAuthoritativeEndedAtMs(
+                        startedAtMs = record.startedAt,
+                        remoteEndedAtMs = outcome.endedAtMs,
+                        checkpointCaptureAtMs = record.checkpointCaptureAt,
+                        fallbackClockMs = now
+                    )
                     repository.finalizeRecord(
                         rideId = record.rideId,
                         status = GroupRideLocalStatus.COMPLETED,
-                        endedAt = maxOf(record.startedAt, endedAt),
-                        updatedAt = maxOf(clockMs(), endedAt)
+                        endedAt = resolvedEndedAt,
+                        updatedAt = maxOf(now, resolvedEndedAt)
                     )
                     onRideFinalized(record.rideId)
                     finalized.add(record.rideId)
@@ -342,5 +404,26 @@ internal class GroupRideRecoveryCoordinator(
             finalizedRideIds = finalized,
             pendingRetryRideIds = pendingRetry
         )
+    }
+
+    companion object {
+        /**
+         * Selects the best end timestamp for a remotely ended Group Ride:
+         * 1. Authoritative remote `ended_at` (clamped to >= startedAt to guard against clock skew).
+         * 2. Valid local `checkpointCaptureAt` strictly after `startedAt`.
+         * 3. Current device clock (clamped to >= startedAt).
+         */
+        internal fun resolveAuthoritativeEndedAtMs(
+            startedAtMs: Long,
+            remoteEndedAtMs: Long?,
+            checkpointCaptureAtMs: Long?,
+            fallbackClockMs: Long
+        ): Long {
+            return when {
+                remoteEndedAtMs != null && remoteEndedAtMs > 0L -> maxOf(startedAtMs, remoteEndedAtMs)
+                checkpointCaptureAtMs != null && checkpointCaptureAtMs > startedAtMs -> checkpointCaptureAtMs
+                else -> maxOf(startedAtMs, fallbackClockMs)
+            }
+        }
     }
 }
