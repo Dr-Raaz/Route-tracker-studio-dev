@@ -464,7 +464,7 @@ export async function previewGroupRideByCredentials(
   });
   if (error) throw error;
   const row = Array.isArray(data) ? data[0] : null;
-  if (!row) {
+  if (!row || typeof row.ride_id !== 'string' || !row.ride_id) {
     throw new UserFacingGroupRideError('Invalid Group Username or Group Password.');
   }
   return mapSafePreviewRow(row);
@@ -493,8 +493,10 @@ export async function requestJoinGroupRide(
   });
   if (error) throw error;
   const row = Array.isArray(data) ? data[0] : null;
-  if (!row) {
-    throw new UserFacingGroupRideError('Could not submit your join request.');
+  if (!row || typeof row.request_id !== 'string' || !row.request_id) {
+    throw new UserFacingGroupRideError(
+      'Invalid Group Username or Group Password, or this Group Ride is no longer accepting credential requests.'
+    );
   }
   return {
     requestId: row.request_id,

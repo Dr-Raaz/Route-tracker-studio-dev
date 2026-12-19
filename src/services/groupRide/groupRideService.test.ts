@@ -289,3 +289,59 @@ test('toUserFacingGroupRideError distinguishes 23505 Group Username conflicts fr
     'You are already an active participant in this Group Ride.'
   );
 });
+
+test('empty RPC results for previewGroupRideByCredentials and requestJoinGroupRide throw invalid-credentials errors and never succeed', async () => {
+  const { client } = createMockSupabaseClient(() => ({ error: null, data: [] }));
+
+  await assert.rejects(
+    () => previewGroupRideByCredentials(client, 'coastal_loop', 'wrong-pass'),
+    (err: unknown) =>
+      err instanceof Error &&
+      err.message === 'Invalid Group Username or Group Password.'
+  );
+
+  await assert.rejects(
+    () =>
+      requestJoinGroupRide(client, {
+        rideId: 'ride-1',
+        joinMethod: 'credentials',
+        secret: 'wrong-pass',
+      }),
+    (err: unknown) =>
+      err instanceof Error &&
+      err.message.includes('Invalid Group Username or Group Password')
+  );
+});
+
+test('P0429 rate-limit errors from credential RPCs surface clear wait/retry messages', async () => {
+  const { client } = createMockSupabaseClient(() => ({
+    error: {
+      code: 'P0429',
+      message:
+        'Too many failed Group Ride joining attempts. Please wait a few minutes before trying again.',
+    },
+    data: null,
+  }));
+
+  await assert.rejects(
+    () => previewGroupRideByCredentials(client, 'coastal_loop', 'secret-password'),
+    (err: unknown) =>
+      toUserFacingGroupRideError(err).includes('Too many failed Group Ride joining attempts')
+  );
+
+  await assert.rejects(
+    () =>
+      requestJoinGroupRide(client, {
+        rideId: 'ride-1',
+        joinMethod: 'credentials',
+        secret: 'secret-password',
+      }),
+    (err: unknown) =>
+      toUserFacingGroupRideError(err).includes('Too many failed Group Ride joining attempts')
+  );
+
+  assert.equal(
+    toUserFacingGroupRideError({ code: 'P0429', message: '' }),
+    'Too many Group Ride attempts. Please wait a few minutes before trying again.'
+  );
+});
