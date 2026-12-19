@@ -95,6 +95,7 @@ class WaylineLocationForegroundService : Service() {
         class UpdateGroupRideRecording(
             startId: Int,
             val rideId: String,
+            val participantUserId: String?,
             val update: GroupRideMetadataUpdate
         ) : QueuedCommand(startId)
 
@@ -102,6 +103,7 @@ class WaylineLocationForegroundService : Service() {
             startId: Int,
             val seq: Long,
             val rideId: String?,
+            val participantUserId: String? = null,
             val endedAtMs: Long? = null
         ) : QueuedCommand(startId)
 
@@ -692,6 +694,9 @@ class WaylineLocationForegroundService : Service() {
         } else {
             null
         }
+        val participantUserId = intent.getStringExtra(EXTRA_GROUP_RIDE_PARTICIPANT_USER_ID)
+            ?.trim()?.takeIf { it.isNotEmpty() }
+            ?: NativeGroupRideCredentialStore.resolveAuthenticatedUserId(applicationContext)
         val update = GroupRideMetadataUpdate(
             name = intent.getStringExtra(EXTRA_GROUP_RIDE_NAME),
             groupUsername = intent.getStringExtra(EXTRA_GROUP_RIDE_USERNAME),
@@ -701,19 +706,23 @@ class WaylineLocationForegroundService : Service() {
             participantCount = participantCount,
             participantNamesJson = intent.getStringExtra(EXTRA_GROUP_RIDE_PARTICIPANT_NAMES_JSON)
         )
-        commandChannel.trySend(QueuedCommand.UpdateGroupRideRecording(startId, rideId, update))
+        commandChannel.trySend(QueuedCommand.UpdateGroupRideRecording(startId, rideId, participantUserId, update))
         return if (shouldStayStickyAfterCommand()) START_STICKY else START_NOT_STICKY
     }
 
     private fun handleStopGroupRideRecording(intent: Intent, startId: Int): Int {
         val rideId = intent.getStringExtra(EXTRA_GROUP_RIDE_ID)?.trim()?.takeIf { it.isNotEmpty() }
+        val participantUserId = intent.getStringExtra(EXTRA_GROUP_RIDE_PARTICIPANT_USER_ID)
+            ?.trim()?.takeIf { it.isNotEmpty() }
         val endedAtMs = if (intent.hasExtra(EXTRA_GROUP_RIDE_ENDED_AT_MS)) {
             intent.getLongExtra(EXTRA_GROUP_RIDE_ENDED_AT_MS, 0L).takeIf { it > 0L }
         } else {
             null
         }
         val seq = commandCoordinator.registerStopCommand()
-        commandChannel.trySend(QueuedCommand.StopGroupRideRecording(startId, seq, rideId, endedAtMs))
+        commandChannel.trySend(
+            QueuedCommand.StopGroupRideRecording(startId, seq, rideId, participantUserId, endedAtMs)
+        )
         return if (shouldStayStickyAfterCommand()) START_STICKY else START_NOT_STICKY
     }
 
@@ -759,7 +768,7 @@ class WaylineLocationForegroundService : Service() {
 
     private suspend fun runUpdateGroupRideRecordingCommand(cmd: QueuedCommand.UpdateGroupRideRecording) {
         if (isDestroyed) return
-        controller.updateGroupRideRecordingMetadata(cmd.rideId, cmd.update)
+        controller.updateGroupRideRecordingMetadata(cmd.rideId, cmd.update, cmd.participantUserId)
         updateUnifiedNotification()
     }
 
@@ -771,10 +780,11 @@ class WaylineLocationForegroundService : Service() {
             pendingGroupRideRecovery = false
             controller.stopGroupRideRecording(
                 rideId = cmd.rideId,
+                participantUserId = cmd.participantUserId,
                 targetStatus = GroupRideLocalStatus.COMPLETED,
                 endedAtMs = cmd.endedAtMs
             )
-            NativeGroupRideCredentialStore.clearRide(applicationContext, cmd.rideId)
+            NativeGroupRideCredentialStore.clearRide(applicationContext, cmd.rideId, cmd.participantUserId)
             currentGroupRideName = null
             currentGroupRideSampleCount = 0
             currentGroupRideLocationAvailable = true
@@ -984,10 +994,17 @@ class WaylineLocationForegroundService : Service() {
     }
 
     private suspend fun reconcileGroupRideRecordsRemotely(allowResume: Boolean) {
+        val currentUserId = NativeGroupRideCredentialStore.resolveAuthenticatedUserId(applicationContext)
+            ?.takeIf { it.isNotBlank() }
+            ?: run {
+                pendingGroupRideRecovery = false
+                return
+            }
         val summary = runCatching {
             groupRideRecoveryCoordinator.reconcileUnfinishedRecords(
-                loadCredentials = { rideId ->
-                    NativeGroupRideCredentialStore.resolveForRide(applicationContext, rideId)
+                participantUserId = currentUserId,
+                loadCredentials = { rideId, expectedUserId ->
+                    NativeGroupRideCredentialStore.resolveForRide(applicationContext, rideId, expectedUserId)
                 },
                 onTokensRotated = { rotatedAccess, rotatedRefresh ->
                     NativeGroupRideCredentialStore.syncAuthEnvelope(
@@ -1004,11 +1021,15 @@ class WaylineLocationForegroundService : Service() {
                     )
                 },
                 onResumeRide = { record, outcome ->
-                    if (!allowResume || isDestroyed) {
+                    val ownerId = record.participantUserId
+                    if (!allowResume || isDestroyed || ownerId.isNullOrBlank()) {
                         false
                     } else {
                         val resumeInput = NewGroupRideRecord(
                             rideId = record.rideId,
+                            participantUserId = ownerId,
+                            trackingSessionId = record.trackingSessionId,
+                            localRecordId = record.localRecordId,
                             name = outcome.name ?: record.name,
                             groupUsername = record.groupUsername,
                             destination = record.destination,
@@ -1031,8 +1052,8 @@ class WaylineLocationForegroundService : Service() {
                         }
                     }
                 },
-                onRideFinalized = { rideId ->
-                    NativeGroupRideCredentialStore.clearRide(applicationContext, rideId)
+                onRideFinalized = { rideId, _ ->
+                    NativeGroupRideCredentialStore.clearRide(applicationContext, rideId, currentUserId)
                 }
             )
         }.getOrNull() ?: return
@@ -1053,9 +1074,13 @@ class WaylineLocationForegroundService : Service() {
                 delay(GROUP_RIDE_MONITOR_INTERVAL_MS)
                 if (isDestroyed || !controller.isGroupRideRecordingActive()) break
                 val (activeRideId, _, _) = controller.activeGroupRideInfo()
-                if (activeRideId == null) break
-                val creds = NativeGroupRideCredentialStore.resolveForRide(applicationContext, activeRideId)
-                    ?: continue
+                val (_, activeUserId, _) = controller.activeGroupRideIdentity()
+                if (activeRideId == null || activeUserId.isNullOrBlank()) break
+                val creds = NativeGroupRideCredentialStore.resolveForRide(
+                    applicationContext,
+                    activeRideId,
+                    activeUserId
+                ) ?: continue
                 when (val outcome = groupRideStatusTransport.checkRideStatus(creds)) {
                     is GroupRideRemoteStatusOutcome.StillActive -> {
                         if (outcome.rotatedAccessToken != null && outcome.rotatedRefreshToken != null) {
@@ -1078,7 +1103,8 @@ class WaylineLocationForegroundService : Service() {
                                 GroupRideMetadataUpdate(
                                     name = outcome.name,
                                     participantCount = outcome.participantCount
-                                )
+                                ),
+                                participantUserId = activeUserId
                             )
                         }
                     }
@@ -1092,10 +1118,11 @@ class WaylineLocationForegroundService : Service() {
                         }
                         controller.stopGroupRideRecording(
                             rideId = activeRideId,
+                            participantUserId = activeUserId,
                             targetStatus = GroupRideLocalStatus.COMPLETED,
                             endedAtMs = outcome.endedAtMs
                         )
-                        NativeGroupRideCredentialStore.clearRide(applicationContext, activeRideId)
+                        NativeGroupRideCredentialStore.clearRide(applicationContext, activeRideId, activeUserId)
                         pendingGroupRideRecovery = false
                         currentGroupRideName = null
                         currentGroupRideSampleCount = 0
@@ -1611,6 +1638,9 @@ class WaylineLocationForegroundService : Service() {
         const val ACTION_RECONCILE_GROUP_RIDE_RECORDING = "com.wayline.gps.tracking.action.RECONCILE_GROUP_RIDE_RECORDING"
 
         const val EXTRA_GROUP_RIDE_ID = "com.wayline.gps.tracking.extra.GROUP_RIDE_ID"
+        const val EXTRA_GROUP_RIDE_LOCAL_RECORD_ID = "com.wayline.gps.tracking.extra.GROUP_RIDE_LOCAL_RECORD_ID"
+        const val EXTRA_GROUP_RIDE_PARTICIPANT_USER_ID = "com.wayline.gps.tracking.extra.GROUP_RIDE_PARTICIPANT_USER_ID"
+        const val EXTRA_GROUP_RIDE_TRACKING_SESSION_ID = "com.wayline.gps.tracking.extra.GROUP_RIDE_TRACKING_SESSION_ID"
         const val EXTRA_GROUP_RIDE_NAME = "com.wayline.gps.tracking.extra.GROUP_RIDE_NAME"
         const val EXTRA_GROUP_RIDE_USERNAME = "com.wayline.gps.tracking.extra.GROUP_RIDE_USERNAME"
         const val EXTRA_GROUP_RIDE_DESTINATION = "com.wayline.gps.tracking.extra.GROUP_RIDE_DESTINATION"
@@ -1625,11 +1655,21 @@ class WaylineLocationForegroundService : Service() {
         internal fun parseGroupRideStartFromIntent(intent: Intent): NewGroupRideRecord? {
             val rideId = intent.getStringExtra(EXTRA_GROUP_RIDE_ID)?.trim().orEmpty()
             val name = intent.getStringExtra(EXTRA_GROUP_RIDE_NAME)?.trim().orEmpty()
-            if (rideId.isEmpty() || name.isEmpty()) return null
+            val participantUserId = intent.getStringExtra(EXTRA_GROUP_RIDE_PARTICIPANT_USER_ID)?.trim().orEmpty()
+            if (rideId.isEmpty() || name.isEmpty() || participantUserId.isEmpty()) return null
             val createdAt = intent.getLongExtra(EXTRA_GROUP_RIDE_CREATED_AT_MS, System.currentTimeMillis())
                 .takeIf { it > 0L } ?: System.currentTimeMillis()
+            val trackingSessionId = intent.getStringExtra(EXTRA_GROUP_RIDE_TRACKING_SESSION_ID)
+                ?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "grs-$rideId-$createdAt-${java.util.UUID.randomUUID().toString().take(8)}"
+            val localRecordId = intent.getStringExtra(EXTRA_GROUP_RIDE_LOCAL_RECORD_ID)
+                ?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "grr:$trackingSessionId"
             return NewGroupRideRecord(
                 rideId = rideId,
+                participantUserId = participantUserId,
+                trackingSessionId = trackingSessionId,
+                localRecordId = localRecordId,
                 name = name,
                 groupUsername = intent.getStringExtra(EXTRA_GROUP_RIDE_USERNAME),
                 destination = intent.getStringExtra(EXTRA_GROUP_RIDE_DESTINATION),

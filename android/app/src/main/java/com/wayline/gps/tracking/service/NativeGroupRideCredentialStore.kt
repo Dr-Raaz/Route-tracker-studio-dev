@@ -22,6 +22,15 @@ internal object GroupRideCredentialCodec {
         sb.append("\"access\":").append(quoteString(credentials.accessToken)).append(',')
         sb.append("\"refresh\":").append(quoteString(credentials.refreshToken)).append(',')
         sb.append("\"activeRideId\":").append(quoteString(credentials.activeRideId))
+        credentials.participantUserId?.takeIf { it.isNotBlank() }?.let {
+            sb.append(",\"participantUserId\":").append(quoteString(it))
+        }
+        credentials.trackingSessionId?.takeIf { it.isNotBlank() }?.let {
+            sb.append(",\"trackingSessionId\":").append(quoteString(it))
+        }
+        credentials.localRecordId?.takeIf { it.isNotBlank() }?.let {
+            sb.append(",\"localRecordId\":").append(quoteString(it))
+        }
         sb.append('}')
         return sb.toString()
     }
@@ -34,6 +43,9 @@ internal object GroupRideCredentialCodec {
             val access = (map["access"] as? String)?.trim().orEmpty()
             val refresh = (map["refresh"] as? String)?.trim().orEmpty()
             val activeRideId = (map["activeRideId"] as? String)?.trim().orEmpty()
+            val participantUserId = (map["participantUserId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val trackingSessionId = (map["trackingSessionId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val localRecordId = (map["localRecordId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
             if (url.isBlank() || key.isBlank() || access.isBlank() || refresh.isBlank() || activeRideId.isBlank()) {
                 return null
             }
@@ -42,7 +54,10 @@ internal object GroupRideCredentialCodec {
                 publishableKey = key,
                 accessToken = access,
                 refreshToken = refresh,
-                activeRideId = activeRideId
+                activeRideId = activeRideId,
+                participantUserId = participantUserId,
+                trackingSessionId = trackingSessionId,
+                localRecordId = localRecordId
             )
         }.getOrNull()
     }
@@ -135,7 +150,10 @@ internal object NativeGroupRideCredentialStore {
         val publishableKey: String,
         val accessToken: String,
         val refreshToken: String,
-        val activeRideId: String
+        val activeRideId: String,
+        val participantUserId: String? = null,
+        val trackingSessionId: String? = null,
+        val localRecordId: String? = null
     )
 
     @Synchronized
@@ -145,14 +163,22 @@ internal object NativeGroupRideCredentialStore {
         publishableKey: String,
         accessToken: String,
         refreshToken: String,
-        activeRideId: String
+        activeRideId: String,
+        participantUserId: String? = null,
+        trackingSessionId: String? = null,
+        localRecordId: String? = null
     ) {
+        val jwtSubject = LiveLocationSampleValidator.extractJwtClaims(accessToken)?.subject
+        val resolvedUserId = participantUserId?.trim()?.takeIf { it.isNotEmpty() } ?: jwtSubject
         val cleaned = GroupRideCredentials(
             supabaseUrl = supabaseUrl.trim(),
             publishableKey = publishableKey.trim(),
             accessToken = accessToken.trim(),
             refreshToken = refreshToken.trim(),
-            activeRideId = activeRideId.trim()
+            activeRideId = activeRideId.trim(),
+            participantUserId = resolvedUserId,
+            trackingSessionId = trackingSessionId?.trim()?.takeIf { it.isNotEmpty() },
+            localRecordId = localRecordId?.trim()?.takeIf { it.isNotEmpty() }
         )
         if (cleaned.supabaseUrl.isBlank() ||
             cleaned.publishableKey.isBlank() ||
@@ -192,20 +218,54 @@ internal object NativeGroupRideCredentialStore {
     }
 
     @Synchronized
-    fun resolveForRide(context: Context, rideId: String): GroupRideCredentials? {
-        val cleanedRideId = rideId.trim()
-        if (cleanedRideId.isEmpty()) return null
+    fun resolveAuthenticatedUserId(context: Context): String? {
         val groupCreds = load(context)
         if (groupCreds != null) {
-            return groupCreds.copy(activeRideId = cleanedRideId)
+            return LiveLocationSampleValidator.extractJwtClaims(groupCreds.accessToken)?.subject
+                ?: groupCreds.participantUserId
         }
         val liveShareCreds = NativeLiveShareCredentialStore.load(context) ?: return null
+        return LiveLocationSampleValidator.extractJwtClaims(liveShareCreds.accessToken)?.subject
+    }
+
+    @Synchronized
+    fun resolveForRide(
+        context: Context,
+        rideId: String,
+        expectedParticipantUserId: String? = null
+    ): GroupRideCredentials? {
+        val cleanedRideId = rideId.trim()
+        if (cleanedRideId.isEmpty()) return null
+        val requiredUser = expectedParticipantUserId?.trim()?.takeIf { it.isNotEmpty() }
+
+        val groupCreds = load(context)
+        if (groupCreds != null) {
+            val tokenSub = LiveLocationSampleValidator.extractJwtClaims(groupCreds.accessToken)?.subject
+                ?: groupCreds.participantUserId
+            if (requiredUser != null && tokenSub != requiredUser) {
+                return null
+            }
+            if (requiredUser != null && groupCreds.participantUserId != null && groupCreds.participantUserId != requiredUser) {
+                return null
+            }
+            return groupCreds.copy(
+                activeRideId = cleanedRideId,
+                participantUserId = groupCreds.participantUserId ?: tokenSub
+            )
+        }
+
+        val liveShareCreds = NativeLiveShareCredentialStore.load(context) ?: return null
+        val liveSub = LiveLocationSampleValidator.extractJwtClaims(liveShareCreds.accessToken)?.subject
+        if (requiredUser != null && liveSub != requiredUser) {
+            return null
+        }
         return GroupRideCredentials(
             supabaseUrl = liveShareCreds.supabaseUrl,
             publishableKey = liveShareCreds.publishableKey,
             accessToken = liveShareCreds.accessToken,
             refreshToken = liveShareCreds.refreshToken,
-            activeRideId = cleanedRideId
+            activeRideId = cleanedRideId,
+            participantUserId = liveSub
         )
     }
 
@@ -234,7 +294,10 @@ internal object NativeGroupRideCredentialStore {
                         publishableKey = it.publishableKey,
                         accessToken = it.accessToken,
                         refreshToken = it.refreshToken,
-                        activeRideId = it.activeRideId
+                        activeRideId = it.activeRideId,
+                        participantUserId = it.participantUserId,
+                        trackingSessionId = it.trackingSessionId,
+                        localRecordId = it.localRecordId
                     )
                 }
             }
@@ -246,11 +309,15 @@ internal object NativeGroupRideCredentialStore {
     }
 
     @Synchronized
-    fun clearRide(context: Context, rideId: String?) {
+    fun clearRide(context: Context, rideId: String?, expectedParticipantUserId: String? = null) {
         val cleaned = rideId?.trim()
-        if (cleaned != null) {
-            val current = load(context)
-            if (current != null && current.activeRideId != cleaned) {
+        val expectedUser = expectedParticipantUserId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleaned != null || expectedUser != null) {
+            val current = load(context) ?: return
+            if (cleaned != null && current.activeRideId != cleaned) {
+                return
+            }
+            if (expectedUser != null && current.participantUserId != null && current.participantUserId != expectedUser) {
                 return
             }
         }

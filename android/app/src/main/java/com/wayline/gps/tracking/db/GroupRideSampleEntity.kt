@@ -11,15 +11,18 @@ import androidx.room.PrimaryKey
     foreignKeys = [
         ForeignKey(
             entity = GroupRideRecordEntity::class,
-            parentColumns = ["ride_id"],
-            childColumns = ["ride_id"],
+            parentColumns = ["local_record_id"],
+            childColumns = ["local_record_id"],
             onDelete = ForeignKey.CASCADE,
             onUpdate = ForeignKey.CASCADE
         )
     ],
     indices = [
+        Index(value = ["local_record_id"]),
         Index(value = ["ride_id"]),
+        Index(value = ["tracking_session_id"]),
         Index(value = ["timestamp"]),
+        Index(value = ["local_record_id", "timestamp"]),
         Index(value = ["ride_id", "timestamp"]),
         Index(value = ["sample_key"], unique = true)
     ]
@@ -28,8 +31,12 @@ data class GroupRideSampleEntity(
     @PrimaryKey(autoGenerate = true)
     @ColumnInfo(name = "id")
     val id: Long = 0L,
+    @ColumnInfo(name = "local_record_id")
+    val localRecordId: String,
     @ColumnInfo(name = "ride_id")
     val rideId: String,
+    @ColumnInfo(name = "tracking_session_id")
+    val trackingSessionId: String,
     @ColumnInfo(name = "ordinal")
     val ordinal: Int? = null,
     @ColumnInfo(name = "sample_key")

@@ -9,32 +9,33 @@ import kotlinx.coroutines.withContext
 
 internal interface GroupRideLocalStore {
     suspend fun startOrResumeRecord(input: NewGroupRideRecord): GroupRideRecord
-    suspend fun getRecord(rideId: String): GroupRideRecord?
-    suspend fun getAllRecords(): List<GroupRideRecord>
-    suspend fun getUnfinishedRecords(): List<GroupRideRecord>
+    suspend fun getRecordByLocalId(localRecordId: String): GroupRideRecord?
+    suspend fun getRecord(rideId: String, participantUserId: String): GroupRideRecord?
+    suspend fun getRecordsForParticipant(participantUserId: String): List<GroupRideRecord>
+    suspend fun getUnfinishedRecordsForParticipant(participantUserId: String): List<GroupRideRecord>
     suspend fun updateMetadata(
-        rideId: String,
+        localRecordId: String,
         update: GroupRideMetadataUpdate,
         defaultUpdatedAt: Long
     ): GroupRideRecord
     suspend fun appendSamples(
-        rideId: String,
+        localRecordId: String,
         samples: List<NewGpsSample>,
         updatedAt: Long
     ): GroupRideSampleAppendResult
     suspend fun finalizeRecord(
-        rideId: String,
+        localRecordId: String,
         status: GroupRideLocalStatus,
         endedAt: Long,
         updatedAt: Long
     ): GroupRideRecord
     suspend fun getSamplesPage(
-        rideId: String,
+        localRecordId: String,
         afterSampleId: Long,
         limit: Int
     ): GroupRideSamplePage
-    suspend fun getSamplesChronological(rideId: String): List<GroupRideSampleRecord>
-    suspend fun deleteRecord(rideId: String): Boolean
+    suspend fun getSamplesChronological(localRecordId: String): List<GroupRideSampleRecord>
+    suspend fun deleteRecord(localRecordId: String): Boolean
 }
 
 internal class RoomGroupRideLocalStore(
@@ -45,19 +46,27 @@ internal class RoomGroupRideLocalStore(
     private val sampleDao = database.groupRideSampleDao()
 
     override suspend fun startOrResumeRecord(input: NewGroupRideRecord): GroupRideRecord {
-        return wrapDatabaseErrors("start or resume group ride '${input.rideId}'") {
+        val cleanRideId = input.rideId.trim()
+        val cleanUserId = input.participantUserId.trim()
+        return wrapDatabaseErrors("start or resume group ride '$cleanRideId'") {
             database.withTransaction {
-                val existing = recordDao.getRecordById(input.rideId.trim())
+                val existing = recordDao.getRecordByRideAndParticipant(cleanRideId, cleanUserId)
                 if (existing == null) {
                     val entity = input.toEntity()
                     recordDao.insertRecord(entity)
                     return@withTransaction entity.toDomain()
                 }
-                if (existing.status == GroupRideLocalStatus.COMPLETED.wireValue) {
+                if (existing.participantUserId == null) {
                     throw SessionConflictException(
-                        "Group Ride '${input.rideId.trim()}' has already completed and cannot be resumed."
+                        "Legacy Group Ride '$cleanRideId' has unknown ownership and cannot be claimed."
                     )
                 }
+                if (existing.status == GroupRideLocalStatus.COMPLETED.wireValue) {
+                    throw SessionConflictException(
+                        "Group Ride '$cleanRideId' has already completed and cannot be resumed."
+                    )
+                }
+                // Preserve existing localRecordId & trackingSessionId on resume for continuity across restarts.
                 val updated = existing.copy(
                     name = input.name.trim(),
                     groupUsername = input.groupUsername?.trim()?.takeIf { it.isNotEmpty() } ?: existing.groupUsername,
@@ -76,32 +85,46 @@ internal class RoomGroupRideLocalStore(
         }
     }
 
-    override suspend fun getRecord(rideId: String): GroupRideRecord? {
+    override suspend fun getRecordByLocalId(localRecordId: String): GroupRideRecord? {
+        return wrapDatabaseErrors("load group ride record '$localRecordId'") {
+            recordDao.getRecordByLocalId(localRecordId)?.toDomain()
+        }
+    }
+
+    override suspend fun getRecord(rideId: String, participantUserId: String): GroupRideRecord? {
         return wrapDatabaseErrors("load group ride '$rideId'") {
-            recordDao.getRecordById(rideId)?.toDomain()
+            recordDao.getRecordByRideAndParticipant(rideId, participantUserId)?.toDomain()
         }
     }
 
-    override suspend fun getAllRecords(): List<GroupRideRecord> {
-        return wrapDatabaseErrors("list group ride records") {
-            recordDao.getAllRecords().map { it.toDomain() }
+    override suspend fun getRecordsForParticipant(participantUserId: String): List<GroupRideRecord> {
+        return wrapDatabaseErrors("list group ride records for participant") {
+            recordDao.getRecordsForParticipant(participantUserId).map { it.toDomain() }
         }
     }
 
-    override suspend fun getUnfinishedRecords(): List<GroupRideRecord> {
-        return wrapDatabaseErrors("list unfinished group ride records") {
-            recordDao.getUnfinishedRecords().map { it.toDomain() }
+    override suspend fun getUnfinishedRecordsForParticipant(
+        participantUserId: String
+    ): List<GroupRideRecord> {
+        return wrapDatabaseErrors("list unfinished group ride records for participant") {
+            recordDao.getUnfinishedRecordsForParticipant(participantUserId).map { it.toDomain() }
         }
     }
 
     override suspend fun updateMetadata(
-        rideId: String,
+        localRecordId: String,
         update: GroupRideMetadataUpdate,
         defaultUpdatedAt: Long
     ): GroupRideRecord {
-        return wrapDatabaseErrors("update metadata for group ride '$rideId'") {
+        return wrapDatabaseErrors("update metadata for group ride '$localRecordId'") {
             database.withTransaction {
-                val existing = recordDao.getRecordById(rideId) ?: throw SessionNotFoundException(rideId)
+                val existing = recordDao.getRecordByLocalId(localRecordId)
+                    ?: throw SessionNotFoundException(localRecordId)
+                if (existing.participantUserId == null) {
+                    throw SessionConflictException(
+                        "Legacy Group Ride '${existing.rideId}' has unknown ownership and cannot be modified."
+                    )
+                }
                 val updated = existing.copy(
                     name = update.name?.trim()?.takeIf { it.isNotEmpty() } ?: existing.name,
                     groupUsername = update.groupUsername?.trim()?.takeIf { it.isNotEmpty() } ?: existing.groupUsername,
@@ -121,33 +144,51 @@ internal class RoomGroupRideLocalStore(
     }
 
     override suspend fun appendSamples(
-        rideId: String,
+        localRecordId: String,
         samples: List<NewGpsSample>,
         updatedAt: Long
     ): GroupRideSampleAppendResult {
-        return wrapDatabaseErrors("append samples for group ride '$rideId'") {
+        return wrapDatabaseErrors("append samples for group ride '$localRecordId'") {
             database.withTransaction {
-                val existing = recordDao.getRecordById(rideId) ?: throw SessionNotFoundException(rideId)
+                val existing = recordDao.getRecordByLocalId(localRecordId)
+                    ?: throw SessionNotFoundException(localRecordId)
+                if (existing.participantUserId == null) {
+                    throw SessionConflictException(
+                        "Legacy Group Ride '${existing.rideId}' has unknown ownership and cannot accept new samples."
+                    )
+                }
+                if (existing.status != GroupRideLocalStatus.RECORDING.wireValue) {
+                    throw SessionConflictException(
+                        "Group Ride '${existing.rideId}' is '${existing.status}' and cannot accept new samples."
+                    )
+                }
                 if (samples.isEmpty()) {
                     return@withTransaction GroupRideSampleAppendResult(
                         insertedSampleIds = emptyList(),
                         insertedCount = 0,
                         skippedCount = 0,
-                        totalSampleCount = sampleDao.getSampleCountForRide(rideId),
+                        totalSampleCount = sampleDao.getSampleCountForLocalRecord(localRecordId),
                         record = existing.toDomain()
                     )
                 }
 
-                var nextOrdinal = (sampleDao.getMaxOrdinalForRide(rideId) ?: -1) + 1
+                var nextOrdinal = (sampleDao.getMaxOrdinalForLocalRecord(localRecordId) ?: -1) + 1
                 val entitiesToInsert = samples.map { sample ->
                     val assignedOrdinal = sample.ordinal ?: nextOrdinal++
-                    val assignedKey = sample.sampleKey ?: "group-ride:$rideId:$assignedOrdinal"
-                    sample.toGroupRideEntity(rideId, assignedOrdinal, assignedKey)
+                    val assignedKey = sample.sampleKey ?: "gr:$localRecordId:$assignedOrdinal"
+                    sample.toGroupRideEntity(
+                        localRecordId = localRecordId,
+                        rideId = existing.rideId,
+                        trackingSessionId = existing.trackingSessionId,
+                        assignedOrdinal = assignedOrdinal,
+                        assignedSampleKey = assignedKey
+                    )
                 }
 
                 val rowIds = sampleDao.insertSamples(entitiesToInsert)
                 val insertedIds = rowIds.filter { it != -1L }
-                val allSamples = sampleDao.getSamplesForRideChronological(rideId).map { it.toDomain() }
+                val allSamples = sampleDao.getSamplesForLocalRecordChronological(localRecordId)
+                    .map { it.toDomain() }
                 val stats = GroupRideRouteStatsCalculator.compute(
                     startedAtMs = existing.startedAt,
                     endedAtMs = existing.endedAt,
@@ -181,21 +222,28 @@ internal class RoomGroupRideLocalStore(
     }
 
     override suspend fun finalizeRecord(
-        rideId: String,
+        localRecordId: String,
         status: GroupRideLocalStatus,
         endedAt: Long,
         updatedAt: Long
     ): GroupRideRecord {
-        return wrapDatabaseErrors("finalize group ride '$rideId'") {
+        return wrapDatabaseErrors("finalize group ride '$localRecordId'") {
             database.withTransaction {
-                val existing = recordDao.getRecordById(rideId) ?: throw SessionNotFoundException(rideId)
+                val existing = recordDao.getRecordByLocalId(localRecordId)
+                    ?: throw SessionNotFoundException(localRecordId)
+                if (existing.participantUserId == null) {
+                    throw SessionConflictException(
+                        "Legacy Group Ride '${existing.rideId}' has unknown ownership and cannot be finalized by another account."
+                    )
+                }
                 if (existing.status == GroupRideLocalStatus.COMPLETED.wireValue &&
                     existing.endedAt != null
                 ) {
                     return@withTransaction existing.toDomain()
                 }
                 val resolvedEndAt = maxOf(endedAt, existing.startedAt)
-                val allSamples = sampleDao.getSamplesForRideChronological(rideId).map { it.toDomain() }
+                val allSamples = sampleDao.getSamplesForLocalRecordChronological(localRecordId)
+                    .map { it.toDomain() }
                 val stats = GroupRideRouteStatsCalculator.compute(
                     startedAtMs = existing.startedAt,
                     endedAtMs = resolvedEndAt,
@@ -227,15 +275,16 @@ internal class RoomGroupRideLocalStore(
     }
 
     override suspend fun getSamplesPage(
-        rideId: String,
+        localRecordId: String,
         afterSampleId: Long,
         limit: Int
     ): GroupRideSamplePage {
-        return wrapDatabaseErrors("load samples page for group ride '$rideId'") {
+        return wrapDatabaseErrors("load samples page for group ride '$localRecordId'") {
             database.withTransaction {
-                recordDao.getRecordById(rideId) ?: throw SessionNotFoundException(rideId)
-                val fetched = sampleDao.getSamplesPageAfterId(
-                    rideId = rideId,
+                val record = recordDao.getRecordByLocalId(localRecordId)
+                    ?: throw SessionNotFoundException(localRecordId)
+                val fetched = sampleDao.getSamplesPageForLocalRecordAfterId(
+                    localRecordId = localRecordId,
                     afterSampleId = afterSampleId,
                     limit = limit + 1
                 )
@@ -252,7 +301,8 @@ internal class RoomGroupRideLocalStore(
                         )
                     )
                 GroupRideSamplePage(
-                    rideId = rideId,
+                    localRecordId = localRecordId,
+                    rideId = record.rideId,
                     afterSampleId = afterSampleId,
                     nextAfterSampleId = nextCursor,
                     hasMore = hasMore,
@@ -262,16 +312,16 @@ internal class RoomGroupRideLocalStore(
         }
     }
 
-    override suspend fun getSamplesChronological(rideId: String): List<GroupRideSampleRecord> {
-        return wrapDatabaseErrors("load samples for group ride '$rideId'") {
-            recordDao.getRecordById(rideId) ?: throw SessionNotFoundException(rideId)
-            sampleDao.getSamplesForRideChronological(rideId).map { it.toDomain() }
+    override suspend fun getSamplesChronological(localRecordId: String): List<GroupRideSampleRecord> {
+        return wrapDatabaseErrors("load samples for group ride '$localRecordId'") {
+            recordDao.getRecordByLocalId(localRecordId) ?: throw SessionNotFoundException(localRecordId)
+            sampleDao.getSamplesForLocalRecordChronological(localRecordId).map { it.toDomain() }
         }
     }
 
-    override suspend fun deleteRecord(rideId: String): Boolean {
-        return wrapDatabaseErrors("delete group ride '$rideId'") {
-            recordDao.deleteRecordById(rideId) > 0
+    override suspend fun deleteRecord(localRecordId: String): Boolean {
+        return wrapDatabaseErrors("delete group ride '$localRecordId'") {
+            recordDao.deleteRecordByLocalId(localRecordId) > 0
         }
     }
 
@@ -308,6 +358,15 @@ class GroupRideRepository internal constructor(
         if (input.rideId.isBlank()) {
             throw InvalidTrackingDataException("Group ride id must not be blank.")
         }
+        if (input.participantUserId.isBlank()) {
+            throw InvalidTrackingDataException("Group ride participantUserId must not be blank.")
+        }
+        if (input.trackingSessionId.isBlank()) {
+            throw InvalidTrackingDataException("Group ride trackingSessionId must not be blank.")
+        }
+        if (input.localRecordId.isBlank()) {
+            throw InvalidTrackingDataException("Group ride localRecordId must not be blank.")
+        }
         if (input.name.isBlank()) {
             throw InvalidTrackingDataException("Group ride name must not be blank.")
         }
@@ -319,41 +378,78 @@ class GroupRideRepository internal constructor(
         }
     }
 
-    suspend fun getRecord(rideId: String): GroupRideRecord? {
+    suspend fun getRecordByLocalId(localRecordId: String): GroupRideRecord? {
+        val id = localRecordId.trim()
+        if (id.isEmpty()) throw InvalidTrackingDataException("Group ride localRecordId must not be blank.")
+        return withContext(ioDispatcher) {
+            localStore.getRecordByLocalId(id)
+        }
+    }
+
+    suspend fun getRecord(rideId: String, participantUserId: String): GroupRideRecord? {
         val id = rideId.trim()
+        val uid = participantUserId.trim()
         if (id.isEmpty()) throw InvalidTrackingDataException("Group ride id must not be blank.")
+        if (uid.isEmpty()) throw InvalidTrackingDataException("Group ride participantUserId must not be blank.")
         return withContext(ioDispatcher) {
-            localStore.getRecord(id)
+            localStore.getRecord(id, uid)
         }
     }
 
-    suspend fun getAllRecords(): List<GroupRideRecord> {
+    /**
+     * Returns only records owned by [participantUserId].
+     * Legacy v2 records with `participant_user_id IS NULL` and records belonging to other accounts
+     * are strictly excluded.
+     */
+    suspend fun getRecordsForParticipant(participantUserId: String): List<GroupRideRecord> {
+        val uid = participantUserId.trim()
+        if (uid.isEmpty()) return emptyList()
         return withContext(ioDispatcher) {
-            localStore.getAllRecords()
+            localStore.getRecordsForParticipant(uid)
         }
     }
 
-    suspend fun getUnfinishedRecords(): List<GroupRideRecord> {
+    /**
+     * Returns only unfinished (`status = 'recording'`) records owned by [participantUserId].
+     * Legacy v2 records with unknown ownership are never auto-recovered under another account.
+     */
+    suspend fun getUnfinishedRecordsForParticipant(participantUserId: String): List<GroupRideRecord> {
+        val uid = participantUserId.trim()
+        if (uid.isEmpty()) return emptyList()
         return withContext(ioDispatcher) {
-            localStore.getUnfinishedRecords()
+            localStore.getUnfinishedRecordsForParticipant(uid)
         }
     }
 
-    suspend fun updateMetadata(rideId: String, update: GroupRideMetadataUpdate): GroupRideRecord {
-        val id = rideId.trim()
-        if (id.isEmpty()) throw InvalidTrackingDataException("Group ride id must not be blank.")
+    suspend fun updateMetadata(
+        localRecordId: String,
+        update: GroupRideMetadataUpdate,
+        expectedParticipantUserId: String? = null
+    ): GroupRideRecord {
+        val id = localRecordId.trim()
+        if (id.isEmpty()) throw InvalidTrackingDataException("Group ride localRecordId must not be blank.")
         return withContext(ioDispatcher) {
+            val existing = localStore.getRecordByLocalId(id) ?: throw SessionNotFoundException(id)
+            enforceOwnership(existing, expectedParticipantUserId)
             localStore.updateMetadata(id, update, clockMs())
         }
     }
 
-    suspend fun appendSample(rideId: String, sample: NewGpsSample): GroupRideSampleAppendResult {
-        return appendSamples(rideId, listOf(sample))
+    suspend fun appendSample(
+        localRecordId: String,
+        sample: NewGpsSample,
+        expectedParticipantUserId: String? = null
+    ): GroupRideSampleAppendResult {
+        return appendSamples(localRecordId, listOf(sample), expectedParticipantUserId)
     }
 
-    suspend fun appendSamples(rideId: String, samples: List<NewGpsSample>): GroupRideSampleAppendResult {
-        val id = rideId.trim()
-        if (id.isEmpty()) throw InvalidTrackingDataException("Group ride id must not be blank.")
+    suspend fun appendSamples(
+        localRecordId: String,
+        samples: List<NewGpsSample>,
+        expectedParticipantUserId: String? = null
+    ): GroupRideSampleAppendResult {
+        val id = localRecordId.trim()
+        if (id.isEmpty()) throw InvalidTrackingDataException("Group ride localRecordId must not be blank.")
         for ((idx, sample) in samples.withIndex()) {
             if (!sample.latitude.isFinite() || sample.latitude < -90.0 || sample.latitude > 90.0) {
                 throw InvalidTrackingDataException("Sample[$idx] latitude must be within [-90, 90].")
@@ -366,75 +462,124 @@ class GroupRideRepository internal constructor(
             }
         }
         return withContext(ioDispatcher) {
+            if (expectedParticipantUserId != null) {
+                val existing = localStore.getRecordByLocalId(id) ?: throw SessionNotFoundException(id)
+                enforceOwnership(existing, expectedParticipantUserId)
+            }
             localStore.appendSamples(id, samples, clockMs())
         }
     }
 
     suspend fun finalizeRecord(
-        rideId: String,
+        localRecordId: String,
         status: GroupRideLocalStatus = GroupRideLocalStatus.COMPLETED,
         endedAt: Long = clockMs(),
-        updatedAt: Long = endedAt
+        updatedAt: Long = endedAt,
+        expectedParticipantUserId: String? = null
     ): GroupRideRecord {
-        val id = rideId.trim()
-        if (id.isEmpty()) throw InvalidTrackingDataException("Group ride id must not be blank.")
+        val id = localRecordId.trim()
+        if (id.isEmpty()) throw InvalidTrackingDataException("Group ride localRecordId must not be blank.")
         if (status != GroupRideLocalStatus.COMPLETED && status != GroupRideLocalStatus.INTERRUPTED) {
             throw InvalidTrackingDataException("finalizeRecord requires COMPLETED or INTERRUPTED.")
         }
         return withContext(ioDispatcher) {
+            val existing = localStore.getRecordByLocalId(id) ?: throw SessionNotFoundException(id)
+            enforceOwnership(existing, expectedParticipantUserId)
             localStore.finalizeRecord(id, status, endedAt, updatedAt)
         }
     }
 
-    suspend fun reconcileUnfinishedRecords(activeRideId: String? = null): Int {
+    suspend fun finalizeRideForParticipant(
+        rideId: String,
+        participantUserId: String,
+        status: GroupRideLocalStatus = GroupRideLocalStatus.COMPLETED,
+        endedAt: Long = clockMs(),
+        updatedAt: Long = endedAt
+    ): GroupRideRecord? {
+        val cleanRideId = rideId.trim()
+        val cleanUserId = participantUserId.trim()
+        if (cleanRideId.isEmpty() || cleanUserId.isEmpty()) return null
         return withContext(ioDispatcher) {
-            val unfinished = localStore.getUnfinishedRecords()
-            var count = 0
-            for (record in unfinished) {
-                if (activeRideId != null && record.rideId == activeRideId) continue
-                val endedAt = record.checkpointCaptureAt?.takeIf { it > record.startedAt } ?: record.startedAt
-                val now = maxOf(clockMs(), endedAt)
-                localStore.finalizeRecord(
-                    rideId = record.rideId,
-                    status = GroupRideLocalStatus.INTERRUPTED,
-                    endedAt = endedAt,
-                    updatedAt = now
-                )
-                count++
-            }
-            count
+            val existing = localStore.getRecord(cleanRideId, cleanUserId) ?: return@withContext null
+            localStore.finalizeRecord(existing.localRecordId, status, endedAt, updatedAt)
         }
     }
 
-    suspend fun getSamplesPage(
+    suspend fun getSamplesPageForParticipant(
         rideId: String,
+        participantUserId: String,
+        localRecordId: String? = null,
         afterSampleId: Long = 0L,
         limit: Int = TrackingRepository.DEFAULT_SAMPLE_PAGE_LIMIT
     ): GroupRideSamplePage {
-        val id = rideId.trim()
-        if (id.isEmpty()) throw InvalidTrackingDataException("Group ride id must not be blank.")
+        val cleanRideId = rideId.trim()
+        val cleanUserId = participantUserId.trim()
+        if (cleanRideId.isEmpty()) throw InvalidTrackingDataException("Group ride id must not be blank.")
+        if (cleanUserId.isEmpty()) throw InvalidTrackingDataException("Group ride participantUserId must not be blank.")
         if (afterSampleId < 0L) throw InvalidTrackingDataException("afterSampleId must be non-negative.")
         if (limit < 1 || limit > TrackingRepository.MAX_SAMPLE_PAGE_LIMIT) {
             throw InvalidTrackingDataException("limit must be between 1 and ${TrackingRepository.MAX_SAMPLE_PAGE_LIMIT}.")
         }
         return withContext(ioDispatcher) {
-            localStore.getSamplesPage(id, afterSampleId, limit)
+            val record = if (!localRecordId.isNullOrBlank()) {
+                localStore.getRecordByLocalId(localRecordId.trim())
+            } else {
+                localStore.getRecord(cleanRideId, cleanUserId)
+            } ?: throw SessionNotFoundException(localRecordId ?: cleanRideId)
+            if (record.participantUserId != cleanUserId || record.rideId != cleanRideId) {
+                throw SessionNotFoundException(record.localRecordId)
+            }
+            localStore.getSamplesPage(record.localRecordId, afterSampleId, limit)
         }
     }
 
-    suspend fun getSamplesChronological(rideId: String): List<GroupRideSampleRecord> {
-        val id = rideId.trim()
-        if (id.isEmpty()) throw InvalidTrackingDataException("Group ride id must not be blank.")
+    suspend fun getSamplesChronological(
+        localRecordId: String,
+        expectedParticipantUserId: String? = null
+    ): List<GroupRideSampleRecord> {
+        val id = localRecordId.trim()
+        if (id.isEmpty()) throw InvalidTrackingDataException("Group ride localRecordId must not be blank.")
         return withContext(ioDispatcher) {
+            val existing = localStore.getRecordByLocalId(id) ?: throw SessionNotFoundException(id)
+            if (expectedParticipantUserId != null && existing.participantUserId != expectedParticipantUserId.trim()) {
+                throw SessionNotFoundException(id)
+            }
             localStore.getSamplesChronological(id)
         }
     }
 
-    suspend fun deleteRecord(rideId: String): Boolean {
-        val id = rideId.trim()
-        if (id.isEmpty()) throw InvalidTrackingDataException("Group ride id must not be blank.")
+    suspend fun deleteRecordForParticipant(
+        rideId: String,
+        participantUserId: String,
+        localRecordId: String? = null
+    ): Boolean {
+        val cleanRideId = rideId.trim()
+        val cleanUserId = participantUserId.trim()
+        if (cleanRideId.isEmpty() || cleanUserId.isEmpty()) return false
         return withContext(ioDispatcher) {
-            localStore.deleteRecord(id)
+            val record = if (!localRecordId.isNullOrBlank()) {
+                localStore.getRecordByLocalId(localRecordId.trim())
+            } else {
+                localStore.getRecord(cleanRideId, cleanUserId)
+            } ?: return@withContext false
+            if (record.participantUserId != cleanUserId || record.rideId != cleanRideId) {
+                return@withContext false
+            }
+            localStore.deleteRecord(record.localRecordId)
+        }
+    }
+
+    private fun enforceOwnership(record: GroupRideRecord, expectedParticipantUserId: String?) {
+        val owner = record.participantUserId
+        if (owner.isNullOrBlank()) {
+            throw SessionConflictException(
+                "Legacy Group Ride '${record.rideId}' has unknown ownership and cannot be accessed."
+            )
+        }
+        if (expectedParticipantUserId != null && owner != expectedParticipantUserId.trim()) {
+            throw SessionConflictException(
+                "Group Ride record '${record.localRecordId}' belongs to a different account."
+            )
         }
     }
 

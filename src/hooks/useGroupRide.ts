@@ -167,25 +167,39 @@ export function useGroupRide(auth: AuthState): GroupRideController {
   );
 
   const refreshLocalHistory = useCallback(async () => {
+    const uid = activeUserIdRef.current;
+    if (!uid) {
+      setLocalRideRecords([]);
+      setLocalHistoryLoaded(true);
+      return;
+    }
     try {
-      const records = await groupRideLocalHistoryStore.listRecords();
-      setLocalRideRecords(records);
+      const records = await groupRideLocalHistoryStore.listRecords(uid);
+      if (activeUserIdRef.current === uid) {
+        setLocalRideRecords(records);
+      }
     } catch (err) {
       console.warn('[group-ride] Failed to load local ride history.', err);
     } finally {
-      setLocalHistoryLoaded(true);
+      if (activeUserIdRef.current === uid) {
+        setLocalHistoryLoaded(true);
+      }
     }
   }, []);
 
   useEffect(() => {
+    setLocalRideRecords([]);
+    setLocalHistoryLoaded(false);
     void refreshLocalHistory();
-  }, [refreshLocalHistory]);
+  }, [userId, refreshLocalHistory]);
 
   const deleteLocalRideHistory = useCallback(
     async (rideId: string) => {
+      const uid = activeUserIdRef.current;
+      if (!uid) return;
       setBusyActionKey(`delete-local:${rideId}`);
       try {
-        await groupRideLocalHistoryStore.deleteRecord(rideId);
+        await groupRideLocalHistoryStore.deleteRecord(rideId, uid);
         await refreshLocalHistory();
       } catch (err) {
         const msg =
@@ -284,6 +298,8 @@ export function useGroupRide(auth: AuthState): GroupRideController {
       setRecordingError(null);
       setTrackingExperienceRideId(null);
       setTrackingStatus(INITIAL_GROUP_RIDE_TRACKING_STATUS);
+      setLocalRideRecords([]);
+      setLocalRecordingRideId(null);
       setBusyActionKey(null);
       return;
     }
@@ -317,12 +333,19 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     [activeRides]
   );
 
-  const hasExistingLocalRecordingForLiveRide = useMemo(() => {
-    if (!liveActiveRide) return false;
-    return localRideRecords.some(
-      (r) => r.rideId === liveActiveRide.id && r.status === 'recording'
+  const existingLocalRecordingForLiveRide = useMemo(() => {
+    if (!liveActiveRide || !userId) return null;
+    return (
+      localRideRecords.find(
+        (r) =>
+          r.rideId === liveActiveRide.id &&
+          r.participantUserId === userId &&
+          r.status === 'recording'
+      ) ?? null
     );
-  }, [localRideRecords, liveActiveRide?.id]);
+  }, [localRideRecords, liveActiveRide?.id, userId]);
+
+  const hasExistingLocalRecordingForLiveRide = Boolean(existingLocalRecordingForLiveRide);
 
   const enterTrackingExperience = useCallback((rideId: string | null) => {
     setTrackingExperienceRideId(rideId);
@@ -343,6 +366,8 @@ export function useGroupRide(auth: AuthState): GroupRideController {
         forceRetry,
         shouldStartNew,
         hasExistingLocalRecording,
+        existingLocalRecordId: existingLocalRecordingForLiveRide?.localRecordId ?? null,
+        existingTrackingSessionId: existingLocalRecordingForLiveRide?.trackingSessionId ?? null,
       });
       setLocalRecordingRideId(outcome.activeRecordingId);
       setRecordingError(outcome.recordingError);
@@ -371,7 +396,11 @@ export function useGroupRide(auth: AuthState): GroupRideController {
       }
       return outcome;
     },
-    [userId]
+    [
+      userId,
+      existingLocalRecordingForLiveRide?.localRecordId,
+      existingLocalRecordingForLiveRide?.trackingSessionId,
+    ]
   );
 
   useEffect(() => {
@@ -432,26 +461,35 @@ export function useGroupRide(auth: AuthState): GroupRideController {
               return;
             }
             const fixTs = pos.timestamp || Date.now();
+            const activeLocalId = recordingSyncRef.current.getState().activeLocalRecordId;
             void groupRideLocalHistoryStore
-              .appendTrackPoint(liveActiveRide.id, {
-                latitude: pos.coords.latitude,
-                longitude: pos.coords.longitude,
-                timestampMs: fixTs,
-                accuracyMeters: Number.isFinite(pos.coords.accuracy)
-                  ? pos.coords.accuracy
-                  : null,
-                speedMps:
-                  pos.coords.speed !== null && Number.isFinite(pos.coords.speed)
-                    ? pos.coords.speed
+              .appendTrackPoint(
+                liveActiveRide.id,
+                {
+                  latitude: pos.coords.latitude,
+                  longitude: pos.coords.longitude,
+                  timestampMs: fixTs,
+                  accuracyMeters: Number.isFinite(pos.coords.accuracy)
+                    ? pos.coords.accuracy
                     : null,
-                headingDegrees:
-                  pos.coords.heading !== null && Number.isFinite(pos.coords.heading)
-                    ? pos.coords.heading
-                    : null,
-              })
+                  speedMps:
+                    pos.coords.speed !== null && Number.isFinite(pos.coords.speed)
+                      ? pos.coords.speed
+                      : null,
+                  headingDegrees:
+                    pos.coords.heading !== null && Number.isFinite(pos.coords.heading)
+                      ? pos.coords.heading
+                      : null,
+                },
+                userId,
+                activeLocalId
+              )
               .then(async () => {
                 if (cancelled) return;
-                const updated = await groupRideLocalHistoryStore.getRecord(liveActiveRide.id);
+                const updated = await groupRideLocalHistoryStore.getRecord(
+                  liveActiveRide.id,
+                  userId
+                );
                 if (!cancelled) {
                   setTrackingStatus({
                     phase: 'active',
@@ -526,10 +564,15 @@ export function useGroupRide(auth: AuthState): GroupRideController {
 
     let cancelled = false;
     const poll = async () => {
-      const snapshot = await groupRideLocalHistoryStore.getRecordingStatus();
+      const uid = activeUserIdRef.current;
+      if (!uid) return;
+      const snapshot = await groupRideLocalHistoryStore.getRecordingStatus(uid);
       if (cancelled || !snapshot) return;
       const matchingRideId = trackingExperienceRideId ?? localRecordingRideId;
       if (snapshot.activeRideId && matchingRideId && snapshot.activeRideId !== matchingRideId) {
+        return;
+      }
+      if (snapshot.activeParticipantUserId && snapshot.activeParticipantUserId !== uid) {
         return;
       }
       setTrackingStatus({
@@ -553,7 +596,7 @@ export function useGroupRide(auth: AuthState): GroupRideController {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [trackingExperienceRideId, localRecordingRideId]);
+  }, [trackingExperienceRideId, localRecordingRideId, userId]);
 
   const retryLocalRecording = useCallback(async () => {
     setBusyActionKey('retry-recording');
@@ -626,8 +669,10 @@ export function useGroupRide(auth: AuthState): GroupRideController {
 
   const reconcile = useCallback(() => {
     void refreshAll();
+    const uid = activeUserIdRef.current;
+    if (!uid) return;
     void readNativeAuthCredentials()
-      .then((creds) => groupRideLocalHistoryStore.reconcileRemoteRecording(creds))
+      .then((creds) => groupRideLocalHistoryStore.reconcileRemoteRecording(creds, uid))
       .then(() => refreshLocalHistory())
       .catch(() => undefined);
   }, [refreshAll, refreshLocalHistory]);
@@ -744,7 +789,7 @@ export function useGroupRide(auth: AuthState): GroupRideController {
             event_id: result.eventId,
           });
         }
-        await recordingSyncRef.current.finalizeExplicitly(rideId, result.endedAtIso);
+        await recordingSyncRef.current.finalizeExplicitly(rideId, result.endedAtIso, uid);
         setLocalRecordingRideId(recordingSyncRef.current.getState().activeRecordingId);
         setRecordingError(null);
         await refreshLocalHistory();
@@ -777,7 +822,7 @@ export function useGroupRide(auth: AuthState): GroupRideController {
             event_id: result.eventId,
           });
         }
-        await recordingSyncRef.current.finalizeExplicitly(rideId, result.leftAtIso);
+        await recordingSyncRef.current.finalizeExplicitly(rideId, result.leftAtIso, uid);
         setLocalRecordingRideId(recordingSyncRef.current.getState().activeRecordingId);
         setRecordingError(null);
         await refreshLocalHistory();

@@ -10,13 +10,23 @@ import androidx.room.PrimaryKey
     indices = [
         Index(value = ["status"]),
         Index(value = ["started_at"]),
-        Index(value = ["updated_at"])
+        Index(value = ["updated_at"]),
+        Index(value = ["ride_id"]),
+        Index(value = ["participant_user_id"]),
+        Index(value = ["ride_id", "participant_user_id"]),
+        Index(value = ["tracking_session_id"], unique = true)
     ]
 )
 data class GroupRideRecordEntity(
     @PrimaryKey
+    @ColumnInfo(name = "local_record_id")
+    val localRecordId: String,
     @ColumnInfo(name = "ride_id")
     val rideId: String,
+    @ColumnInfo(name = "participant_user_id")
+    val participantUserId: String? = null,
+    @ColumnInfo(name = "tracking_session_id")
+    val trackingSessionId: String,
     @ColumnInfo(name = "name")
     val name: String,
     @ColumnInfo(name = "group_username")

@@ -513,7 +513,9 @@ object WaylineTrackingBridgeMapper {
     fun serializeGroupRideSample(record: GroupRideSampleRecord): Map<String, Any?> {
         return linkedMapOf(
             "id" to record.id,
+            "localRecordId" to record.localRecordId,
             "rideId" to record.rideId,
+            "trackingSessionId" to record.trackingSessionId,
             "ordinal" to record.ordinal,
             "sampleKey" to record.sampleKey,
             "latitude" to record.latitude,
@@ -536,6 +538,7 @@ object WaylineTrackingBridgeMapper {
 
     fun serializeGroupRideSamplePage(page: GroupRideSamplePage): Map<String, Any?> {
         return linkedMapOf(
+            "localRecordId" to page.localRecordId,
             "rideId" to page.rideId,
             "afterSampleId" to page.afterSampleId,
             "nextAfterSampleId" to page.nextAfterSampleId,
@@ -547,7 +550,10 @@ object WaylineTrackingBridgeMapper {
 
     fun serializeGroupRideRecord(record: GroupRideRecord): Map<String, Any?> {
         return linkedMapOf(
+            "localRecordId" to record.localRecordId,
             "rideId" to record.rideId,
+            "participantUserId" to record.participantUserId,
+            "trackingSessionId" to record.trackingSessionId,
             "name" to record.name,
             "groupUsername" to record.groupUsername,
             "destination" to record.destination,

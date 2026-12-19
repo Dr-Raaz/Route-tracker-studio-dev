@@ -8,6 +8,9 @@ import java.util.concurrent.atomic.AtomicReference
  */
 data class GroupRideRecordingStatusSnapshot(
     val activeRideId: String? = null,
+    val activeLocalRecordId: String? = null,
+    val activeParticipantUserId: String? = null,
+    val activeTrackingSessionId: String? = null,
     val phase: String = PHASE_IDLE,
     val sampleCount: Int = 0,
     val lastSampleTimestampMs: Long? = null,
@@ -17,6 +20,9 @@ data class GroupRideRecordingStatusSnapshot(
 ) {
     fun toWireMap(): Map<String, Any?> = linkedMapOf(
         "activeRideId" to activeRideId,
+        "activeLocalRecordId" to activeLocalRecordId,
+        "activeParticipantUserId" to activeParticipantUserId,
+        "activeTrackingSessionId" to activeTrackingSessionId,
         "phase" to phase,
         "sampleCount" to sampleCount,
         "lastSampleTimestampMs" to lastSampleTimestampMs,

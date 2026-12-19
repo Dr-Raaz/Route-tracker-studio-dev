@@ -113,13 +113,22 @@ class TrackingServiceController(
     private var activeGroupRideId: String? = null
 
     @GuardedBy("stateLock")
+    private var activeGroupRideLocalRecordId: String? = null
+
+    @GuardedBy("stateLock")
+    private var activeGroupRideParticipantUserId: String? = null
+
+    @GuardedBy("stateLock")
+    private var activeGroupRideTrackingSessionId: String? = null
+
+    @GuardedBy("stateLock")
     private var activeGroupRideName: String? = null
 
     @GuardedBy("stateLock")
     private var activeGroupRideSampleCount: Int = 0
 
     @GuardedBy("stateLock")
-    private var acceptingGroupRideSamplesForId: String? = null
+    private var acceptingGroupRideSamplesForLocalId: String? = null
 
     @GuardedBy("stateLock")
     private var groupRideWriteGeneration: Long = 0L
@@ -256,7 +265,7 @@ class TrackingServiceController(
             liveShareConsumers.isEmpty() &&
                 phase != TrackingServicePhase.RECORDING &&
                 phase != TrackingServicePhase.STARTING &&
-                activeGroupRideId == null
+                activeGroupRideLocalRecordId == null
         }
         if (shouldStop) locationEngine.stop()
     }
@@ -274,11 +283,15 @@ class TrackingServiceController(
     }
 
     fun isGroupRideRecordingActive(): Boolean = synchronized(stateLock) {
-        activeGroupRideId != null
+        activeGroupRideLocalRecordId != null
     }
 
     fun activeGroupRideInfo(): Triple<String?, String?, Int> = synchronized(stateLock) {
         Triple(activeGroupRideId, activeGroupRideName, activeGroupRideSampleCount)
+    }
+
+    fun activeGroupRideIdentity(): Triple<String?, String?, String?> = synchronized(stateLock) {
+        Triple(activeGroupRideLocalRecordId, activeGroupRideParticipantUserId, activeGroupRideTrackingSessionId)
     }
 
     fun hasAnyLocationOwner(): Boolean = synchronized(stateLock) {
@@ -301,6 +314,9 @@ class TrackingServiceController(
             groupRideStateRegistry.update {
                 it.copy(
                     activeRideId = null,
+                    activeLocalRecordId = null,
+                    activeParticipantUserId = null,
+                    activeTrackingSessionId = null,
                     phase = GroupRideRecordingStatusSnapshot.PHASE_PERMISSION_MISSING,
                     isLocationAvailable = false,
                     lastError = msg
@@ -311,10 +327,23 @@ class TrackingServiceController(
             )
         }
         val cleanedRideId = input.rideId.trim()
+        val cleanedUserId = input.participantUserId.trim()
+        val previousActiveLocalId = synchronized(stateLock) { activeGroupRideLocalRecordId }
         val previousActiveRideId = synchronized(stateLock) { activeGroupRideId }
+        val previousActiveUserId = synchronized(stateLock) { activeGroupRideParticipantUserId }
         val alreadyHoldingConsumer = TrackingConsumerId.GROUP_RIDE_RECORDING in locationEngine.getActiveConsumerIds()
-        if (previousActiveRideId != null && previousActiveRideId != cleanedRideId) {
-            finalizeGroupRideInternalLocked(previousActiveRideId, GroupRideLocalStatus.COMPLETED)
+        if (previousActiveLocalId != null &&
+            (previousActiveRideId != cleanedRideId || previousActiveUserId != cleanedUserId)
+        ) {
+            // Account switch or ride switch: stop previous recording cleanly without deleting history.
+            finalizeGroupRideInternalLocked(
+                localRecordId = previousActiveLocalId,
+                targetStatus = if (previousActiveUserId != cleanedUserId) {
+                    GroupRideLocalStatus.INTERRUPTED
+                } else {
+                    GroupRideLocalStatus.COMPLETED
+                }
+            )
         }
 
         val record = try {
@@ -323,7 +352,10 @@ class TrackingServiceController(
             val msg = conflict.message ?: "Group Ride '$cleanedRideId' has already completed."
             groupRideStateRegistry.update {
                 it.copy(
-                    activeRideId = if (it.activeRideId == cleanedRideId) null else it.activeRideId,
+                    activeRideId = if (it.activeRideId == cleanedRideId && it.activeParticipantUserId == cleanedUserId) null else it.activeRideId,
+                    activeLocalRecordId = if (it.activeRideId == cleanedRideId && it.activeParticipantUserId == cleanedUserId) null else it.activeLocalRecordId,
+                    activeParticipantUserId = if (it.activeRideId == cleanedRideId && it.activeParticipantUserId == cleanedUserId) null else it.activeParticipantUserId,
+                    activeTrackingSessionId = if (it.activeRideId == cleanedRideId && it.activeParticipantUserId == cleanedUserId) null else it.activeTrackingSessionId,
                     phase = GroupRideRecordingStatusSnapshot.PHASE_STOPPED,
                     lastError = msg
                 )
@@ -347,17 +379,23 @@ class TrackingServiceController(
             )
         }
 
-        if (previousActiveRideId == record.rideId && alreadyHoldingConsumer) {
+        if (previousActiveLocalId == record.localRecordId && alreadyHoldingConsumer) {
             synchronized(stateLock) {
                 activeGroupRideId = record.rideId
+                activeGroupRideLocalRecordId = record.localRecordId
+                activeGroupRideParticipantUserId = record.participantUserId
+                activeGroupRideTrackingSessionId = record.trackingSessionId
                 activeGroupRideName = record.name
                 activeGroupRideSampleCount = record.sampleCount
-                acceptingGroupRideSamplesForId = record.rideId
+                acceptingGroupRideSamplesForLocalId = record.localRecordId
             }
             val reconcileConfig = locationEngine.reconcileActiveRequest()
             groupRideStateRegistry.update {
                 it.copy(
                     activeRideId = record.rideId,
+                    activeLocalRecordId = record.localRecordId,
+                    activeParticipantUserId = record.participantUserId,
+                    activeTrackingSessionId = record.trackingSessionId,
                     phase = if (record.sampleCount > 0) {
                         GroupRideRecordingStatusSnapshot.PHASE_ACTIVE
                     } else {
@@ -378,9 +416,12 @@ class TrackingServiceController(
 
         synchronized(stateLock) {
             activeGroupRideId = record.rideId
+            activeGroupRideLocalRecordId = record.localRecordId
+            activeGroupRideParticipantUserId = record.participantUserId
+            activeGroupRideTrackingSessionId = record.trackingSessionId
             activeGroupRideName = record.name
             activeGroupRideSampleCount = record.sampleCount
-            acceptingGroupRideSamplesForId = record.rideId
+            acceptingGroupRideSamplesForLocalId = record.localRecordId
             groupRideWriteGeneration += 1L
         }
 
@@ -395,6 +436,9 @@ class TrackingServiceController(
                 groupRideStateRegistry.update {
                     it.copy(
                         activeRideId = record.rideId,
+                        activeLocalRecordId = record.localRecordId,
+                        activeParticipantUserId = record.participantUserId,
+                        activeTrackingSessionId = record.trackingSessionId,
                         phase = initialPhase,
                         sampleCount = record.sampleCount,
                         lastSampleTimestampMs = record.checkpointCaptureAt,
@@ -416,17 +460,25 @@ class TrackingServiceController(
             }
             is LocationEngineStartResult.Rejected -> {
                 synchronized(stateLock) {
-                    if (activeGroupRideId == record.rideId) {
-                        acceptingGroupRideSamplesForId = null
+                    if (activeGroupRideLocalRecordId == record.localRecordId) {
+                        acceptingGroupRideSamplesForLocalId = null
                         activeGroupRideId = null
+                        activeGroupRideLocalRecordId = null
+                        activeGroupRideParticipantUserId = null
+                        activeGroupRideTrackingSessionId = null
                         activeGroupRideName = null
                         activeGroupRideSampleCount = 0
                         groupRideWriteGeneration += 1L
                     }
                 }
-                if (previousActiveRideId != record.rideId) {
+                if (previousActiveLocalId != record.localRecordId) {
                     runCatching {
-                        repo.finalizeRecord(record.rideId, GroupRideLocalStatus.INTERRUPTED, clockMs())
+                        repo.finalizeRecord(
+                            localRecordId = record.localRecordId,
+                            status = GroupRideLocalStatus.INTERRUPTED,
+                            endedAt = clockMs(),
+                            expectedParticipantUserId = record.participantUserId
+                        )
                     }
                 }
                 val rejectedPhase = when (result.error) {
@@ -439,6 +491,9 @@ class TrackingServiceController(
                 groupRideStateRegistry.update {
                     it.copy(
                         activeRideId = null,
+                        activeLocalRecordId = null,
+                        activeParticipantUserId = record.participantUserId,
+                        activeTrackingSessionId = null,
                         phase = rejectedPhase,
                         isLocationAvailable = false,
                         locationServicesEnabled = result.error !is LocationEngineError.LocationServicesDisabled,
@@ -452,17 +507,36 @@ class TrackingServiceController(
 
     suspend fun updateGroupRideRecordingMetadata(
         rideId: String,
-        update: GroupRideMetadataUpdate
+        update: GroupRideMetadataUpdate,
+        participantUserId: String? = null
     ): GroupRideRecord? = lifecycleMutex.withLock {
         val repo = groupRideRepository ?: return@withLock null
+        val targetLocalId = synchronized(stateLock) {
+            if (activeGroupRideId == rideId.trim() &&
+                (participantUserId == null || activeGroupRideParticipantUserId == participantUserId.trim())
+            ) {
+                activeGroupRideLocalRecordId
+            } else {
+                null
+            }
+        } ?: if (!participantUserId.isNullOrBlank()) {
+            repo.getRecord(rideId.trim(), participantUserId.trim())?.localRecordId
+        } else {
+            null
+        } ?: return@withLock null
+
         val updated = runCatching {
             groupRideWriteMutex.withLock {
-                repo.updateMetadata(rideId, update)
+                repo.updateMetadata(
+                    localRecordId = targetLocalId,
+                    update = update,
+                    expectedParticipantUserId = participantUserId
+                )
             }
         }.getOrNull() ?: return@withLock null
         var shouldNotify = false
         synchronized(stateLock) {
-            if (activeGroupRideId == updated.rideId) {
+            if (activeGroupRideLocalRecordId == updated.localRecordId) {
                 activeGroupRideName = updated.name
                 shouldNotify = true
             }
@@ -475,20 +549,24 @@ class TrackingServiceController(
 
     suspend fun stopGroupRideRecording(
         rideId: String? = null,
+        participantUserId: String? = null,
         targetStatus: GroupRideLocalStatus = GroupRideLocalStatus.COMPLETED,
         endedAtMs: Long? = null,
         terminalPhase: String = GroupRideRecordingStatusSnapshot.PHASE_STOPPED,
         terminalError: String? = null
     ): GroupRideRecord? = lifecycleMutex.withLock {
-        val targetId = synchronized(stateLock) {
-            val current = activeGroupRideId
-            if (rideId != null && current != rideId.trim()) {
+        val targetLocalId = synchronized(stateLock) {
+            val currentLocalId = activeGroupRideLocalRecordId ?: return@withLock null
+            if (rideId != null && activeGroupRideId != rideId.trim()) {
                 return@withLock null
             }
-            current
-        } ?: return@withLock null
+            if (participantUserId != null && activeGroupRideParticipantUserId != participantUserId.trim()) {
+                return@withLock null
+            }
+            currentLocalId
+        }
         finalizeGroupRideInternalLocked(
-            rideId = targetId,
+            localRecordId = targetLocalId,
             targetStatus = targetStatus,
             endedAtMs = endedAtMs,
             terminalPhase = terminalPhase,
@@ -497,15 +575,18 @@ class TrackingServiceController(
     }
 
     private suspend fun finalizeGroupRideInternalLocked(
-        rideId: String,
+        localRecordId: String,
         targetStatus: GroupRideLocalStatus,
         endedAtMs: Long? = null,
         terminalPhase: String = GroupRideRecordingStatusSnapshot.PHASE_STOPPED,
         terminalError: String? = null
     ): GroupRideRecord? {
-        synchronized(stateLock) {
-            if (activeGroupRideId == rideId) {
-                acceptingGroupRideSamplesForId = null
+        val ownerUserId = synchronized(stateLock) {
+            if (activeGroupRideLocalRecordId == localRecordId) {
+                acceptingGroupRideSamplesForLocalId = null
+                activeGroupRideParticipantUserId
+            } else {
+                null
             }
         }
         if (TrackingConsumerId.GROUP_RIDE_RECORDING in locationEngine.getActiveConsumerIds()) {
@@ -518,26 +599,33 @@ class TrackingServiceController(
             runCatching {
                 groupRideWriteMutex.withLock {
                     repo.finalizeRecord(
-                        rideId = rideId,
+                        localRecordId = localRecordId,
                         status = targetStatus,
                         endedAt = resolvedEndedAt,
-                        updatedAt = maxOf(now, resolvedEndedAt)
+                        updatedAt = maxOf(now, resolvedEndedAt),
+                        expectedParticipantUserId = ownerUserId
                     )
                 }
             }.getOrNull()
         }
         synchronized(stateLock) {
-            if (activeGroupRideId == rideId) {
+            if (activeGroupRideLocalRecordId == localRecordId) {
                 activeGroupRideId = null
+                activeGroupRideLocalRecordId = null
+                activeGroupRideParticipantUserId = null
+                activeGroupRideTrackingSessionId = null
                 activeGroupRideName = null
                 activeGroupRideSampleCount = 0
-                acceptingGroupRideSamplesForId = null
+                acceptingGroupRideSamplesForLocalId = null
                 groupRideWriteGeneration += 1L
             }
         }
         groupRideStateRegistry.update { prev ->
             prev.copy(
                 activeRideId = null,
+                activeLocalRecordId = null,
+                activeParticipantUserId = ownerUserId ?: prev.activeParticipantUserId,
+                activeTrackingSessionId = null,
                 phase = terminalPhase,
                 sampleCount = finalized?.sampleCount ?: prev.sampleCount,
                 lastSampleTimestampMs = finalized?.checkpointCaptureAt ?: prev.lastSampleTimestampMs,
@@ -1233,7 +1321,7 @@ class TrackingServiceController(
                 pendingStopTargetStatus = TrackingSessionStatus.INTERRUPTED
             }
             acceptingSamplesForSessionId = null
-            acceptingGroupRideSamplesForId = null
+            acceptingGroupRideSamplesForLocalId = null
             interruptedId = when (phase) {
                 TrackingServicePhase.RECORDING,
                 TrackingServicePhase.STARTING -> {
@@ -1300,7 +1388,7 @@ class TrackingServiceController(
                 TrackingServicePhase.STOPPING -> activeSessionId
                 else -> null
             }
-            hasLiveConsumers = liveShareConsumers.isNotEmpty()
+            hasLiveConsumers = liveShareConsumers.isNotEmpty() || activeGroupRideLocalRecordId != null
         }
         if (!hasLiveConsumers) {
             locationEngine.stop()
@@ -1310,8 +1398,8 @@ class TrackingServiceController(
 
     suspend fun handleServiceDestroyed(timeoutMs: Long = DEFAULT_DESTROY_FLUSH_TIMEOUT_MS) {
         val sessionToInterrupt = beginImmediateTeardown()
-        val activeGroupRide = synchronized(stateLock) { activeGroupRideId }
-        if (activeGroupRide != null) {
+        val activeGroupRideLocalId = synchronized(stateLock) { activeGroupRideLocalRecordId }
+        if (activeGroupRideLocalId != null) {
             withTimeoutOrNull(timeoutMs) {
                 lifecycleMutex.withLock {
                     if (TrackingConsumerId.GROUP_RIDE_RECORDING in locationEngine.getActiveConsumerIds()) {
@@ -1322,9 +1410,12 @@ class TrackingServiceController(
                     // sticky recovery / connectivity return can verify remote Group Ride status
                     // instead of blindly marking an ongoing ride as INTERRUPTED.
                     synchronized(stateLock) {
-                        if (activeGroupRideId == activeGroupRide) {
-                            acceptingGroupRideSamplesForId = null
+                        if (activeGroupRideLocalRecordId == activeGroupRideLocalId) {
+                            acceptingGroupRideSamplesForLocalId = null
                             activeGroupRideId = null
+                            activeGroupRideLocalRecordId = null
+                            activeGroupRideParticipantUserId = null
+                            activeGroupRideTrackingSessionId = null
                             activeGroupRideName = null
                             activeGroupRideSampleCount = 0
                             groupRideWriteGeneration += 1L
@@ -1513,13 +1604,17 @@ class TrackingServiceController(
 
     private fun handleGroupRideMeasurement(measurement: NativeLocationMeasurement) {
         val repo = groupRideRepository ?: return
-        val targetRideId: String
+        val targetLocalRecordId: String
+        val targetRideId: String?
+        val targetUserId: String?
         val rideNameSnapshot: String?
         val expectedGen: Long
         val writeDone: CompletableDeferred<Unit>
         synchronized(stateLock) {
-            val activeId = acceptingGroupRideSamplesForId ?: return
-            targetRideId = activeId
+            val activeLocalId = acceptingGroupRideSamplesForLocalId ?: return
+            targetLocalRecordId = activeLocalId
+            targetRideId = activeGroupRideId
+            targetUserId = activeGroupRideParticipantUserId
             rideNameSnapshot = activeGroupRideName
             expectedGen = groupRideWriteGeneration
             writeDone = CompletableDeferred()
@@ -1531,27 +1626,37 @@ class TrackingServiceController(
                         groupRideWriteMutex.withLock {
                             val stillAccepting = synchronized(stateLock) {
                                 groupRideWriteGeneration == expectedGen &&
-                                    acceptingGroupRideSamplesForId == targetRideId
+                                    acceptingGroupRideSamplesForLocalId == targetLocalRecordId
                             }
                             if (!stillAccepting) return@withLock null
-                            val sampleKey = buildGroupRideSampleKey(targetRideId, measurement)
+                            val sampleKey = buildGroupRideSampleKey(targetLocalRecordId, measurement)
                             val sample = LocationSampleMapper.toNewGpsSample(measurement)
                                 .copy(sampleKey = sampleKey)
-                            repo.appendSample(targetRideId, sample).totalSampleCount
+                            repo.appendSample(targetLocalRecordId, sample, targetUserId).totalSampleCount
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (missing: SessionNotFoundException) {
                         stopGroupRideRecording(
                             rideId = targetRideId,
+                            participantUserId = targetUserId,
                             targetStatus = GroupRideLocalStatus.INTERRUPTED,
                             terminalPhase = GroupRideRecordingStatusSnapshot.PHASE_ERROR,
                             terminalError = missing.message ?: "Local Group Ride record was removed."
                         )
                         return@launch
+                    } catch (conflict: SessionConflictException) {
+                        stopGroupRideRecording(
+                            rideId = targetRideId,
+                            participantUserId = targetUserId,
+                            targetStatus = GroupRideLocalStatus.COMPLETED,
+                            terminalPhase = GroupRideRecordingStatusSnapshot.PHASE_STOPPED,
+                            terminalError = conflict.message
+                        )
+                        return@launch
                     } catch (storage: TrackingStorageException) {
                         groupRideStateRegistry.update { prev ->
-                            if (prev.activeRideId == targetRideId) {
+                            if (prev.activeLocalRecordId == targetLocalRecordId) {
                                 prev.copy(
                                     lastError = storage.message ?: "Failed to save a GPS point locally."
                                 )
@@ -1565,7 +1670,7 @@ class TrackingServiceController(
                     var shouldNotify = false
                     synchronized(stateLock) {
                         if (groupRideWriteGeneration == expectedGen &&
-                            acceptingGroupRideSamplesForId == targetRideId
+                            acceptingGroupRideSamplesForLocalId == targetLocalRecordId
                         ) {
                             activeGroupRideSampleCount = updatedCount
                             shouldNotify = true
@@ -1574,7 +1679,7 @@ class TrackingServiceController(
                     if (shouldNotify) {
                         val availableNow = LocationSampleMapper.isUsableForAvailability(measurement, clockMs())
                         groupRideStateRegistry.update { prev ->
-                            if (prev.activeRideId == targetRideId) {
+                            if (prev.activeLocalRecordId == targetLocalRecordId) {
                                 val nextAvailable = if (availableNow) true else prev.isLocationAvailable
                                 prev.copy(
                                     phase = if (availableNow) {
@@ -1631,13 +1736,13 @@ class TrackingServiceController(
         val countSnapshot: Int
         val groupRideNameSnapshot: String?
         val groupRideCountSnapshot: Int
-        val groupRideIdSnapshot: String?
+        val groupRideLocalIdSnapshot: String?
         val routeActive: Boolean
         val groupRideActive: Boolean
         synchronized(stateLock) {
             routeActive = phase == TrackingServicePhase.RECORDING || phase == TrackingServicePhase.STARTING
-            groupRideIdSnapshot = activeGroupRideId
-            groupRideActive = groupRideIdSnapshot != null
+            groupRideLocalIdSnapshot = activeGroupRideLocalRecordId
+            groupRideActive = groupRideLocalIdSnapshot != null
             if (!routeActive && !groupRideActive) {
                 return
             }
@@ -1663,9 +1768,9 @@ class TrackingServiceController(
             }
             onNotificationUpdate(sessionNameSnapshot, countSnapshot, status.isLocationAvailable)
         }
-        if (groupRideActive && groupRideIdSnapshot != null) {
+        if (groupRideActive && groupRideLocalIdSnapshot != null) {
             groupRideStateRegistry.update { prev ->
-                if (prev.activeRideId == groupRideIdSnapshot) {
+                if (prev.activeLocalRecordId == groupRideLocalIdSnapshot) {
                     val nextPhase = when {
                         !status.isLocationAvailable -> GroupRideRecordingStatusSnapshot.PHASE_SIGNAL_UNAVAILABLE
                         prev.sampleCount > 0 -> GroupRideRecordingStatusSnapshot.PHASE_ACTIVE
@@ -1695,13 +1800,13 @@ class TrackingServiceController(
                 val countSnapshot: Int
                 val groupRideNameSnapshot: String?
                 val groupRideCountSnapshot: Int
-                val groupRideIdSnapshot: String?
+                val groupRideLocalIdSnapshot: String?
                 val routeActive: Boolean
                 val groupRideActive: Boolean
                 synchronized(stateLock) {
                     routeActive = phase == TrackingServicePhase.RECORDING || phase == TrackingServicePhase.STARTING
-                    groupRideIdSnapshot = activeGroupRideId
-                    groupRideActive = groupRideIdSnapshot != null
+                    groupRideLocalIdSnapshot = activeGroupRideLocalRecordId
+                    groupRideActive = groupRideLocalIdSnapshot != null
                     if (!routeActive && !groupRideActive) {
                         return
                     }
@@ -1720,9 +1825,9 @@ class TrackingServiceController(
                     }
                     onNotificationUpdate(sessionNameSnapshot, countSnapshot, false)
                 }
-                if (groupRideActive && groupRideIdSnapshot != null) {
+                if (groupRideActive && groupRideLocalIdSnapshot != null) {
                     groupRideStateRegistry.update { prev ->
-                        if (prev.activeRideId == groupRideIdSnapshot) {
+                        if (prev.activeLocalRecordId == groupRideLocalIdSnapshot) {
                             prev.copy(
                                 phase = GroupRideRecordingStatusSnapshot.PHASE_LOCATION_DISABLED,
                                 isLocationAvailable = false,
@@ -1739,7 +1844,7 @@ class TrackingServiceController(
 
             is LocationEngineError.PermissionDenied,
             is LocationEngineError.ProviderFailure -> {
-                val groupRideActive = synchronized(stateLock) { activeGroupRideId != null }
+                val groupRideActive = synchronized(stateLock) { activeGroupRideLocalRecordId != null }
                 val groupRideTerminalPhase = if (error is LocationEngineError.PermissionDenied) {
                     GroupRideRecordingStatusSnapshot.PHASE_PERMISSION_MISSING
                 } else {
@@ -2107,15 +2212,16 @@ class TrackingServiceController(
         }
 
         /**
-         * Builds a deterministic sample key for incoming Group Ride measurements so duplicate
+         * Builds a deterministic sample key scoped by local recording identity so duplicate
          * FusedLocation callbacks (matching elapsedRealtimeNanos or timestamp + rounded lat/lng)
-         * are suppressed cleanly by Room's unique index on `sample_key`.
+         * are suppressed cleanly by Room's unique index on `sample_key`, while different users
+         * or sessions recording the same `rideId` never collide.
          */
-        fun buildGroupRideSampleKey(rideId: String, measurement: NativeLocationMeasurement): String {
+        fun buildGroupRideSampleKey(localRecordId: String, measurement: NativeLocationMeasurement): String {
             val latMicro = (measurement.latitude * 1_000_000.0).roundToLong()
             val lngMicro = (measurement.longitude * 1_000_000.0).roundToLong()
             val elapsedPart = measurement.elapsedRealtimeNanos?.takeIf { it > 0L }?.let { "e$it" } ?: "e0"
-            return "gr:$rideId:t${measurement.timestampMs}:$elapsedPart:$latMicro:$lngMicro"
+            return "gr:$localRecordId:t${measurement.timestampMs}:$elapsedPart:$latMicro:$lngMicro"
         }
     }
 }

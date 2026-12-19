@@ -20,7 +20,7 @@ import org.junit.Test
 class GroupRideRecordingTest {
 
     @Test
-    fun repositoryTracksDistanceSpeedChronologyMetadataAndTerminalStatusProtection() = runTest {
+    fun repositoryTracksDistanceSpeedChronologyMetadataOwnershipAndTerminalStatusProtection() = runTest {
         val store = InMemoryGroupRideStore()
         var now = 1_760_000_000_000L
         val repository = GroupRideRepository(
@@ -32,6 +32,8 @@ class GroupRideRecordingTest {
         val created = repository.startOrResumeRecord(
             NewGroupRideRecord(
                 rideId = "gr-1",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-gr-1-a",
                 name = "Marin Headlands",
                 groupUsername = "marin_loop",
                 destination = "Hawk Hill",
@@ -43,11 +45,12 @@ class GroupRideRecordingTest {
             )
         )
         assertEquals(GroupRideLocalStatus.RECORDING, created.status)
+        assertEquals("grr:grs-gr-1-a", created.localRecordId)
 
         now += 4_000L
         repository.appendSamples(
-            "gr-1",
-            listOf(
+            localRecordId = created.localRecordId,
+            samples = listOf(
                 NewGpsSample(
                     latitude = 37.8260,
                     longitude = -122.4990,
@@ -72,10 +75,11 @@ class GroupRideRecordingTest {
                     speedMps = 9.5,
                     sampleKey = "gr-k-2"
                 )
-            )
+            ),
+            expectedParticipantUserId = "user-a"
         )
 
-        val afterSamples = repository.getRecord("gr-1")!!
+        val afterSamples = repository.getRecord("gr-1", "user-a")!!
         assertEquals(2, afterSamples.sampleCount)
         assertTrue(afterSamples.distanceMeters > 100.0)
         assertEquals(9.5, afterSamples.maxSpeedMps!!, 0.001)
@@ -85,22 +89,37 @@ class GroupRideRecordingTest {
 
         now += 20_000L
         repository.updateMetadata(
-            "gr-1",
-            GroupRideMetadataUpdate(participantCount = 5, participantNamesJson = """["Alex","Sam","Kai","Mina","Leo"]""")
+            localRecordId = created.localRecordId,
+            update = GroupRideMetadataUpdate(participantCount = 5, participantNamesJson = """["Alex","Sam","Kai","Mina","Leo"]"""),
+            expectedParticipantUserId = "user-a"
         )
-        assertEquals(5, repository.getRecord("gr-1")!!.participantCount)
+        assertEquals(5, repository.getRecord("gr-1", "user-a")!!.participantCount)
 
-        val completed = repository.finalizeRecord("gr-1", GroupRideLocalStatus.COMPLETED, endedAt = now)
+        // Wrong account cannot read, modify, or delete User A's record.
+        assertNull(repository.getRecord("gr-1", "user-b"))
+        assertFalse(repository.deleteRecordForParticipant("gr-1", "user-b", created.localRecordId))
+
+        val completed = repository.finalizeRecord(
+            localRecordId = created.localRecordId,
+            status = GroupRideLocalStatus.COMPLETED,
+            endedAt = now,
+            expectedParticipantUserId = "user-a"
+        )
         assertEquals(GroupRideLocalStatus.COMPLETED, completed.status)
 
         // Subsequent teardown INTERRUPTED must never overwrite COMPLETED
-        val postDestroy = repository.finalizeRecord("gr-1", GroupRideLocalStatus.INTERRUPTED, endedAt = now + 5_000L)
+        val postDestroy = repository.finalizeRecord(
+            localRecordId = created.localRecordId,
+            status = GroupRideLocalStatus.INTERRUPTED,
+            endedAt = now + 5_000L,
+            expectedParticipantUserId = "user-a"
+        )
         assertEquals(GroupRideLocalStatus.COMPLETED, postDestroy.status)
 
-        val deleted = repository.deleteRecord("gr-1")
+        val deleted = repository.deleteRecordForParticipant("gr-1", "user-a", created.localRecordId)
         assertTrue(deleted)
-        assertNull(repository.getRecord("gr-1"))
-        assertFalse(repository.deleteRecord("gr-1"))
+        assertNull(repository.getRecord("gr-1", "user-a"))
+        assertFalse(repository.deleteRecordForParticipant("gr-1", "user-a", created.localRecordId))
     }
 
     @Test
@@ -134,53 +153,72 @@ class GroupRideRecordingTest {
 
         override suspend fun startOrResumeRecord(input: NewGroupRideRecord): GroupRideRecord {
             val entity = input.toEntity()
-            records[entity.rideId] = entity
+            records[entity.localRecordId] = entity
             return entity.toDomain()
         }
 
-        override suspend fun getRecord(rideId: String): GroupRideRecord? = records[rideId]?.toDomain()
+        override suspend fun getRecordByLocalId(localRecordId: String): GroupRideRecord? =
+            records[localRecordId]?.toDomain()
 
-        override suspend fun getAllRecords(): List<GroupRideRecord> =
-            records.values.sortedByDescending { it.startedAt }.map { it.toDomain() }
+        override suspend fun getRecord(rideId: String, participantUserId: String): GroupRideRecord? =
+            records.values.firstOrNull {
+                it.rideId == rideId && it.participantUserId == participantUserId
+            }?.toDomain()
 
-        override suspend fun getUnfinishedRecords(): List<GroupRideRecord> =
-            records.values.filter { it.status == GroupRideLocalStatus.RECORDING.wireValue }.map { it.toDomain() }
+        override suspend fun getRecordsForParticipant(participantUserId: String): List<GroupRideRecord> =
+            records.values.filter { it.participantUserId == participantUserId }
+                .sortedByDescending { it.startedAt }
+                .map { it.toDomain() }
+
+        override suspend fun getUnfinishedRecordsForParticipant(participantUserId: String): List<GroupRideRecord> =
+            records.values.filter {
+                it.participantUserId == participantUserId && it.status == GroupRideLocalStatus.RECORDING.wireValue
+            }.map { it.toDomain() }
 
         override suspend fun updateMetadata(
-            rideId: String,
+            localRecordId: String,
             update: GroupRideMetadataUpdate,
             defaultUpdatedAt: Long
         ): GroupRideRecord {
-            val existing = records[rideId] ?: throw SessionNotFoundException(rideId)
+            val existing = records[localRecordId] ?: throw SessionNotFoundException(localRecordId)
             val updated = existing.copy(
                 name = update.name ?: existing.name,
                 participantCount = update.participantCount ?: existing.participantCount,
                 participantNamesJson = update.participantNamesJson ?: existing.participantNamesJson,
                 updatedAt = update.updatedAt ?: defaultUpdatedAt
             )
-            records[rideId] = updated
+            records[localRecordId] = updated
             return updated.toDomain()
         }
 
         override suspend fun appendSamples(
-            rideId: String,
+            localRecordId: String,
             samples: List<NewGpsSample>,
             updatedAt: Long
         ): GroupRideSampleAppendResult {
-            val existing = records[rideId] ?: throw SessionNotFoundException(rideId)
+            val existing = records[localRecordId] ?: throw SessionNotFoundException(localRecordId)
+            if (existing.status != GroupRideLocalStatus.RECORDING.wireValue) {
+                throw SessionConflictException("Cannot append samples to '${existing.status}' record.")
+            }
             val existingKeys = this.samples.mapNotNull { it.sampleKey }.toHashSet()
-            var nextOrd = (this.samples.filter { it.rideId == rideId }.mapNotNull { it.ordinal }.maxOrNull() ?: -1) + 1
+            var nextOrd = (this.samples.filter { it.localRecordId == localRecordId }.mapNotNull { it.ordinal }.maxOrNull() ?: -1) + 1
             val insertedIds = ArrayList<Long>()
             for (s in samples) {
                 val ord = s.ordinal ?: nextOrd++
-                val key = s.sampleKey ?: "group-ride:$rideId:$ord"
+                val key = s.sampleKey ?: "group-ride:$localRecordId:$ord"
                 if (existingKeys.add(key)) {
-                    val entity = s.toGroupRideEntity(rideId, ord, key).copy(id = nextSampleId++)
+                    val entity = s.toGroupRideEntity(
+                        localRecordId = localRecordId,
+                        rideId = existing.rideId,
+                        trackingSessionId = existing.trackingSessionId,
+                        assignedOrdinal = ord,
+                        assignedSampleKey = key
+                    ).copy(id = nextSampleId++)
                     this.samples.add(entity)
                     insertedIds.add(entity.id)
                 }
             }
-            val ordered = getSamplesChronological(rideId)
+            val ordered = getSamplesChronological(localRecordId)
             val stats = GroupRideRouteStatsCalculator.compute(existing.startedAt, existing.endedAt, ordered)
             val updated = existing.copy(
                 sampleCount = ordered.size,
@@ -196,7 +234,7 @@ class GroupRideRecordingTest {
                 checkpointCaptureAt = stats.checkpointCaptureAt,
                 updatedAt = updatedAt
             )
-            records[rideId] = updated
+            records[localRecordId] = updated
             return GroupRideSampleAppendResult(
                 insertedSampleIds = insertedIds,
                 insertedCount = insertedIds.size,
@@ -207,16 +245,16 @@ class GroupRideRecordingTest {
         }
 
         override suspend fun finalizeRecord(
-            rideId: String,
+            localRecordId: String,
             status: GroupRideLocalStatus,
             endedAt: Long,
             updatedAt: Long
         ): GroupRideRecord {
-            val existing = records[rideId] ?: throw SessionNotFoundException(rideId)
+            val existing = records[localRecordId] ?: throw SessionNotFoundException(localRecordId)
             if (existing.status == GroupRideLocalStatus.COMPLETED.wireValue && status == GroupRideLocalStatus.INTERRUPTED) {
                 return existing.toDomain()
             }
-            val ordered = getSamplesChronological(rideId)
+            val ordered = getSamplesChronological(localRecordId)
             val stats = GroupRideRouteStatsCalculator.compute(existing.startedAt, endedAt, ordered)
             val updated = existing.copy(
                 status = status.wireValue,
@@ -228,15 +266,17 @@ class GroupRideRecordingTest {
                 maxSpeedMps = stats.maxSpeedMps,
                 sampleCount = ordered.size
             )
-            records[rideId] = updated
+            records[localRecordId] = updated
             return updated.toDomain()
         }
 
-        override suspend fun getSamplesPage(rideId: String, afterSampleId: Long, limit: Int): GroupRideSamplePage {
-            val ordered = getSamplesChronological(rideId).filter { it.id > afterSampleId }
+        override suspend fun getSamplesPage(localRecordId: String, afterSampleId: Long, limit: Int): GroupRideSamplePage {
+            val existing = records[localRecordId] ?: throw SessionNotFoundException(localRecordId)
+            val ordered = getSamplesChronological(localRecordId).filter { it.id > afterSampleId }
             val page = ordered.take(limit)
             return GroupRideSamplePage(
-                rideId = rideId,
+                localRecordId = localRecordId,
+                rideId = existing.rideId,
                 afterSampleId = afterSampleId,
                 nextAfterSampleId = page.maxOfOrNull { it.id } ?: afterSampleId,
                 hasMore = ordered.size > limit,
@@ -244,14 +284,14 @@ class GroupRideRecordingTest {
             )
         }
 
-        override suspend fun getSamplesChronological(rideId: String): List<GroupRideSampleRecord> =
-            samples.filter { it.rideId == rideId }
+        override suspend fun getSamplesChronological(localRecordId: String): List<GroupRideSampleRecord> =
+            samples.filter { it.localRecordId == localRecordId }
                 .sortedWith(compareBy({ it.timestamp }, { it.ordinal ?: Int.MAX_VALUE }, { it.id }))
                 .map { it.toDomain() }
 
-        override suspend fun deleteRecord(rideId: String): Boolean {
-            val removed = records.remove(rideId) != null
-            samples.removeAll { it.rideId == rideId }
+        override suspend fun deleteRecord(localRecordId: String): Boolean {
+            val removed = records.remove(localRecordId) != null
+            samples.removeAll { it.localRecordId == localRecordId }
             return removed
         }
     }

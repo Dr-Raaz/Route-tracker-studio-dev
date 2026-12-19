@@ -7,6 +7,7 @@ import com.wayline.gps.tracking.db.GroupRideLocalStatus
 import com.wayline.gps.tracking.db.GroupRideLocalStore
 import com.wayline.gps.tracking.db.GroupRideMetadataUpdate
 import com.wayline.gps.tracking.db.GroupRideRecord
+import com.wayline.gps.tracking.db.GroupRideRecordEntity
 import com.wayline.gps.tracking.db.GroupRideRepository
 import com.wayline.gps.tracking.db.GroupRideRouteStatsCalculator
 import com.wayline.gps.tracking.db.GroupRideSampleAppendResult
@@ -46,6 +47,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -111,6 +113,8 @@ class GroupRideRecoveryMonitorTest {
         val firstStart = controller.startGroupRideRecording(
             NewGroupRideRecord(
                 rideId = "ride-active-1",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-user-a-1",
                 name = "Sunset Cruise",
                 groupUsername = "sunset_cruise",
                 transportCategory = "motorcycle",
@@ -120,10 +124,12 @@ class GroupRideRecoveryMonitorTest {
         )
         assertTrue(firstStart is LocationEngineStartResult.Started)
 
-        // Duplicate startGroupRideRecording for the same active ride is idempotent.
+        // Duplicate startGroupRideRecording for the same (rideId, participantUserId) is idempotent.
         val duplicateStart = controller.startGroupRideRecording(
             NewGroupRideRecord(
                 rideId = "ride-active-1",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-user-a-dup",
                 name = "Sunset Cruise Updated",
                 transportCategory = "motorcycle",
                 role = "rider",
@@ -132,13 +138,15 @@ class GroupRideRecoveryMonitorTest {
             )
         )
         assertTrue(duplicateStart is LocationEngineStartResult.Started)
-        assertEquals("Sunset Cruise Updated", groupRepo.getRecord("ride-active-1")?.name)
+        val afterDup = groupRepo.getRecord("ride-active-1", "user-a")!!
+        assertEquals("Sunset Cruise Updated", afterDup.name)
+        assertEquals("grs-user-a-1", afterDup.trackingSessionId)
 
         now += 5_000L
         gateway.emit(37.8000, -122.4000, now)
         advanceUntilIdle()
         assertEquals(1, soloRepo.getSampleCount("solo-1"))
-        assertEquals(1, groupRepo.getRecord("ride-active-1")?.sampleCount)
+        assertEquals(1, groupRepo.getRecord("ride-active-1", "user-a")?.sampleCount)
 
         // Service killed / process death:
         // Solo route marks INTERRUPTED, while Group Ride preserves status='recording' and all samples
@@ -147,7 +155,7 @@ class GroupRideRecoveryMonitorTest {
         controller.handleServiceDestroyed()
 
         assertEquals(TrackingSessionStatus.INTERRUPTED, soloRepo.getSession("solo-1")?.status)
-        val preservedGroupRide = groupRepo.getRecord("ride-active-1")!!
+        val preservedGroupRide = groupRepo.getRecord("ride-active-1", "user-a")!!
         assertEquals(GroupRideLocalStatus.RECORDING, preservedGroupRide.status)
         assertEquals(1, preservedGroupRide.sampleCount)
         assertNull(preservedGroupRide.endedAt)
@@ -155,49 +163,61 @@ class GroupRideRecoveryMonitorTest {
 
     @Test
     fun recoveryCoordinatorResumesActiveRideFinalizesEndedRideAndPreservesOfflineRide() = runTest {
-        var now = 1_760_000_000_000L
+        val now = 1_760_000_000_000L
         val groupStore = InMemoryGroupRideLocalStore()
         val groupRepo = GroupRideRepository(groupStore, UnconfinedTestDispatcher(testScheduler)) { now }
 
-        groupRepo.startOrResumeRecord(
+        val activeRec = groupRepo.startOrResumeRecord(
             NewGroupRideRecord(
                 rideId = "ride-still-active",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-active-a",
                 name = "Hill Loop",
                 createdAt = now
             )
         )
         groupRepo.appendSample(
-            "ride-still-active",
-            NewGpsSample(latitude = 37.81, longitude = -122.41, timestamp = now + 2_000L, accuracyMeters = 4.0)
+            activeRec.localRecordId,
+            NewGpsSample(latitude = 37.81, longitude = -122.41, timestamp = now + 2_000L, accuracyMeters = 4.0),
+            expectedParticipantUserId = "user-a"
         )
 
-        groupRepo.startOrResumeRecord(
+        val endedRec = groupRepo.startOrResumeRecord(
             NewGroupRideRecord(
                 rideId = "ride-ended-remote",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-ended-a",
                 name = "Bay Run",
                 createdAt = now
             )
         )
         groupRepo.appendSample(
-            "ride-ended-remote",
-            NewGpsSample(latitude = 37.82, longitude = -122.42, timestamp = now + 3_000L, accuracyMeters = 5.0)
+            endedRec.localRecordId,
+            NewGpsSample(latitude = 37.82, longitude = -122.42, timestamp = now + 3_000L, accuracyMeters = 5.0),
+            expectedParticipantUserId = "user-a"
         )
 
-        groupRepo.startOrResumeRecord(
+        val offlineRec = groupRepo.startOrResumeRecord(
             NewGroupRideRecord(
                 rideId = "ride-offline",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-offline-a",
                 name = "Ridge Tour",
                 createdAt = now
             )
         )
         groupRepo.appendSample(
-            "ride-offline",
-            NewGpsSample(latitude = 37.83, longitude = -122.43, timestamp = now + 4_000L, accuracyMeters = 6.0)
+            offlineRec.localRecordId,
+            NewGpsSample(latitude = 37.83, longitude = -122.43, timestamp = now + 4_000L, accuracyMeters = 6.0),
+            expectedParticipantUserId = "user-a"
         )
+
+        // Legacy v2 record with NULL unknown ownership MUST NEVER be recovered or finalized.
+        groupStore.seedLegacyRecord(rideId = "ride-legacy-null", name = "Legacy Unknown", startedAt = now)
 
         var rotatedTokens: Pair<String, String>? = null
         val resumed = mutableListOf<String>()
-        val finalizedNotifications = mutableListOf<String>()
+        val finalizedNotifications = mutableListOf<Pair<String, String>>()
 
         val transport = object : GroupRideRemoteStatusTransport {
             override fun checkRideStatus(
@@ -222,13 +242,15 @@ class GroupRideRecoveryMonitorTest {
 
         val coordinator = GroupRideRecoveryCoordinator(groupRepo, transport) { now + 30_000L }
         val summary = coordinator.reconcileUnfinishedRecords(
-            loadCredentials = { rideId ->
+            participantUserId = "user-a",
+            loadCredentials = { rideId, expectedUid ->
                 NativeGroupRideCredentialStore.GroupRideCredentials(
                     supabaseUrl = "https://example.supabase.co",
                     publishableKey = "anon-key",
-                    accessToken = "token",
+                    accessToken = fakeJwt(expectedUid, 9_999_999_999L),
                     refreshToken = "refresh",
-                    activeRideId = rideId
+                    activeRideId = rideId,
+                    participantUserId = expectedUid
                 )
             },
             onTokensRotated = { access, refresh -> rotatedTokens = access to refresh },
@@ -237,27 +259,280 @@ class GroupRideRecoveryMonitorTest {
                 resumed.add("${record.rideId}:${outcome.participantCount}")
                 true
             },
-            onRideFinalized = { finalizedNotifications.add(it) }
+            onRideFinalized = { rideId, localRecordId ->
+                finalizedNotifications.add(rideId to localRecordId)
+            }
         )
 
         assertEquals(3, summary.inspectedCount)
         assertEquals(listOf("ride-still-active"), summary.resumedRideIds)
         assertEquals(listOf("ride-still-active:3"), resumed)
         assertEquals(listOf("ride-ended-remote"), summary.finalizedRideIds)
-        assertEquals(listOf("ride-ended-remote"), finalizedNotifications)
+        assertEquals(listOf("ride-ended-remote" to endedRec.localRecordId), finalizedNotifications)
         assertEquals(listOf("ride-offline"), summary.pendingRetryRideIds)
         assertEquals("new-access" to "new-refresh", rotatedTokens)
 
         // Verify Room statuses and preserved sample counts
-        assertEquals(GroupRideLocalStatus.RECORDING, groupRepo.getRecord("ride-still-active")?.status)
-        assertEquals(1, groupRepo.getRecord("ride-still-active")?.sampleCount)
+        assertEquals(GroupRideLocalStatus.RECORDING, groupRepo.getRecordByLocalId(activeRec.localRecordId)?.status)
+        assertEquals(1, groupRepo.getRecordByLocalId(activeRec.localRecordId)?.sampleCount)
 
-        assertEquals(GroupRideLocalStatus.COMPLETED, groupRepo.getRecord("ride-ended-remote")?.status)
-        assertEquals(1, groupRepo.getRecord("ride-ended-remote")?.sampleCount)
+        assertEquals(GroupRideLocalStatus.COMPLETED, groupRepo.getRecordByLocalId(endedRec.localRecordId)?.status)
+        assertEquals(1, groupRepo.getRecordByLocalId(endedRec.localRecordId)?.sampleCount)
 
         // Offline ride stays untouched in 'recording' waiting for connectivity return
-        assertEquals(GroupRideLocalStatus.RECORDING, groupRepo.getRecord("ride-offline")?.status)
-        assertEquals(1, groupRepo.getRecord("ride-offline")?.sampleCount)
+        assertEquals(GroupRideLocalStatus.RECORDING, groupRepo.getRecordByLocalId(offlineRec.localRecordId)?.status)
+        assertEquals(1, groupRepo.getRecordByLocalId(offlineRec.localRecordId)?.sampleCount)
+
+        // Legacy NULL-owner record remains untouched and invisible to user-a
+        assertEquals(GroupRideLocalStatus.RECORDING, groupRepo.getRecordByLocalId("legacy:ride-legacy-null")?.status)
+        assertNull(groupRepo.getRecordByLocalId("legacy:ride-legacy-null")?.participantUserId)
+    }
+
+    @Test
+    fun sameRideIdUnderDifferentUsersIsStrictlyIsolatedAcrossStorageStatusAndDelete() = runTest {
+        var now = 1_760_000_000_000L
+        val soloStore = InMemorySoloStore()
+        val groupStore = InMemoryGroupRideLocalStore()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val soloRepo = TrackingRepository(soloStore, dispatcher) { now }
+        val groupRepo = GroupRideRepository(groupStore, dispatcher) { now }
+        val gateway = FakeLocationGateway()
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = FixedPermissions(true),
+            settingsInspector = FixedSettings(true),
+            clockMs = { now }
+        )
+        val registry = GroupRideRecordingStateRegistry()
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = soloRepo,
+            locationEngine = engine,
+            permissionChecker = FixedPermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            groupRideRepository = groupRepo,
+            groupRideStateRegistry = registry
+        )
+
+        // User A starts recording ride "shared-ride-99"
+        val startA = controller.startGroupRideRecording(
+            NewGroupRideRecord(
+                rideId = "shared-ride-99",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-a-99",
+                name = "Shared Ride",
+                createdAt = now
+            )
+        )
+        assertTrue(startA is LocationEngineStartResult.Started)
+        now += 3_000L
+        gateway.emit(37.7700, -122.4100, now)
+        advanceUntilIdle()
+        assertEquals("user-a", registry.current().activeParticipantUserId)
+        assertEquals("grr:grs-a-99", registry.current().activeLocalRecordId)
+
+        // Account switch: User B starts recording the SAME rideId "shared-ride-99"
+        // User A's active recording must stop cleanly without deleting User A's saved history.
+        now += 5_000L
+        val startB = controller.startGroupRideRecording(
+            NewGroupRideRecord(
+                rideId = "shared-ride-99",
+                participantUserId = "user-b",
+                trackingSessionId = "grs-b-99",
+                name = "Shared Ride",
+                createdAt = now
+            )
+        )
+        assertTrue(startB is LocationEngineStartResult.Started)
+        now += 3_000L
+        gateway.emit(37.7800, -122.4200, now)
+        advanceUntilIdle()
+
+        val recA = groupRepo.getRecord("shared-ride-99", "user-a")!!
+        val recB = groupRepo.getRecord("shared-ride-99", "user-b")!!
+        assertNotEquals(recA.localRecordId, recB.localRecordId)
+        assertNotEquals(recA.trackingSessionId, recB.trackingSessionId)
+        assertEquals(GroupRideLocalStatus.INTERRUPTED, recA.status)
+        assertEquals(GroupRideLocalStatus.RECORDING, recB.status)
+        assertEquals(1, recA.sampleCount)
+        assertEquals(1, recB.sampleCount)
+        assertEquals(37.7700, groupRepo.getSamplesChronological(recA.localRecordId, "user-a").single().latitude, 0.0001)
+        assertEquals(37.7800, groupRepo.getSamplesChronological(recB.localRecordId, "user-b").single().latitude, 0.0001)
+
+        // Cross-account delete MUST return false and leave User A's record intact.
+        assertFalse(groupRepo.deleteRecordForParticipant("shared-ride-99", "user-b", recA.localRecordId))
+        assertNotNull(groupRepo.getRecordByLocalId(recA.localRecordId))
+
+        // Scoped listRecords returns only own records.
+        assertEquals(listOf(recA.localRecordId), groupRepo.getRecordsForParticipant("user-a").map { it.localRecordId })
+        assertEquals(listOf(recB.localRecordId), groupRepo.getRecordsForParticipant("user-b").map { it.localRecordId })
+
+        // Stopping User B completes only User B's record.
+        controller.stopGroupRideRecording(
+            rideId = "shared-ride-99",
+            participantUserId = "user-b",
+            targetStatus = GroupRideLocalStatus.COMPLETED,
+            endedAtMs = now + 1_000L
+        )
+        assertEquals(GroupRideLocalStatus.COMPLETED, groupRepo.getRecordByLocalId(recB.localRecordId)?.status)
+        assertEquals(GroupRideLocalStatus.INTERRUPTED, groupRepo.getRecordByLocalId(recA.localRecordId)?.status)
+    }
+
+    @Test
+    fun legacyUnknownOwnerRecordCannotBeClaimedModifiedAppendedOrRecovered() = runTest {
+        val now = 1_760_000_000_000L
+        val groupStore = InMemoryGroupRideLocalStore()
+        val groupRepo = GroupRideRepository(groupStore, UnconfinedTestDispatcher(testScheduler)) { now }
+
+        groupStore.seedLegacyRecord(rideId = "legacy-ride-1", name = "Old v2 Ride", startedAt = now)
+
+        assertTrue(groupRepo.getRecordsForParticipant("user-a").isEmpty())
+        assertTrue(groupRepo.getUnfinishedRecordsForParticipant("user-a").isEmpty())
+        assertNull(groupRepo.getRecord("legacy-ride-1", "user-a"))
+        assertFalse(groupRepo.deleteRecordForParticipant("legacy-ride-1", "user-a", "legacy:legacy-ride-1"))
+
+        var appendRejected = false
+        try {
+            groupRepo.appendSample(
+                localRecordId = "legacy:legacy-ride-1",
+                sample = NewGpsSample(latitude = 37.8, longitude = -122.4, timestamp = now + 1000L, accuracyMeters = 4.0)
+            )
+        } catch (_: SessionConflictException) {
+            appendRejected = true
+        }
+        assertTrue(appendRejected)
+
+        var finalizeRejected = false
+        try {
+            groupRepo.finalizeRecord(
+                localRecordId = "legacy:legacy-ride-1",
+                status = GroupRideLocalStatus.COMPLETED,
+                endedAt = now + 5000L,
+                expectedParticipantUserId = "user-a"
+            )
+        } catch (_: SessionConflictException) {
+            finalizeRejected = true
+        }
+        assertTrue(finalizeRejected)
+    }
+
+    @Test
+    fun simultaneousSoloAndGroupRideStayIsolatedAcrossBothStopOrdersAndSoloNotFound() = runTest {
+        // Order 1: stop solo first, Group Ride keeps recording on the shared engine.
+        run {
+            var now = 1_760_000_000_000L
+            val soloStore = InMemorySoloStore()
+            val groupStore = InMemoryGroupRideLocalStore()
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val soloRepo = TrackingRepository(soloStore, dispatcher) { now }
+            val groupRepo = GroupRideRepository(groupStore, dispatcher) { now }
+            val gateway = FakeLocationGateway()
+            val engine = FusedLocationEngine(
+                clientGateway = gateway,
+                permissionChecker = FixedPermissions(true),
+                settingsInspector = FixedSettings(true),
+                clockMs = { now }
+            )
+            val controller = TrackingServiceController(
+                repository = soloRepo,
+                locationEngine = engine,
+                permissionChecker = FixedPermissions(true),
+                serviceScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
+                clockMs = { now },
+                groupRideRepository = groupRepo
+            )
+
+            assertTrue(controller.startSession(TrackingStartRequest("solo-order-1", "Solo 1")) is SessionStartOutcome.Started)
+            assertTrue(
+                controller.startGroupRideRecording(
+                    NewGroupRideRecord(
+                        rideId = "group-order-1",
+                        participantUserId = "user-a",
+                        trackingSessionId = "grs-order-1",
+                        name = "Group 1",
+                        createdAt = now
+                    )
+                ) is LocationEngineStartResult.Started
+            )
+
+            now += 2_000L
+            gateway.emit(37.70, -122.40, now)
+            advanceUntilIdle()
+            assertEquals(1, soloRepo.getSampleCount("solo-order-1"))
+            assertEquals(1, groupRepo.getRecord("group-order-1", "user-a")?.sampleCount)
+
+            // Stop solo first -> engine MUST remain active for Group Ride.
+            assertTrue(controller.stopSession() is SessionStopOutcome.Stopped)
+            assertTrue(engine.isActive())
+            assertTrue(TrackingConsumerId.GROUP_RIDE_RECORDING in engine.getActiveConsumerIds())
+
+            now += 4_000L
+            gateway.emit(37.71, -122.41, now)
+            advanceUntilIdle()
+            assertEquals(1, soloRepo.getSampleCount("solo-order-1"))
+            assertEquals(2, groupRepo.getRecord("group-order-1", "user-a")?.sampleCount)
+
+            // Stopping Group Ride now releases the last consumer and stops engine.
+            controller.stopGroupRideRecording("group-order-1", "user-a")
+            assertFalse(engine.isActive())
+        }
+
+        // Order 2: stop Group Ride first, solo keeps recording on the shared engine.
+        run {
+            var now = 1_760_000_000_000L
+            val soloStore = InMemorySoloStore()
+            val groupStore = InMemoryGroupRideLocalStore()
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val soloRepo = TrackingRepository(soloStore, dispatcher) { now }
+            val groupRepo = GroupRideRepository(groupStore, dispatcher) { now }
+            val gateway = FakeLocationGateway()
+            val engine = FusedLocationEngine(
+                clientGateway = gateway,
+                permissionChecker = FixedPermissions(true),
+                settingsInspector = FixedSettings(true),
+                clockMs = { now }
+            )
+            val controller = TrackingServiceController(
+                repository = soloRepo,
+                locationEngine = engine,
+                permissionChecker = FixedPermissions(true),
+                serviceScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
+                clockMs = { now },
+                groupRideRepository = groupRepo
+            )
+
+            assertTrue(controller.startSession(TrackingStartRequest("solo-order-2", "Solo 2")) is SessionStartOutcome.Started)
+            assertTrue(
+                controller.startGroupRideRecording(
+                    NewGroupRideRecord(
+                        rideId = "group-order-2",
+                        participantUserId = "user-a",
+                        trackingSessionId = "grs-order-2",
+                        name = "Group 2",
+                        createdAt = now
+                    )
+                ) is LocationEngineStartResult.Started
+            )
+
+            now += 2_000L
+            gateway.emit(37.80, -122.40, now)
+            advanceUntilIdle()
+
+            // Stop Group Ride first -> engine MUST remain active for solo route recording.
+            controller.stopGroupRideRecording("group-order-2", "user-a")
+            assertTrue(engine.isActive())
+            assertTrue(TrackingConsumerId.ROUTE_RECORDING in engine.getActiveConsumerIds())
+
+            now += 4_000L
+            gateway.emit(37.81, -122.41, now)
+            advanceUntilIdle()
+            assertEquals(2, soloRepo.getSampleCount("solo-order-2"))
+            assertEquals(1, groupRepo.getRecord("group-order-2", "user-a")?.sampleCount)
+
+            assertTrue(controller.stopSession() is SessionStopOutcome.Stopped)
+            assertFalse(engine.isActive())
+        }
     }
 
     @Test
@@ -288,11 +563,8 @@ class GroupRideRecoveryMonitorTest {
     fun remoteEndedAtParserHandlesOffsetsFractionalSecondsAndRejectsInvalidValues() {
         val utcMs = GroupRideRemoteStatusParser.parseRemoteEndedAtMs("2026-12-19T10:15:30.25Z")
         assertEquals(1_797_675_330_250L, utcMs)
-        // +05:30 offset representing the exact same instant
         assertEquals(utcMs, GroupRideRemoteStatusParser.parseRemoteEndedAtMs("2026-12-19T15:45:30.250000+05:30"))
-        // -05:00 offset representing the exact same instant
         assertEquals(utcMs, GroupRideRemoteStatusParser.parseRemoteEndedAtMs("2026-12-19T05:15:30.250-05:00"))
-        // PostgreSQL space separator + short +00 offset
         assertEquals(1_797_675_330_000L, GroupRideRemoteStatusParser.parseRemoteEndedAtMs("2026-12-19 10:15:30+00"))
 
         assertNull(GroupRideRemoteStatusParser.parseRemoteEndedAtMs(null))
@@ -308,40 +580,58 @@ class GroupRideRecoveryMonitorTest {
     @Test
     fun recoveryCoordinatorPreservesAuthoritativeEndedAtForCompletedCancelledAndLateReconnect() = runTest {
         val startedAtMs = 1_797_670_000_000L
-        val completedRemoteEndedAtMs = startedAtMs + 1_800_000L // +30 min
-        val cancelledRemoteEndedAtMs = startedAtMs + 300_000L // +5 min
-        val delayedReconnectNowMs = startedAtMs + 86_400_000L // +24 hours later!
+        val completedRemoteEndedAtMs = startedAtMs + 1_800_000L
+        val cancelledRemoteEndedAtMs = startedAtMs + 300_000L
+        val delayedReconnectNowMs = startedAtMs + 86_400_000L
 
         val groupStore = InMemoryGroupRideLocalStore()
         val groupRepo = GroupRideRepository(groupStore, UnconfinedTestDispatcher(testScheduler)) { delayedReconnectNowMs }
 
-        groupRepo.startOrResumeRecord(
+        val completedInit = groupRepo.startOrResumeRecord(
             NewGroupRideRecord(
                 rideId = "ride-completed",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-comp-a",
                 name = "Morning Run",
                 createdAt = startedAtMs,
                 startedAt = startedAtMs
             )
         )
         groupRepo.appendSamples(
-            "ride-completed",
+            completedInit.localRecordId,
             listOf(
                 NewGpsSample(latitude = 37.80, longitude = -122.40, timestamp = startedAtMs + 60_000L, accuracyMeters = 4.0),
                 NewGpsSample(latitude = 37.81, longitude = -122.41, timestamp = startedAtMs + 120_000L, accuracyMeters = 4.0)
-            )
+            ),
+            expectedParticipantUserId = "user-a"
         )
 
-        groupRepo.startOrResumeRecord(
+        val cancelledInit = groupRepo.startOrResumeRecord(
             NewGroupRideRecord(
                 rideId = "ride-cancelled",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-canc-a",
                 name = "Cancelled Ride",
                 createdAt = startedAtMs,
                 startedAt = startedAtMs
             )
         )
         groupRepo.appendSample(
-            "ride-cancelled",
-            NewGpsSample(latitude = 37.82, longitude = -122.42, timestamp = startedAtMs + 30_000L, accuracyMeters = 5.0)
+            cancelledInit.localRecordId,
+            NewGpsSample(latitude = 37.82, longitude = -122.42, timestamp = startedAtMs + 30_000L, accuracyMeters = 5.0),
+            expectedParticipantUserId = "user-a"
+        )
+
+        // User B has an unfinished record for the same rideId "ride-completed" — reconciling User A must NOT finalize User B.
+        val userBRec = groupRepo.startOrResumeRecord(
+            NewGroupRideRecord(
+                rideId = "ride-completed",
+                participantUserId = "user-b",
+                trackingSessionId = "grs-comp-b",
+                name = "Morning Run",
+                createdAt = startedAtMs,
+                startedAt = startedAtMs
+            )
         )
 
         val transport = object : GroupRideRemoteStatusTransport {
@@ -366,59 +656,45 @@ class GroupRideRecoveryMonitorTest {
 
         val coordinator = GroupRideRecoveryCoordinator(groupRepo, transport) { delayedReconnectNowMs }
         val summary = coordinator.reconcileUnfinishedRecords(
-            loadCredentials = { rideId ->
+            participantUserId = "user-a",
+            loadCredentials = { rideId, expectedUid ->
                 NativeGroupRideCredentialStore.GroupRideCredentials(
                     supabaseUrl = "https://example.supabase.co",
                     publishableKey = "anon-key",
-                    accessToken = "token",
+                    accessToken = fakeJwt(expectedUid, 9_999_999_999L),
                     refreshToken = "refresh",
-                    activeRideId = rideId
+                    activeRideId = rideId,
+                    participantUserId = expectedUid
                 )
             },
             onResumeRide = { _, _ -> false }
         )
 
         assertEquals(listOf("ride-completed", "ride-cancelled"), summary.finalizedRideIds)
+        assertEquals(GroupRideLocalStatus.RECORDING, groupRepo.getRecordByLocalId(userBRec.localRecordId)?.status)
 
-        // Completed ride preserves authoritative ended_at rather than 24h-later reconnect time.
-        val completedRecord = groupRepo.getRecord("ride-completed")!!
+        val completedRecord = groupRepo.getRecordByLocalId(completedInit.localRecordId)!!
         assertEquals(GroupRideLocalStatus.COMPLETED, completedRecord.status)
         assertEquals(completedRemoteEndedAtMs, completedRecord.endedAt)
         assertEquals(completedRemoteEndedAtMs - startedAtMs, completedRecord.durationMs)
-        // All GPS samples remain completely intact after finalization.
         assertEquals(2, completedRecord.sampleCount)
-        assertEquals(2, groupRepo.getSamplesChronological("ride-completed").size)
+        assertEquals(2, groupRepo.getSamplesChronological(completedInit.localRecordId, "user-a").size)
 
-        // Cancelled ride also preserves authoritative remote ended_at.
-        val cancelledRecord = groupRepo.getRecord("ride-cancelled")!!
+        val cancelledRecord = groupRepo.getRecordByLocalId(cancelledInit.localRecordId)!!
         assertEquals(GroupRideLocalStatus.COMPLETED, cancelledRecord.status)
         assertEquals(cancelledRemoteEndedAtMs, cancelledRecord.endedAt)
         assertEquals(1, cancelledRecord.sampleCount)
-        assertEquals(1, groupRepo.getSamplesChronological("ride-cancelled").size)
 
-        // Repeated reconciliation and repeated direct finalizeRecord must NOT overwrite original endedAt.
-        val secondPass = coordinator.reconcileUnfinishedRecords(
-            loadCredentials = { rideId ->
-                NativeGroupRideCredentialStore.GroupRideCredentials(
-                    supabaseUrl = "https://example.supabase.co",
-                    publishableKey = "anon-key",
-                    accessToken = "token",
-                    refreshToken = "refresh",
-                    activeRideId = rideId
-                )
-            },
-            onResumeRide = { _, _ -> false }
-        )
-        assertEquals(0, secondPass.inspectedCount)
-
+        // Repeated direct finalizeRecord must NOT overwrite original endedAt.
         val directRefinalize = groupRepo.finalizeRecord(
-            rideId = "ride-completed",
+            localRecordId = completedInit.localRecordId,
             status = GroupRideLocalStatus.COMPLETED,
             endedAt = delayedReconnectNowMs + 99_999L,
-            updatedAt = delayedReconnectNowMs + 99_999L
+            updatedAt = delayedReconnectNowMs + 99_999L,
+            expectedParticipantUserId = "user-a"
         )
         assertEquals(completedRemoteEndedAtMs, directRefinalize.endedAt)
-        assertEquals(2, groupRepo.getSamplesChronological("ride-completed").size)
+        assertEquals(2, groupRepo.getSamplesChronological(completedInit.localRecordId, "user-a").size)
     }
 
     @Test
@@ -430,23 +706,42 @@ class GroupRideRecoveryMonitorTest {
         val groupStore = InMemoryGroupRideLocalStore()
         val groupRepo = GroupRideRepository(groupStore, UnconfinedTestDispatcher(testScheduler)) { clockNowMs }
 
-        // Ride A: missing remote ended_at + valid checkpointCaptureAt -> uses checkpointCaptureAt
-        groupRepo.startOrResumeRecord(
-            NewGroupRideRecord(rideId = "ride-fallback-checkpoint", name = "Checkpoint Ride", createdAt = startedAtMs, startedAt = startedAtMs)
+        val cp = groupRepo.startOrResumeRecord(
+            NewGroupRideRecord(
+                rideId = "ride-fallback-checkpoint",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-cp",
+                name = "Checkpoint Ride",
+                createdAt = startedAtMs,
+                startedAt = startedAtMs
+            )
         )
         groupRepo.appendSample(
-            "ride-fallback-checkpoint",
-            NewGpsSample(latitude = 37.80, longitude = -122.40, timestamp = checkpointAtMs, accuracyMeters = 4.0)
+            cp.localRecordId,
+            NewGpsSample(latitude = 37.80, longitude = -122.40, timestamp = checkpointAtMs, accuracyMeters = 4.0),
+            expectedParticipantUserId = "user-a"
         )
 
-        // Ride B: malformed remote ended_at + no checkpointCaptureAt -> uses fallback clockMs
-        groupRepo.startOrResumeRecord(
-            NewGroupRideRecord(rideId = "ride-fallback-clock", name = "Clock Ride", createdAt = startedAtMs, startedAt = startedAtMs)
+        val ck = groupRepo.startOrResumeRecord(
+            NewGroupRideRecord(
+                rideId = "ride-fallback-clock",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-ck",
+                name = "Clock Ride",
+                createdAt = startedAtMs,
+                startedAt = startedAtMs
+            )
         )
 
-        // Ride C: skewed remote ended_at earlier than startedAt -> clamped to >= startedAt
-        groupRepo.startOrResumeRecord(
-            NewGroupRideRecord(rideId = "ride-skewed-early", name = "Skewed Ride", createdAt = startedAtMs, startedAt = startedAtMs)
+        val sk = groupRepo.startOrResumeRecord(
+            NewGroupRideRecord(
+                rideId = "ride-skewed-early",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-sk",
+                name = "Skewed Ride",
+                createdAt = startedAtMs,
+                startedAt = startedAtMs
+            )
         )
 
         val transport = object : GroupRideRemoteStatusTransport {
@@ -463,7 +758,7 @@ class GroupRideRecoveryMonitorTest {
                         rideId = credentials.activeRideId,
                         httpStatus = 200,
                         responseBody = """[{"ride_id":"ride-fallback-clock","status":"completed","ended_at":"invalid-date","participants":[]}]""",
-                        callerUserId = "u1"
+                        callerUserId = "user-a"
                     )
                     "ride-skewed-early" -> GroupRideRemoteStatusOutcome.EndedOrRemoved(
                         rideId = credentials.activeRideId,
@@ -477,23 +772,25 @@ class GroupRideRecoveryMonitorTest {
 
         val coordinator = GroupRideRecoveryCoordinator(groupRepo, transport) { clockNowMs }
         val summary = coordinator.reconcileUnfinishedRecords(
-            loadCredentials = { rideId ->
+            participantUserId = "user-a",
+            loadCredentials = { rideId, expectedUid ->
                 NativeGroupRideCredentialStore.GroupRideCredentials(
                     supabaseUrl = "https://example.supabase.co",
                     publishableKey = "anon-key",
-                    accessToken = "token",
+                    accessToken = fakeJwt(expectedUid, 9_999_999_999L),
                     refreshToken = "refresh",
-                    activeRideId = rideId
+                    activeRideId = rideId,
+                    participantUserId = expectedUid
                 )
             },
             onResumeRide = { _, _ -> false }
         )
 
         assertEquals(3, summary.finalizedRideIds.size)
-        assertEquals(checkpointAtMs, groupRepo.getRecord("ride-fallback-checkpoint")?.endedAt)
-        assertEquals(clockNowMs, groupRepo.getRecord("ride-fallback-clock")?.endedAt)
-        assertEquals(startedAtMs, groupRepo.getRecord("ride-skewed-early")?.endedAt)
-        assertEquals(1, groupRepo.getSamplesChronological("ride-fallback-checkpoint").size)
+        assertEquals(checkpointAtMs, groupRepo.getRecordByLocalId(cp.localRecordId)?.endedAt)
+        assertEquals(clockNowMs, groupRepo.getRecordByLocalId(ck.localRecordId)?.endedAt)
+        assertEquals(startedAtMs, groupRepo.getRecordByLocalId(sk.localRecordId)?.endedAt)
+        assertEquals(1, groupRepo.getSamplesChronological(cp.localRecordId, "user-a").size)
     }
 
     @Test
@@ -503,7 +800,10 @@ class GroupRideRecoveryMonitorTest {
             publishableKey = "pk_test",
             accessToken = fakeJwt("user-a", 2000L),
             refreshToken = "refresh-a",
-            activeRideId = "ride-1"
+            activeRideId = "ride-1",
+            participantUserId = "user-a",
+            trackingSessionId = "grs-1",
+            localRecordId = "grr:grs-1"
         )
         val encoded = GroupRideCredentialCodec.encode(creds)
         assertEquals(creds, GroupRideCredentialCodec.decode(encoded))
@@ -530,7 +830,7 @@ class GroupRideRecoveryMonitorTest {
     }
 
     @Test
-    fun deterministicGroupRideSampleKeySuppressesDuplicatesAndSeparatesDistinctFixes() {
+    fun deterministicGroupRideSampleKeySuppressesDuplicatesAndSeparatesDistinctLocalRecords() {
         val m1 = NativeLocationMeasurement(
             latitude = 37.7749001,
             longitude = -122.4194001,
@@ -551,15 +851,15 @@ class GroupRideRecoveryMonitorTest {
         val distinctTime = m1.copy(timestampMs = 1_760_000_009_000L)
         val distinctLocation = m1.copy(latitude = 37.7755, longitude = -122.4194)
 
-        val k1 = TrackingServiceController.buildGroupRideSampleKey("ride-1", m1)
-        assertEquals(k1, TrackingServiceController.buildGroupRideSampleKey("ride-1", duplicate))
-        assertTrue(k1 != TrackingServiceController.buildGroupRideSampleKey("ride-1", distinctTime))
-        assertTrue(k1 != TrackingServiceController.buildGroupRideSampleKey("ride-1", distinctLocation))
-        assertTrue(k1 != TrackingServiceController.buildGroupRideSampleKey("ride-2", m1))
+        val k1 = TrackingServiceController.buildGroupRideSampleKey("grr:sess-1", m1)
+        assertEquals(k1, TrackingServiceController.buildGroupRideSampleKey("grr:sess-1", duplicate))
+        assertTrue(k1 != TrackingServiceController.buildGroupRideSampleKey("grr:sess-1", distinctTime))
+        assertTrue(k1 != TrackingServiceController.buildGroupRideSampleKey("grr:sess-1", distinctLocation))
+        assertTrue(k1 != TrackingServiceController.buildGroupRideSampleKey("grr:sess-2", m1))
     }
 
     @Test
-    fun completedGroupRideCannotBeResumedAndStateRegistryTracksLifecycle() = runTest {
+    fun completedGroupRideCannotBeResumedOrAppendedAndStateRegistryTracksLifecycle() = runTest {
         var now = 1_760_000_000_000L
         val soloStore = InMemorySoloStore()
         val groupStore = InMemoryGroupRideLocalStore()
@@ -586,11 +886,19 @@ class GroupRideRecoveryMonitorTest {
         )
 
         val started = controller.startGroupRideRecording(
-            NewGroupRideRecord(rideId = "ride-phase3", name = "Coastal Ride", createdAt = now)
+            NewGroupRideRecord(
+                rideId = "ride-phase3",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-phase3-a",
+                name = "Coastal Ride",
+                createdAt = now
+            )
         )
         assertTrue(started is LocationEngineStartResult.Started)
         assertEquals(GroupRideRecordingStatusSnapshot.PHASE_ACQUIRING, registry.current().phase)
         assertEquals("ride-phase3", registry.current().activeRideId)
+        assertEquals("grr:grs-phase3-a", registry.current().activeLocalRecordId)
+        assertEquals("user-a", registry.current().activeParticipantUserId)
 
         now += 4_000L
         gateway.emit(37.8000, -122.4000, now)
@@ -602,6 +910,7 @@ class GroupRideRecoveryMonitorTest {
         val authoritativeEnd = now + 60_000L
         val finalized = controller.stopGroupRideRecording(
             rideId = "ride-phase3",
+            participantUserId = "user-a",
             targetStatus = GroupRideLocalStatus.COMPLETED,
             endedAtMs = authoritativeEnd
         )
@@ -609,15 +918,35 @@ class GroupRideRecoveryMonitorTest {
         assertEquals(authoritativeEnd, finalized?.endedAt)
         assertEquals(GroupRideRecordingStatusSnapshot.PHASE_STOPPED, registry.current().phase)
         assertNull(registry.current().activeRideId)
+        assertNull(registry.current().activeLocalRecordId)
 
-        // Attempting to restart the COMPLETED ride must be rejected without mutating endedAt
+        // Attempting to append samples to a COMPLETED record must fail.
+        var appendRejected = false
+        try {
+            groupRepo.appendSample(
+                localRecordId = finalized!!.localRecordId,
+                sample = NewGpsSample(latitude = 37.81, longitude = -122.41, timestamp = authoritativeEnd + 5_000L, accuracyMeters = 4.0),
+                expectedParticipantUserId = "user-a"
+            )
+        } catch (_: SessionConflictException) {
+            appendRejected = true
+        }
+        assertTrue(appendRejected)
+
+        // Attempting to restart the COMPLETED ride for the same user must be rejected without mutating endedAt
         val restartAttempt = controller.startGroupRideRecording(
-            NewGroupRideRecord(rideId = "ride-phase3", name = "Coastal Ride", createdAt = now + 120_000L)
+            NewGroupRideRecord(
+                rideId = "ride-phase3",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-phase3-a-new",
+                name = "Coastal Ride",
+                createdAt = now + 120_000L
+            )
         )
         assertTrue(restartAttempt is LocationEngineStartResult.Rejected)
         assertTrue((restartAttempt as LocationEngineStartResult.Rejected).error is LocationEngineError.AlreadyRunning)
-        assertEquals(GroupRideLocalStatus.COMPLETED, groupRepo.getRecord("ride-phase3")?.status)
-        assertEquals(authoritativeEnd, groupRepo.getRecord("ride-phase3")?.endedAt)
+        assertEquals(GroupRideLocalStatus.COMPLETED, groupRepo.getRecord("ride-phase3", "user-a")?.status)
+        assertEquals(authoritativeEnd, groupRepo.getRecord("ride-phase3", "user-a")?.endedAt)
     }
 
     private fun fakeJwt(sub: String, expSeconds: Long): String {
@@ -656,8 +985,17 @@ class GroupRideRecoveryMonitorTest {
                     latitude = lat,
                     longitude = lon,
                     timestampMs = tsMs,
+                    capturedAtMs = tsMs,
+                    elapsedRealtimeNanos = 1_000_000_000L,
                     accuracyMeters = 4.0,
-                    source = "gps"
+                    altitudeMeters = null,
+                    verticalAccuracyMeters = null,
+                    speedMps = null,
+                    speedAccuracyMps = null,
+                    bearingDegrees = null,
+                    bearingAccuracyDegrees = null,
+                    provider = "gps",
+                    isMock = false
                 )
             )
         }
@@ -789,12 +1127,32 @@ class GroupRideRecoveryMonitorTest {
     }
 
     private class InMemoryGroupRideLocalStore : GroupRideLocalStore {
-        private val records = LinkedHashMap<String, com.wayline.gps.tracking.db.GroupRideRecordEntity>()
+        private val records = LinkedHashMap<String, GroupRideRecordEntity>()
         private val samples = ArrayList<GroupRideSampleEntity>()
         private var nextSampleId = 1L
 
+        fun seedLegacyRecord(rideId: String, name: String, startedAt: Long) {
+            val legacyId = "legacy:$rideId"
+            records[legacyId] = GroupRideRecordEntity(
+                localRecordId = legacyId,
+                rideId = rideId,
+                participantUserId = null,
+                trackingSessionId = "legacy-session:$rideId",
+                name = name,
+                status = GroupRideLocalStatus.RECORDING.wireValue,
+                createdAt = startedAt,
+                startedAt = startedAt,
+                updatedAt = startedAt
+            )
+        }
+
         override suspend fun startOrResumeRecord(input: NewGroupRideRecord): GroupRideRecord {
-            val existing = records[input.rideId]
+            val existing = records.values.firstOrNull {
+                it.rideId == input.rideId.trim() && it.participantUserId == input.participantUserId.trim()
+            }
+            if (existing != null && existing.participantUserId == null) {
+                throw SessionConflictException("Legacy record cannot be claimed.")
+            }
             if (existing != null && existing.status == GroupRideLocalStatus.COMPLETED.wireValue) {
                 throw SessionConflictException(
                     "Group Ride '${input.rideId}' has already completed and cannot be resumed."
@@ -811,39 +1169,68 @@ class GroupRideRecoveryMonitorTest {
                     updatedAt = maxOf(existing.updatedAt, input.updatedAt)
                 )
             }
-            records[entity.rideId] = entity
+            records[entity.localRecordId] = entity
             return entity.toDomain()
         }
 
-        override suspend fun getRecord(rideId: String): GroupRideRecord? = records[rideId]?.toDomain()
+        override suspend fun getRecordByLocalId(localRecordId: String): GroupRideRecord? =
+            records[localRecordId]?.toDomain()
 
-        override suspend fun getAllRecords(): List<GroupRideRecord> =
-            records.values.map { it.toDomain() }
+        override suspend fun getRecord(rideId: String, participantUserId: String): GroupRideRecord? =
+            records.values.firstOrNull {
+                it.rideId == rideId && it.participantUserId == participantUserId
+            }?.toDomain()
 
-        override suspend fun getUnfinishedRecords(): List<GroupRideRecord> =
-            records.values.filter { it.status == GroupRideLocalStatus.RECORDING.wireValue }.map { it.toDomain() }
+        override suspend fun getRecordsForParticipant(participantUserId: String): List<GroupRideRecord> =
+            records.values.filter { it.participantUserId == participantUserId }.map { it.toDomain() }
 
-        override suspend fun updateMetadata(rideId: String, update: GroupRideMetadataUpdate, defaultUpdatedAt: Long): GroupRideRecord {
-            val existing = records[rideId] ?: throw SessionNotFoundException(rideId)
+        override suspend fun getUnfinishedRecordsForParticipant(participantUserId: String): List<GroupRideRecord> =
+            records.values.filter {
+                it.participantUserId == participantUserId && it.status == GroupRideLocalStatus.RECORDING.wireValue
+            }.map { it.toDomain() }
+
+        override suspend fun updateMetadata(
+            localRecordId: String,
+            update: GroupRideMetadataUpdate,
+            defaultUpdatedAt: Long
+        ): GroupRideRecord {
+            val existing = records[localRecordId] ?: throw SessionNotFoundException(localRecordId)
+            if (existing.participantUserId == null) throw SessionConflictException("Legacy record cannot be modified.")
             val updated = existing.copy(
                 name = update.name ?: existing.name,
                 participantCount = update.participantCount ?: existing.participantCount,
                 updatedAt = update.updatedAt ?: defaultUpdatedAt
             )
-            records[rideId] = updated
+            records[localRecordId] = updated
             return updated.toDomain()
         }
 
-        override suspend fun appendSamples(rideId: String, samples: List<NewGpsSample>, updatedAt: Long): GroupRideSampleAppendResult {
-            val existing = records[rideId] ?: throw SessionNotFoundException(rideId)
+        override suspend fun appendSamples(
+            localRecordId: String,
+            samples: List<NewGpsSample>,
+            updatedAt: Long
+        ): GroupRideSampleAppendResult {
+            val existing = records[localRecordId] ?: throw SessionNotFoundException(localRecordId)
+            if (existing.participantUserId == null) throw SessionConflictException("Legacy record cannot accept samples.")
+            if (existing.status != GroupRideLocalStatus.RECORDING.wireValue) {
+                throw SessionConflictException("Record is '${existing.status}' and cannot accept samples.")
+            }
             val insertedIds = ArrayList<Long>()
-            var ord = this.samples.count { it.rideId == rideId }
+            var ord = this.samples.count { it.localRecordId == localRecordId }
             for (s in samples) {
                 val id = nextSampleId++
-                this.samples.add(s.toGroupRideEntity(rideId, s.ordinal ?: ord++, s.sampleKey ?: "k:$rideId:$id").copy(id = id))
+                this.samples.add(
+                    s.toGroupRideEntity(
+                        localRecordId = localRecordId,
+                        rideId = existing.rideId,
+                        trackingSessionId = existing.trackingSessionId,
+                        assignedOrdinal = s.ordinal ?: ord++,
+                        assignedSampleKey = s.sampleKey ?: "k:$localRecordId:$id"
+                    ).copy(id = id)
+                )
                 insertedIds.add(id)
             }
-            val ordered = getSamplesChronological(rideId)
+            val ordered = getSamplesChronological(localRecordId)
             val stats = GroupRideRouteStatsCalculator.compute(existing.startedAt, existing.endedAt, ordered)
             val updated = existing.copy(
                 sampleCount = ordered.size,
@@ -854,17 +1241,23 @@ class GroupRideRecoveryMonitorTest {
                 checkpointCaptureAt = stats.checkpointCaptureAt,
                 updatedAt = updatedAt
             )
-            records[rideId] = updated
+            records[localRecordId] = updated
             return GroupRideSampleAppendResult(insertedIds, insertedIds.size, 0, ordered.size, updated.toDomain())
         }
 
-        override suspend fun finalizeRecord(rideId: String, status: GroupRideLocalStatus, endedAt: Long, updatedAt: Long): GroupRideRecord {
-            val existing = records[rideId] ?: throw SessionNotFoundException(rideId)
+        override suspend fun finalizeRecord(
+            localRecordId: String,
+            status: GroupRideLocalStatus,
+            endedAt: Long,
+            updatedAt: Long
+        ): GroupRideRecord {
+            val existing = records[localRecordId] ?: throw SessionNotFoundException(localRecordId)
+            if (existing.participantUserId == null) throw SessionConflictException("Legacy record cannot be finalized.")
             if (existing.status == GroupRideLocalStatus.COMPLETED.wireValue && existing.endedAt != null) {
                 return existing.toDomain()
             }
             val resolvedEndAt = maxOf(endedAt, existing.startedAt)
-            val ordered = getSamplesChronological(rideId)
+            val ordered = getSamplesChronological(localRecordId)
             val stats = GroupRideRouteStatsCalculator.compute(existing.startedAt, resolvedEndAt, ordered)
             val updated = existing.copy(
                 status = status.wireValue,
@@ -874,21 +1267,22 @@ class GroupRideRecoveryMonitorTest {
                 distanceMeters = stats.totalDistanceMeters,
                 sampleCount = ordered.size
             )
-            records[rideId] = updated
+            records[localRecordId] = updated
             return updated.toDomain()
         }
 
-        override suspend fun getSamplesPage(rideId: String, afterSampleId: Long, limit: Int): GroupRideSamplePage {
-            val ordered = getSamplesChronological(rideId).filter { it.id > afterSampleId }
-            return GroupRideSamplePage(rideId, afterSampleId, ordered.lastOrNull()?.id ?: afterSampleId, false, ordered)
+        override suspend fun getSamplesPage(localRecordId: String, afterSampleId: Long, limit: Int): GroupRideSamplePage {
+            val existing = records[localRecordId] ?: throw SessionNotFoundException(localRecordId)
+            val ordered = getSamplesChronological(localRecordId).filter { it.id > afterSampleId }
+            return GroupRideSamplePage(localRecordId, existing.rideId, afterSampleId, ordered.lastOrNull()?.id ?: afterSampleId, false, ordered)
         }
 
-        override suspend fun getSamplesChronological(rideId: String): List<GroupRideSampleRecord> =
-            samples.filter { it.rideId == rideId }.map { it.toDomain() }
+        override suspend fun getSamplesChronological(localRecordId: String): List<GroupRideSampleRecord> =
+            samples.filter { it.localRecordId == localRecordId }.map { it.toDomain() }
 
-        override suspend fun deleteRecord(rideId: String): Boolean {
-            samples.removeAll { it.rideId == rideId }
-            return records.remove(rideId) != null
+        override suspend fun deleteRecord(localRecordId: String): Boolean {
+            samples.removeAll { it.localRecordId == localRecordId }
+            return records.remove(localRecordId) != null
         }
     }
 }

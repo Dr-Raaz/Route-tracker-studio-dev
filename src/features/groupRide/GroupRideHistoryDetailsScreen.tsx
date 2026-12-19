@@ -38,6 +38,7 @@ import { GroupRideTransportIcon } from './GroupRideTransportIcon';
 
 interface GroupRideHistoryDetailsScreenProps {
   rideId: string;
+  userId: string | null;
   theme: ThemeMode;
   unit: DistanceUnit;
   onBack: () => void;
@@ -89,7 +90,7 @@ function buildFilteredPointsFromLocalSamples(
 
 export const GroupRideHistoryDetailsScreen: React.FC<
   GroupRideHistoryDetailsScreenProps
-> = ({ rideId, theme, unit, onBack, onDeleteRecord }) => {
+> = ({ rideId, userId, theme, unit, onBack, onDeleteRecord }) => {
   const mapRef = useRef<JourneyMapHandle | null>(null);
   const [record, setRecord] = useState<GroupRideLocalRecord | null>(null);
   const [samples, setSamples] = useState<GroupRideLocalSample[]>([]);
@@ -133,9 +134,19 @@ export const GroupRideHistoryDetailsScreen: React.FC<
     elapsedRef.current = 0;
     setInspection(null);
 
+    if (!userId) {
+      setRecord(null);
+      setSamples([]);
+      setLoadError('Sign in to view your saved Group Ride history.');
+      setLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
     Promise.all([
-      groupRideLocalHistoryStore.getRecord(rideId),
-      groupRideLocalHistoryStore.getSamples(rideId),
+      groupRideLocalHistoryStore.getRecord(rideId, userId),
+      groupRideLocalHistoryStore.getSamples(rideId, userId),
     ])
       .then(([loadedRecord, loadedSamples]) => {
         if (!active) return;
@@ -160,7 +171,7 @@ export const GroupRideHistoryDetailsScreen: React.FC<
     return () => {
       active = false;
     };
-  }, [rideId]);
+  }, [rideId, userId]);
 
   const filteredPoints = useMemo(
     () => buildFilteredPointsFromLocalSamples(samples),

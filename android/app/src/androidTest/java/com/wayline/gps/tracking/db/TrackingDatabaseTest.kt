@@ -678,6 +678,154 @@ class TrackingDatabaseTest {
     }
 
     @Test
+    fun migration2To3PreservesLegacyGroupRideAndSoloRecordsWithUnknownOwnership() {
+        val dbName = "migration-2-to-3-validation.db"
+        migrationTestHelper.createDatabase(dbName, 2).apply {
+            execSQL(
+                """
+                INSERT INTO tracking_sessions (
+                    id, name, status, source, provider_kind,
+                    created_at, started_at, ended_at, updated_at, duration_ms,
+                    distance_meters, average_speed_mps, max_speed_mps, sample_count, filtered_point_count,
+                    start_latitude, start_longitude, end_latitude, end_longitude,
+                    preview_coordinates_json, sample_revision, statistics_version, checkpoint_capture_at
+                ) VALUES (
+                    'solo-v2-1', 'Solo Morning Loop', 'completed', 'gps', 'android-fused-service',
+                    1760000000000, 1760000000000, 1760000100000, 1760000100000, 100000,
+                    1200.5, 12.0, 15.2, 1, 1,
+                    37.8000, -122.4000, 37.8000, -122.4000,
+                    '[[37.8,-122.4]]', 1, 1, 1760000005000
+                )
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO gps_samples (
+                    session_id, ordinal, sample_key, latitude, longitude, timestamp, captured_at,
+                    elapsed_realtime_nanos, accuracy_meters, altitude_meters, vertical_accuracy_meters,
+                    speed_mps, speed_accuracy_mps, bearing_degrees, bearing_accuracy_degrees,
+                    provider, source, is_mock
+                ) VALUES (
+                    'solo-v2-1', 0, 'solo-v2-1:0', 37.8000, -122.4000, 1760000005000, 1760000005100,
+                    1000000000, 4.5, 18.0, 3.0, 10.5, 0.4, 45.0, 5.0,
+                    'fused', 'gps', 0
+                )
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO group_ride_records (
+                    ride_id, name, group_username, destination, transport_category, role, status,
+                    participant_count, participant_names_json, created_at, started_at, ended_at, updated_at,
+                    duration_ms, distance_meters, average_speed_mps, max_speed_mps, sample_count,
+                    start_latitude, start_longitude, end_latitude, end_longitude,
+                    preview_coordinates_json, checkpoint_capture_at
+                ) VALUES (
+                    'legacy-ride-v2', 'Old Group Ride', 'old_group', 'Bay Bridge', 'motorcycle', 'leader', 'recording',
+                    2, '["Alex","Sam"]', 1760000200000, 1760000200000, NULL, 1760000210000,
+                    10000, 250.0, 11.0, 13.0, 1,
+                    37.5000, -122.5000, 37.5020, -122.5010,
+                    '[[37.5,-122.5],[37.502,-122.501]]', 1760000210000
+                )
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO group_ride_samples (
+                    ride_id, ordinal, sample_key, latitude, longitude, timestamp, captured_at,
+                    elapsed_realtime_nanos, accuracy_meters, altitude_meters, vertical_accuracy_meters,
+                    speed_mps, speed_accuracy_mps, bearing_degrees, bearing_accuracy_degrees,
+                    provider, source, is_mock
+                ) VALUES (
+                    'legacy-ride-v2', 0, 'legacy-ride-v2:0', 37.5000, -122.5000, 1760000205000, 1760000205100,
+                    2000000000, 4.0, 10.0, 2.0, 11.0, 0.3, 180.0, 5.0,
+                    'fused', 'gps', 0
+                )
+                """.trimIndent()
+            )
+            close()
+        }
+
+        val migratedDb = migrationTestHelper.runMigrationsAndValidate(
+            dbName,
+            3,
+            true,
+            TrackingDatabaseMigrations.MIGRATION_2_3
+        )
+        migratedDb.execSQL("PRAGMA foreign_keys=ON")
+
+        // Solo tables untouched.
+        migratedDb.query("SELECT id, name FROM tracking_sessions WHERE id = 'solo-v2-1'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("Solo Morning Loop", cursor.getString(1))
+        }
+        migratedDb.query("SELECT COUNT(*) FROM gps_samples WHERE session_id = 'solo-v2-1'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(0))
+        }
+
+        // Legacy Group Ride row preserved with NULL unknown ownership and deterministic local_record_id.
+        migratedDb.query(
+            "SELECT local_record_id, ride_id, participant_user_id, tracking_session_id, status FROM group_ride_records WHERE ride_id = 'legacy-ride-v2'"
+        ).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("legacy:legacy-ride-v2", cursor.getString(0))
+            assertEquals("legacy-ride-v2", cursor.getString(1))
+            assertTrue(cursor.isNull(2))
+            assertEquals("legacy-session:legacy-ride-v2", cursor.getString(3))
+            assertEquals("recording", cursor.getString(4))
+        }
+
+        // Legacy Group Ride sample preserved with FK local_record_id.
+        migratedDb.query(
+            "SELECT local_record_id, ride_id, tracking_session_id FROM group_ride_samples WHERE ride_id = 'legacy-ride-v2'"
+        ).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("legacy:legacy-ride-v2", cursor.getString(0))
+            assertEquals("legacy-ride-v2", cursor.getString(1))
+            assertEquals("legacy-session:legacy-ride-v2", cursor.getString(2))
+        }
+
+        // Verify exact FK target group_ride_records(local_record_id).
+        var foundV3Fk = false
+        migratedDb.query("PRAGMA foreign_key_list('group_ride_samples')").use { cursor ->
+            val tableIdx = cursor.getColumnIndex("table")
+            val fromIdx = cursor.getColumnIndex("from")
+            val toIdx = cursor.getColumnIndex("to")
+            while (cursor.moveToNext()) {
+                if (
+                    tableIdx >= 0 && fromIdx >= 0 && toIdx >= 0 &&
+                    cursor.getString(tableIdx) == "group_ride_records" &&
+                    cursor.getString(fromIdx) == "local_record_id" &&
+                    cursor.getString(toIdx) == "local_record_id"
+                ) {
+                    foundV3Fk = true
+                }
+            }
+        }
+        assertTrue(foundV3Fk)
+
+        // Two different users can record the exact same ride_id alongside legacy row without collision.
+        migratedDb.execSQL(
+            """
+            INSERT INTO group_ride_records (
+                local_record_id, ride_id, participant_user_id, tracking_session_id,
+                name, transport_category, role, status, participant_count, participant_names_json,
+                created_at, started_at, ended_at, updated_at, duration_ms, distance_meters,
+                sample_count, preview_coordinates_json
+            ) VALUES
+                ('grr:sess-a', 'legacy-ride-v2', 'user-a', 'sess-a', 'Old Group Ride', 'motorcycle', 'rider', 'recording', 2, '[]', 1760000300000, 1760000300000, NULL, 1760000300000, 0, 0.0, 0, '[]'),
+                ('grr:sess-b', 'legacy-ride-v2', 'user-b', 'sess-b', 'Old Group Ride', 'motorcycle', 'rider', 'recording', 2, '[]', 1760000301000, 1760000301000, NULL, 1760000301000, 0, 0.0, 0, '[]')
+            """.trimIndent()
+        )
+        migratedDb.query("SELECT COUNT(*) FROM group_ride_records WHERE ride_id = 'legacy-ride-v2'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(3, cursor.getInt(0))
+        }
+        migratedDb.close()
+    }
+
+    @Test
     fun groupRideRecordsPersistChronologicalSamplesAndCascadeDelete() = runTest {
         val groupRideRepo = GroupRideRepository(database)
         val groupRecordDao = database.groupRideRecordDao()
@@ -687,7 +835,9 @@ class TrackingDatabaseTest {
         try {
             groupSampleDao.insertSample(
                 GroupRideSampleEntity(
+                    localRecordId = "non-existent-local-id",
                     rideId = "non-existent-ride",
+                    trackingSessionId = "non-existent-session",
                     latitude = 37.8,
                     longitude = -122.4,
                     timestamp = 1000L,
@@ -700,9 +850,11 @@ class TrackingDatabaseTest {
         }
         assertTrue(fkViolation)
 
-        groupRideRepo.startOrResumeRecord(
+        val recA = groupRideRepo.startOrResumeRecord(
             NewGroupRideRecord(
                 rideId = "ride-room-1",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-room-1-a",
                 name = "Coastal Run",
                 groupUsername = "coastal_run",
                 destination = "Half Moon Bay",
@@ -715,14 +867,15 @@ class TrackingDatabaseTest {
         )
 
         groupRideRepo.appendSamples(
-            rideId = "ride-room-1",
+            localRecordId = recA.localRecordId,
             samples = listOf(
                 NewGpsSample(latitude = 37.8010, longitude = -122.4010, timestamp = 1_760_000_004_000L, accuracyMeters = 4.0, speedMps = 12.0),
                 NewGpsSample(latitude = 37.8020, longitude = -122.4020, timestamp = 1_760_000_008_000L, accuracyMeters = 5.0, speedMps = 14.5)
-            )
+            ),
+            expectedParticipantUserId = "user-a"
         )
 
-        val stored = groupRideRepo.getRecord("ride-room-1")
+        val stored = groupRideRepo.getRecord("ride-room-1", "user-a")
         assertNotNull(stored)
         assertEquals(2, stored!!.sampleCount)
         assertTrue(stored.distanceMeters > 50.0)
@@ -731,8 +884,8 @@ class TrackingDatabaseTest {
         // Ensure solo tracking_sessions remains strictly separate
         assertNull(repository.getSession("ride-room-1"))
 
-        assertTrue(groupRideRepo.deleteRecord("ride-room-1"))
-        assertNull(groupRecordDao.getRecordById("ride-room-1"))
-        assertEquals(0, groupSampleDao.getSampleCountForRide("ride-room-1"))
+        assertTrue(groupRideRepo.deleteRecordForParticipant("ride-room-1", "user-a", recA.localRecordId))
+        assertNull(groupRecordDao.getRecordByLocalId(recA.localRecordId))
+        assertEquals(0, groupSampleDao.getSampleCountForLocalRecord(recA.localRecordId))
     }
 }

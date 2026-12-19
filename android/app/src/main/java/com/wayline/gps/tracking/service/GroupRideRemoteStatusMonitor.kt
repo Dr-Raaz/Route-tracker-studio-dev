@@ -335,13 +335,19 @@ internal class GroupRideRecoveryCoordinator(
     private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     suspend fun reconcileUnfinishedRecords(
-        loadCredentials: (String) -> NativeGroupRideCredentialStore.GroupRideCredentials?,
+        participantUserId: String,
+        loadCredentials: (rideId: String, expectedParticipantUserId: String) -> NativeGroupRideCredentialStore.GroupRideCredentials?,
         onTokensRotated: (String, String) -> Unit = { _, _ -> },
         onResumeRide: suspend (GroupRideRecord, GroupRideRemoteStatusOutcome.StillActive) -> Boolean,
-        onRideFinalized: (String) -> Unit = {},
+        onRideFinalized: (rideId: String, localRecordId: String) -> Unit = { _, _ -> },
         onlyRideId: String? = null
     ): GroupRideReconciliationSummary {
-        val unfinished = repository.getUnfinishedRecords()
+        val cleanUserId = participantUserId.trim()
+        if (cleanUserId.isEmpty()) {
+            return GroupRideReconciliationSummary(0, emptyList(), emptyList(), emptyList())
+        }
+        val unfinished = repository.getUnfinishedRecordsForParticipant(cleanUserId)
+            .filter { it.participantUserId == cleanUserId }
             .filter { onlyRideId == null || it.rideId == onlyRideId }
         if (unfinished.isEmpty()) {
             return GroupRideReconciliationSummary(0, emptyList(), emptyList(), emptyList())
@@ -352,8 +358,15 @@ internal class GroupRideRecoveryCoordinator(
         val pendingRetry = ArrayList<String>()
 
         for (record in unfinished) {
-            val credentials = loadCredentials(record.rideId)
+            val ownerUserId = record.participantUserId ?: continue
+            val credentials = loadCredentials(record.rideId, ownerUserId)
             if (credentials == null) {
+                pendingRetry.add(record.rideId)
+                continue
+            }
+            val tokenSub = LiveLocationSampleValidator.extractJwtClaims(credentials.accessToken)?.subject
+            if (tokenSub != null && tokenSub != ownerUserId) {
+                // Never verify or finalize a user's ride record with a different account's token.
                 pendingRetry.add(record.rideId)
                 continue
             }
@@ -382,12 +395,13 @@ internal class GroupRideRecoveryCoordinator(
                         fallbackClockMs = now
                     )
                     repository.finalizeRecord(
-                        rideId = record.rideId,
+                        localRecordId = record.localRecordId,
                         status = GroupRideLocalStatus.COMPLETED,
                         endedAt = resolvedEndedAt,
-                        updatedAt = maxOf(now, resolvedEndedAt)
+                        updatedAt = maxOf(now, resolvedEndedAt),
+                        expectedParticipantUserId = ownerUserId
                     )
-                    onRideFinalized(record.rideId)
+                    onRideFinalized(record.rideId, record.localRecordId)
                     finalized.add(record.rideId)
                 }
 

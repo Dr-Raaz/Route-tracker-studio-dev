@@ -23,7 +23,10 @@ enum class GroupRideLocalStatus(val wireValue: String) {
 }
 
 data class GroupRideRecord(
+    val localRecordId: String,
     val rideId: String,
+    val participantUserId: String?,
+    val trackingSessionId: String,
     val name: String,
     val groupUsername: String?,
     val destination: String?,
@@ -49,6 +52,9 @@ data class GroupRideRecord(
 
 data class NewGroupRideRecord(
     val rideId: String,
+    val participantUserId: String,
+    val trackingSessionId: String,
+    val localRecordId: String = "grr:$trackingSessionId",
     val name: String,
     val groupUsername: String? = null,
     val destination: String? = null,
@@ -76,7 +82,9 @@ data class GroupRideMetadataUpdate(
 
 data class GroupRideSampleRecord(
     val id: Long,
+    val localRecordId: String,
     val rideId: String,
+    val trackingSessionId: String,
     val ordinal: Int?,
     val sampleKey: String?,
     val latitude: Double,
@@ -97,6 +105,7 @@ data class GroupRideSampleRecord(
 )
 
 data class GroupRideSamplePage(
+    val localRecordId: String,
     val rideId: String,
     val afterSampleId: Long,
     val nextAfterSampleId: Long,
@@ -124,7 +133,10 @@ internal fun GroupRideRecordEntity.toDomain(): GroupRideRecord {
         null
     }
     return GroupRideRecord(
+        localRecordId = localRecordId,
         rideId = rideId,
+        participantUserId = participantUserId,
+        trackingSessionId = trackingSessionId,
         name = name,
         groupUsername = groupUsername,
         destination = destination,
@@ -151,8 +163,13 @@ internal fun GroupRideRecordEntity.toDomain(): GroupRideRecord {
 }
 
 internal fun NewGroupRideRecord.toEntity(): GroupRideRecordEntity {
+    val cleanSessionId = trackingSessionId.trim()
+    val cleanLocalRecordId = localRecordId.trim().ifEmpty { "grr:$cleanSessionId" }
     return GroupRideRecordEntity(
+        localRecordId = cleanLocalRecordId,
         rideId = rideId.trim(),
+        participantUserId = participantUserId.trim(),
+        trackingSessionId = cleanSessionId,
         name = name.trim(),
         groupUsername = groupUsername?.trim()?.takeIf { it.isNotEmpty() },
         destination = destination?.trim()?.takeIf { it.isNotEmpty() },
@@ -171,7 +188,9 @@ internal fun NewGroupRideRecord.toEntity(): GroupRideRecordEntity {
 internal fun GroupRideSampleEntity.toDomain(): GroupRideSampleRecord {
     return GroupRideSampleRecord(
         id = id,
+        localRecordId = localRecordId,
         rideId = rideId,
+        trackingSessionId = trackingSessionId,
         ordinal = ordinal,
         sampleKey = sampleKey,
         latitude = latitude,
@@ -193,12 +212,16 @@ internal fun GroupRideSampleEntity.toDomain(): GroupRideSampleRecord {
 }
 
 internal fun NewGpsSample.toGroupRideEntity(
+    localRecordId: String,
     rideId: String,
+    trackingSessionId: String,
     assignedOrdinal: Int,
     assignedSampleKey: String
 ): GroupRideSampleEntity {
     return GroupRideSampleEntity(
+        localRecordId = localRecordId,
         rideId = rideId,
+        trackingSessionId = trackingSessionId,
         ordinal = assignedOrdinal,
         sampleKey = assignedSampleKey,
         latitude = latitude,

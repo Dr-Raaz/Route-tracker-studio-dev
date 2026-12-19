@@ -679,6 +679,7 @@ export default function App() {
       {activeRoute === 'group-ride-history-details' && selectedGroupRideHistoryId && (
         <GroupRideHistoryDetailsScreen
           rideId={selectedGroupRideHistoryId}
+          userId={auth.state.phase === 'authenticated' ? auth.state.userId : null}
           theme={settings.theme}
           unit={settings.unit}
           onBack={() => {

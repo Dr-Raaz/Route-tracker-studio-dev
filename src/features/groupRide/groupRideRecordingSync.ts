@@ -1,6 +1,7 @@
-import type {
-  GroupRideNativeAuthCredentials,
-  StartLocalGroupRideInput,
+import {
+  buildGroupRideLocalRecordId,
+  type GroupRideNativeAuthCredentials,
+  type StartLocalGroupRideInput,
 } from '../../services/groupRide/groupRideLocalHistoryStore';
 import type { GroupRideSession } from './groupRideTypes';
 
@@ -33,7 +34,9 @@ export const INITIAL_GROUP_RIDE_TRACKING_STATUS: GroupRideTrackingStatus = {
 };
 
 export interface GroupRideRecordingSyncPort {
-  startRecording(input: StartLocalGroupRideInput): Promise<{ started: boolean }>;
+  startRecording(
+    input: StartLocalGroupRideInput
+  ): Promise<{ started: boolean; localRecordId?: string; trackingSessionId?: string }>;
   updateMetadata(
     rideId: string,
     patch: Partial<
@@ -47,13 +50,19 @@ export interface GroupRideRecordingSyncPort {
         | 'participantCount'
         | 'participantNames'
       >
-    >
+    >,
+    participantUserId?: string | null
   ): Promise<void>;
-  finalizeRideRecording(rideId: string, endedAtIso?: string): Promise<unknown>;
+  finalizeRideRecording(
+    rideId: string,
+    endedAtIso?: string,
+    participantUserId?: string | null
+  ): Promise<unknown>;
 }
 
 export interface GroupRideRecordingSyncState {
   activeRecordingId: string | null;
+  activeLocalRecordId: string | null;
   activeRecordingUserId: string | null;
   activeTrackingSessionId: string | null;
   inFlightStartRideId: string | null;
@@ -64,6 +73,8 @@ export interface GroupRideRecordingSyncOutcome {
   startedNow: boolean;
   isRecordingActive: boolean;
   activeRecordingId: string | null;
+  activeLocalRecordId: string | null;
+  activeTrackingSessionId: string | null;
   recordingError: string | null;
 }
 
@@ -85,9 +96,9 @@ function toUserFacingRecordingError(err: unknown): string {
   return 'Could not start local Group Ride recording. Tap Retry to try again.';
 }
 
-function createTrackingSessionId(rideId: string): string {
+function createTrackingSessionId(rideId: string, userId: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
-  return `grs-${rideId}-${Date.now()}-${rand}`;
+  return `grs-${rideId}-${userId}-${Date.now()}-${rand}`;
 }
 
 /**
@@ -132,19 +143,26 @@ export function classifyGeolocationError(
 
 /**
  * Coordinates confirmed start, explicit start-intent gating, duplicate suppression,
- * user-identity isolation, retry safety, metadata updates, and idempotent finalization
- * for isolated Group Ride recording without ever marking a ride as actively recording
- * unless the backing store confirms `started: true`.
+ * user-identity isolation, stable localRecordId/trackingSessionId propagation, retry safety,
+ * metadata updates, and idempotent finalization for isolated Group Ride recording.
  */
 export function createGroupRideRecordingSyncController(
   port: GroupRideRecordingSyncPort
 ) {
   const state: GroupRideRecordingSyncState = {
     activeRecordingId: null,
+    activeLocalRecordId: null,
     activeRecordingUserId: null,
     activeTrackingSessionId: null,
     inFlightStartRideId: null,
     recordingError: null,
+  };
+
+  const clearActiveIdentity = () => {
+    state.activeRecordingId = null;
+    state.activeLocalRecordId = null;
+    state.activeRecordingUserId = null;
+    state.activeTrackingSessionId = null;
   };
 
   return {
@@ -159,6 +177,8 @@ export function createGroupRideRecordingSyncController(
       forceRetry?: boolean;
       shouldStartNew?: boolean;
       hasExistingLocalRecording?: boolean;
+      existingLocalRecordId?: string | null;
+      existingTrackingSessionId?: string | null;
     }): Promise<GroupRideRecordingSyncOutcome> {
       const {
         liveActiveRide,
@@ -167,6 +187,8 @@ export function createGroupRideRecordingSyncController(
         forceRetry = false,
         shouldStartNew = true,
         hasExistingLocalRecording = false,
+        existingLocalRecordId = null,
+        existingTrackingSessionId = null,
       } = params;
 
       if (liveActiveRide && userId) {
@@ -176,9 +198,7 @@ export function createGroupRideRecordingSyncController(
           state.activeRecordingUserId &&
           state.activeRecordingUserId !== userId
         ) {
-          state.activeRecordingId = null;
-          state.activeRecordingUserId = null;
-          state.activeTrackingSessionId = null;
+          clearActiveIdentity();
           state.recordingError = null;
         }
 
@@ -187,41 +207,46 @@ export function createGroupRideRecordingSyncController(
 
         if (state.activeRecordingId && state.activeRecordingId !== liveActiveRide.id) {
           const previousId = state.activeRecordingId;
-          state.activeRecordingId = null;
-          state.activeRecordingUserId = null;
-          state.activeTrackingSessionId = null;
-          await port.finalizeRideRecording(previousId).catch(() => null);
+          const previousUserId = state.activeRecordingUserId;
+          clearActiveIdentity();
+          await port.finalizeRideRecording(previousId, undefined, previousUserId).catch(() => null);
         }
 
         if (state.activeRecordingId === liveActiveRide.id && !forceRetry) {
           await port
-            .updateMetadata(liveActiveRide.id, {
-              name: liveActiveRide.name,
-              groupUsername: liveActiveRide.groupUsername ?? null,
-              destination: liveActiveRide.destination ?? null,
-              transportCategory: liveActiveRide.transportCategory,
-              role: myRole,
-              participantCount: Math.max(1, liveActiveRide.participants.length),
-              participantNames: names,
-            })
+            .updateMetadata(
+              liveActiveRide.id,
+              {
+                name: liveActiveRide.name,
+                groupUsername: liveActiveRide.groupUsername ?? null,
+                destination: liveActiveRide.destination ?? null,
+                transportCategory: liveActiveRide.transportCategory,
+                role: myRole,
+                participantCount: Math.max(1, liveActiveRide.participants.length),
+                participantNames: names,
+              },
+              userId
+            )
             .catch(() => undefined);
 
           return {
             startedNow: false,
             isRecordingActive: true,
             activeRecordingId: state.activeRecordingId,
+            activeLocalRecordId: state.activeLocalRecordId,
+            activeTrackingSessionId: state.activeTrackingSessionId,
             recordingError: null,
           };
         }
 
         // Do not auto-start a brand-new recording from passive dashboard/lobby browsing.
-        // Only start when explicitly entering the tracking experience, retrying, or recovering
-        // an already-active local recording for this still-active ride.
         if (!forceRetry && !shouldStartNew && !hasExistingLocalRecording) {
           return {
             startedNow: false,
             isRecordingActive: false,
             activeRecordingId: null,
+            activeLocalRecordId: null,
+            activeTrackingSessionId: null,
             recordingError: state.recordingError,
           };
         }
@@ -231,19 +256,30 @@ export function createGroupRideRecordingSyncController(
             startedNow: false,
             isRecordingActive: state.activeRecordingId === liveActiveRide.id,
             activeRecordingId: state.activeRecordingId,
+            activeLocalRecordId: state.activeLocalRecordId,
+            activeTrackingSessionId: state.activeTrackingSessionId,
             recordingError: state.recordingError,
           };
         }
 
         const nextSessionId =
-          state.activeRecordingId === liveActiveRide.id && state.activeTrackingSessionId
+          existingTrackingSessionId?.trim() ||
+          (state.activeRecordingId === liveActiveRide.id && state.activeTrackingSessionId
             ? state.activeTrackingSessionId
-            : createTrackingSessionId(liveActiveRide.id);
+            : createTrackingSessionId(liveActiveRide.id, userId));
+        const nextLocalRecordId =
+          existingLocalRecordId?.trim() ||
+          (state.activeRecordingId === liveActiveRide.id && state.activeLocalRecordId
+            ? state.activeLocalRecordId
+            : buildGroupRideLocalRecordId(nextSessionId));
 
         state.inFlightStartRideId = liveActiveRide.id;
         try {
           const result = await port.startRecording({
             rideId: liveActiveRide.id,
+            localRecordId: nextLocalRecordId,
+            participantUserId: userId,
+            trackingSessionId: nextSessionId,
             name: liveActiveRide.name,
             groupUsername: liveActiveRide.groupUsername ?? null,
             destination: liveActiveRide.destination ?? null,
@@ -254,8 +290,6 @@ export function createGroupRideRecordingSyncController(
             startedAtMs: liveActiveRide.startedAtIso
               ? Date.parse(liveActiveRide.startedAtIso) || Date.now()
               : Date.now(),
-            participantUserId: userId,
-            trackingSessionId: nextSessionId,
             auth,
           });
 
@@ -264,27 +298,29 @@ export function createGroupRideRecordingSyncController(
           }
 
           state.activeRecordingId = liveActiveRide.id;
+          state.activeLocalRecordId = result.localRecordId ?? nextLocalRecordId;
           state.activeRecordingUserId = userId;
-          state.activeTrackingSessionId = nextSessionId;
+          state.activeTrackingSessionId = result.trackingSessionId ?? nextSessionId;
           state.recordingError = null;
           return {
             startedNow: true,
             isRecordingActive: true,
             activeRecordingId: state.activeRecordingId,
+            activeLocalRecordId: state.activeLocalRecordId,
+            activeTrackingSessionId: state.activeTrackingSessionId,
             recordingError: null,
           };
         } catch (err) {
-          // Never mark the ride as actively recording unless startup succeeded.
           if (state.activeRecordingId === liveActiveRide.id) {
-            state.activeRecordingId = null;
-            state.activeRecordingUserId = null;
-            state.activeTrackingSessionId = null;
+            clearActiveIdentity();
           }
           state.recordingError = toUserFacingRecordingError(err);
           return {
             startedNow: false,
             isRecordingActive: false,
             activeRecordingId: state.activeRecordingId,
+            activeLocalRecordId: state.activeLocalRecordId,
+            activeTrackingSessionId: state.activeTrackingSessionId,
             recordingError: state.recordingError,
           };
         } finally {
@@ -296,16 +332,14 @@ export function createGroupRideRecordingSyncController(
 
       if (state.activeRecordingId) {
         const endingId = state.activeRecordingId;
-        state.activeRecordingId = null;
-        state.activeRecordingUserId = null;
-        state.activeTrackingSessionId = null;
+        const endingUserId = state.activeRecordingUserId;
+        clearActiveIdentity();
         state.recordingError = null;
-        if (userId) {
-          await port.finalizeRideRecording(endingId).catch(() => null);
+        if (userId && (!endingUserId || endingUserId === userId)) {
+          await port.finalizeRideRecording(endingId, undefined, userId).catch(() => null);
         }
       } else {
-        state.activeRecordingUserId = null;
-        state.activeTrackingSessionId = null;
+        clearActiveIdentity();
         state.recordingError = null;
       }
 
@@ -313,21 +347,26 @@ export function createGroupRideRecordingSyncController(
         startedNow: false,
         isRecordingActive: false,
         activeRecordingId: null,
+        activeLocalRecordId: null,
+        activeTrackingSessionId: null,
         recordingError: null,
       };
     },
 
-    async finalizeExplicitly(rideId: string, endedAtIso?: string): Promise<void> {
+    async finalizeExplicitly(
+      rideId: string,
+      endedAtIso?: string,
+      participantUserId?: string | null
+    ): Promise<void> {
+      const effectiveUserId = participantUserId ?? state.activeRecordingUserId;
       if (state.activeRecordingId === rideId) {
-        state.activeRecordingId = null;
-        state.activeRecordingUserId = null;
-        state.activeTrackingSessionId = null;
+        clearActiveIdentity();
       }
       if (state.inFlightStartRideId === rideId) {
         state.inFlightStartRideId = null;
       }
       state.recordingError = null;
-      await port.finalizeRideRecording(rideId, endedAtIso).catch(() => null);
+      await port.finalizeRideRecording(rideId, endedAtIso, effectiveUserId).catch(() => null);
     },
 
     clearError(): void {

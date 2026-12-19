@@ -10,6 +10,8 @@ import {
   GroupRideLocalHistoryStore,
   isDuplicateGroupRideTrackPoint,
   isValidGroupRideTrackPoint,
+  type GroupRideLocalRecord,
+  type GroupRideLocalSample,
 } from '../../services/groupRide/groupRideLocalHistoryStore';
 
 function buildActiveRide(overrides: Partial<GroupRideSession> = {}): GroupRideSession {
@@ -48,12 +50,46 @@ function buildActiveRide(overrides: Partial<GroupRideSession> = {}): GroupRideSe
   };
 }
 
+function createMemoryWebBackend() {
+  const records = new Map<string, GroupRideLocalRecord>();
+  const samples = new Map<string, GroupRideLocalSample[]>();
+  let nextId = 1;
+
+  return {
+    async putRecord(record: GroupRideLocalRecord) {
+      records.set(record.localRecordId, { ...record });
+    },
+    async getRecord(localRecordId: string) {
+      const r = records.get(localRecordId);
+      return r ? { ...r } : null;
+    },
+    async getAllRecords() {
+      return [...records.values()];
+    },
+    async deleteRecord(localRecordId: string) {
+      samples.delete(localRecordId);
+      return records.delete(localRecordId);
+    },
+    async addSample(sample: Omit<GroupRideLocalSample, 'id'>) {
+      const list = samples.get(sample.localRecordId) ?? [];
+      const row: GroupRideLocalSample = { ...sample, id: nextId++ };
+      list.push(row);
+      samples.set(sample.localRecordId, list);
+      return row;
+    },
+    async getSamples(localRecordId: string) {
+      return [...(samples.get(localRecordId) ?? [])];
+    },
+  };
+}
+
 test('failed recording startup leaves activeRecordingId unset, surfaces error, and allows clean retry without duplicates', async () => {
   let startCalls = 0;
   let shouldFail = true;
   const startedRideIds: string[] = [];
+  const startedLocalIds: Array<string | null | undefined> = [];
   const metadataCalls: string[] = [];
-  const finalizedRideIds: string[] = [];
+  const finalizedRideIds: Array<{ rideId: string; userId?: string | null }> = [];
 
   const port: GroupRideRecordingSyncPort = {
     async startRecording(input) {
@@ -62,13 +98,18 @@ test('failed recording startup leaves activeRecordingId unset, surfaces error, a
         throw new Error('Location permission is required to record this Group Ride.');
       }
       startedRideIds.push(input.rideId);
-      return { started: true };
+      startedLocalIds.push(input.localRecordId);
+      return {
+        started: true,
+        localRecordId: input.localRecordId ?? undefined,
+        trackingSessionId: input.trackingSessionId ?? undefined,
+      };
     },
     async updateMetadata(rideId) {
       metadataCalls.push(rideId);
     },
-    async finalizeRideRecording(rideId) {
-      finalizedRideIds.push(rideId);
+    async finalizeRideRecording(rideId, _endedAtIso, participantUserId) {
+      finalizedRideIds.push({ rideId, userId: participantUserId });
       return null;
     },
   };
@@ -90,6 +131,7 @@ test('failed recording startup leaves activeRecordingId unset, surfaces error, a
   assert.equal(first.startedNow, false);
   assert.equal(first.isRecordingActive, false);
   assert.equal(first.activeRecordingId, null);
+  assert.equal(first.activeLocalRecordId, null);
   assert.equal(
     first.recordingError,
     'Location permission is required to record this Group Ride.'
@@ -106,8 +148,10 @@ test('failed recording startup leaves activeRecordingId unset, surfaces error, a
   assert.equal(second.startedNow, true);
   assert.equal(second.isRecordingActive, true);
   assert.equal(second.activeRecordingId, 'ride-101');
+  assert.ok(second.activeLocalRecordId?.startsWith('grr:grs-ride-101-user-1-'));
   assert.equal(second.recordingError, null);
   assert.deepEqual(startedRideIds, ['ride-101']);
+  assert.equal(startedLocalIds[0], second.activeLocalRecordId);
 
   // Subsequent sync for same active ride only updates metadata (no duplicate start)
   const third = await controller.sync({
@@ -119,14 +163,14 @@ test('failed recording startup leaves activeRecordingId unset, surfaces error, a
   assert.equal(startCalls, 2);
   assert.deepEqual(metadataCalls, ['ride-101']);
 
-  // Ride leaves activeRides while user stays signed in -> finalizes cleanly
+  // Ride leaves activeRides while user stays signed in -> finalizes cleanly with user scope
   const fourth = await controller.sync({
     liveActiveRide: null,
     userId: 'user-1',
   });
   assert.equal(fourth.isRecordingActive, false);
   assert.equal(fourth.activeRecordingId, null);
-  assert.deepEqual(finalizedRideIds, ['ride-101']);
+  assert.deepEqual(finalizedRideIds, [{ rideId: 'ride-101', userId: 'user-1' }]);
 });
 
 test('startRecording returning started: false is treated as failure and never marks ride active', async () => {
@@ -203,36 +247,7 @@ test('signing out (userId null) clears in-memory state without falsely finalizin
 });
 
 test('GroupRideLocalHistoryStore finalization is idempotent and preserves samples when ride ends or participant leaves early', async () => {
-  const records = new Map<string, any>();
-  const samples = new Map<string, any[]>();
-  let nextId = 1;
-
-  const store = new GroupRideLocalHistoryStore({
-    async putRecord(record) {
-      records.set(record.rideId, { ...record });
-    },
-    async getRecord(rideId) {
-      const r = records.get(rideId);
-      return r ? { ...r } : null;
-    },
-    async getAllRecords() {
-      return [...records.values()];
-    },
-    async deleteRecord(rideId) {
-      samples.delete(rideId);
-      return records.delete(rideId);
-    },
-    async addSample(sample) {
-      const list = samples.get(sample.rideId) ?? [];
-      const row = { ...sample, id: nextId++ };
-      list.push(row);
-      samples.set(sample.rideId, list);
-      return row;
-    },
-    async getSamples(rideId) {
-      return [...(samples.get(rideId) ?? [])];
-    },
-  });
+  const store = new GroupRideLocalHistoryStore(createMemoryWebBackend());
 
   const startRes = await store.startRecording({
     rideId: 'ride-local-1',
@@ -244,28 +259,40 @@ test('GroupRideLocalHistoryStore finalization is idempotent and preserves sample
     participantCount: 4,
     participantNames: ['Alex', 'Sam'],
     startedAtMs: Date.parse('2026-12-19T08:00:00.000Z'),
+    participantUserId: 'user-1',
+    trackingSessionId: 'grs-local-1',
   });
   assert.equal(startRes.started, true);
 
-  await store.appendTrackPoint('ride-local-1', {
-    latitude: 37.7749,
-    longitude: -122.4194,
-    timestampMs: Date.parse('2026-12-19T08:01:00.000Z'),
-    accuracyMeters: 5,
-    speedMps: 4.5,
-    headingDegrees: 90,
-  });
-  await store.appendTrackPoint('ride-local-1', {
-    latitude: 37.7759,
-    longitude: -122.4184,
-    timestampMs: Date.parse('2026-12-19T08:02:00.000Z'),
-    accuracyMeters: 4,
-    speedMps: 5.0,
-    headingDegrees: 45,
-  });
+  await store.appendTrackPoint(
+    'ride-local-1',
+    {
+      latitude: 37.7749,
+      longitude: -122.4194,
+      timestampMs: Date.parse('2026-12-19T08:01:00.000Z'),
+      accuracyMeters: 5,
+      speedMps: 4.5,
+      headingDegrees: 90,
+    },
+    'user-1',
+    startRes.localRecordId
+  );
+  await store.appendTrackPoint(
+    'ride-local-1',
+    {
+      latitude: 37.7759,
+      longitude: -122.4184,
+      timestampMs: Date.parse('2026-12-19T08:02:00.000Z'),
+      accuracyMeters: 4,
+      speedMps: 5.0,
+      headingDegrees: 45,
+    },
+    'user-1',
+    startRes.localRecordId
+  );
 
   const firstEndIso = '2026-12-19T08:10:00.000Z';
-  const summary1 = await store.finalizeRideRecording('ride-local-1', firstEndIso);
+  const summary1 = await store.finalizeRideRecording('ride-local-1', firstEndIso, 'user-1');
   assert.ok(summary1);
   assert.equal(summary1.endedAtIso, firstEndIso);
   assert.equal(summary1.routeCoordinates.length, 2);
@@ -274,7 +301,8 @@ test('GroupRideLocalHistoryStore finalization is idempotent and preserves sample
   // Calling finalize again later must NOT overwrite original endedAtIso or erase samples
   const summary2 = await store.finalizeRideRecording(
     'ride-local-1',
-    '2026-12-19T09:00:00.000Z'
+    '2026-12-19T09:00:00.000Z',
+    'user-1'
   );
   assert.ok(summary2);
   assert.equal(summary2.endedAtIso, firstEndIso);
@@ -291,24 +319,35 @@ test('GroupRideLocalHistoryStore finalization is idempotent and preserves sample
         role: 'rider',
         participantCount: 4,
         participantNames: ['Alex', 'Sam'],
+        participantUserId: 'user-1',
       }),
     /already ended/i
   );
-  const afterRejectedReopen = await store.getRecord('ride-local-1');
+  const afterRejectedReopen = await store.getRecord('ride-local-1', 'user-1');
   assert.equal(afterRejectedReopen?.status, 'completed');
   assert.equal(afterRejectedReopen?.sampleCount, 2);
 });
 
-test('passive browsing does not auto-start a brand-new recording, while explicit entry and active recovery do', async () => {
-  const startedInputs: Array<{ rideId: string; userId?: string | null; sessionId?: string | null }> = [];
+test('passive browsing does not auto-start a brand-new recording, while explicit entry and active recovery reuse localRecordId', async () => {
+  const startedInputs: Array<{
+    rideId: string;
+    userId?: string | null;
+    sessionId?: string | null;
+    localRecordId?: string | null;
+  }> = [];
   const controller = createGroupRideRecordingSyncController({
     async startRecording(input) {
       startedInputs.push({
         rideId: input.rideId,
         userId: input.participantUserId,
         sessionId: input.trackingSessionId,
+        localRecordId: input.localRecordId,
       });
-      return { started: true };
+      return {
+        started: true,
+        localRecordId: input.localRecordId ?? undefined,
+        trackingSessionId: input.trackingSessionId ?? undefined,
+      };
     },
     async updateMetadata() {},
     async finalizeRideRecording() {
@@ -329,7 +368,7 @@ test('passive browsing does not auto-start a brand-new recording, while explicit
   assert.equal(passive.isRecordingActive, false);
   assert.equal(startedInputs.length, 0);
 
-  // Explicit entry into tracking experience -> starts with distinct trackingSessionId
+  // Explicit entry into tracking experience -> starts with distinct trackingSessionId + localRecordId
   const explicit = await controller.sync({
     liveActiveRide: ride,
     userId: 'user-1',
@@ -340,9 +379,10 @@ test('passive browsing does not auto-start a brand-new recording, while explicit
   assert.equal(explicit.isRecordingActive, true);
   assert.equal(startedInputs.length, 1);
   assert.equal(startedInputs[0].userId, 'user-1');
-  assert.ok(startedInputs[0].sessionId?.startsWith('grs-ride-101-'));
+  assert.ok(startedInputs[0].sessionId?.startsWith('grs-ride-101-user-1-'));
+  assert.equal(startedInputs[0].localRecordId, `grr:${startedInputs[0].sessionId}`);
 
-  // Returning to dashboard (shouldStartNew: false) keeps recording active without duplicate start
+  // Returning to dashboard keeps recording active without duplicate start
   const navigatedBack = await controller.sync({
     liveActiveRide: ride,
     userId: 'user-1',
@@ -353,15 +393,20 @@ test('passive browsing does not auto-start a brand-new recording, while explicit
   assert.equal(navigatedBack.isRecordingActive, true);
   assert.equal(startedInputs.length, 1);
 
-  // Fresh controller recovering an already-active local recording for a still-active remote ride
+  // Fresh controller recovering an already-active local recording reuses existing localRecordId & sessionId
   const recoveredController = createGroupRideRecordingSyncController({
     async startRecording(input) {
       startedInputs.push({
         rideId: input.rideId,
         userId: input.participantUserId,
         sessionId: input.trackingSessionId,
+        localRecordId: input.localRecordId,
       });
-      return { started: true };
+      return {
+        started: true,
+        localRecordId: input.localRecordId ?? undefined,
+        trackingSessionId: input.trackingSessionId ?? undefined,
+      };
     },
     async updateMetadata() {},
     async finalizeRideRecording() {
@@ -373,10 +418,13 @@ test('passive browsing does not auto-start a brand-new recording, while explicit
     userId: 'user-1',
     shouldStartNew: false,
     hasExistingLocalRecording: true,
+    existingLocalRecordId: 'grr:persisted-session-9',
+    existingTrackingSessionId: 'persisted-session-9',
   });
   assert.equal(recovered.startedNow, true);
   assert.equal(recovered.isRecordingActive, true);
-  assert.equal(startedInputs.length, 2);
+  assert.equal(startedInputs[1].localRecordId, 'grr:persisted-session-9');
+  assert.equal(startedInputs[1].sessionId, 'persisted-session-9');
 });
 
 test('account switch isolates recording ownership and avoids carrying previous user active state', async () => {
@@ -404,41 +452,13 @@ test('account switch isolates recording ownership and avoids carrying previous u
   });
   assert.equal(afterSwitchPassive.isRecordingActive, false);
   assert.equal(controller.getState().activeRecordingId, null);
+  assert.equal(controller.getState().activeLocalRecordId, null);
   assert.equal(controller.getState().activeRecordingUserId, null);
   assert.deepEqual(startedUsers, ['user-a']);
 });
 
 test('web track point validation rejects invalid coordinates and suppresses duplicates and post-end points', async () => {
-  const records = new Map<string, any>();
-  const samples = new Map<string, any[]>();
-  let nextId = 1;
-
-  const store = new GroupRideLocalHistoryStore({
-    async putRecord(record) {
-      records.set(record.rideId, { ...record });
-    },
-    async getRecord(rideId) {
-      const r = records.get(rideId);
-      return r ? { ...r } : null;
-    },
-    async getAllRecords() {
-      return [...records.values()];
-    },
-    async deleteRecord(rideId) {
-      samples.delete(rideId);
-      return records.delete(rideId);
-    },
-    async addSample(sample) {
-      const list = samples.get(sample.rideId) ?? [];
-      const row = { ...sample, id: nextId++ };
-      list.push(row);
-      samples.set(sample.rideId, list);
-      return row;
-    },
-    async getSamples(rideId) {
-      return [...(samples.get(rideId) ?? [])];
-    },
-  });
+  const store = new GroupRideLocalHistoryStore(createMemoryWebBackend());
 
   assert.equal(
     isValidGroupRideTrackPoint({
@@ -481,7 +501,7 @@ test('web track point validation rejects invalid coordinates and suppresses dupl
     true
   );
 
-  await store.startRecording({
+  const startRes = await store.startRecording({
     rideId: 'ride-val-1',
     name: 'City Loop',
     transportCategory: 'car',
@@ -501,26 +521,39 @@ test('web track point validation rejects invalid coordinates and suppresses dupl
     speedMps: 8,
     headingDegrees: 180,
   };
-  await store.appendTrackPoint('ride-val-1', basePoint);
-  // Duplicate point -> suppressed
-  await store.appendTrackPoint('ride-val-1', basePoint);
-  // Invalid out-of-range coordinates -> ignored
-  await store.appendTrackPoint('ride-val-1', { ...basePoint, latitude: -120, timestampMs: 1_760_000_010_000 });
-  await store.appendTrackPoint('ride-val-1', { ...basePoint, longitude: 200, timestampMs: 1_760_000_011_000 });
+  await store.appendTrackPoint('ride-val-1', basePoint, 'user-1', startRes.localRecordId);
+  await store.appendTrackPoint('ride-val-1', basePoint, 'user-1', startRes.localRecordId);
+  await store.appendTrackPoint(
+    'ride-val-1',
+    { ...basePoint, latitude: -120, timestampMs: 1_760_000_010_000 },
+    'user-1',
+    startRes.localRecordId
+  );
+  await store.appendTrackPoint(
+    'ride-val-1',
+    { ...basePoint, longitude: 200, timestampMs: 1_760_000_011_000 },
+    'user-1',
+    startRes.localRecordId
+  );
 
-  assert.equal((await store.getSamples('ride-val-1')).length, 1);
+  assert.equal((await store.getSamples('ride-val-1', 'user-1')).length, 1);
 
-  await store.finalizeRideRecording('ride-val-1', new Date(1_760_000_020_000).toISOString());
-  // Late point after finalization -> ignored
-  await store.appendTrackPoint('ride-val-1', {
-    ...basePoint,
-    latitude: 37.7800,
-    timestampMs: 1_760_000_025_000,
-  });
-  assert.equal((await store.getSamples('ride-val-1')).length, 1);
-  const rec = await store.getRecord('ride-val-1');
+  await store.finalizeRideRecording('ride-val-1', new Date(1_760_000_020_000).toISOString(), 'user-1');
+  await store.appendTrackPoint(
+    'ride-val-1',
+    {
+      ...basePoint,
+      latitude: 37.78,
+      timestampMs: 1_760_000_025_000,
+    },
+    'user-1',
+    startRes.localRecordId
+  );
+  assert.equal((await store.getSamples('ride-val-1', 'user-1')).length, 1);
+  const rec = await store.getRecord('ride-val-1', 'user-1');
   assert.equal(rec?.trackingSessionId, 'grs-ride-val-1-test');
   assert.equal(rec?.participantUserId, 'user-1');
+  assert.equal(rec?.localRecordId, 'grr:grs-ride-val-1-test');
 });
 
 test('classifyGeolocationError maps browser error codes to honest Phase 3 states', () => {

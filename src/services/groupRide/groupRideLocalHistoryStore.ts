@@ -19,17 +19,26 @@ import type {
  *
  * Isolation guarantee:
  * - On Android native, reads/writes ONLY `group_ride_records` and `group_ride_samples`
- *   in Room v2 via `WaylineTrackingPlugin` (`GROUP_RIDE_RECORDING` consumer), NEVER
+ *   in Room v3 via `WaylineTrackingPlugin` (`GROUP_RIDE_RECORDING` consumer), NEVER
  *   touching solo `tracking_sessions` or `gps_samples`.
  * - On Web, uses its own IndexedDB database `wayline-group-ride-db` (distinct from
- *   solo `wayline-gps-db`), with clean in-memory fallback when IndexedDB is unavailable.
+ *   solo `wayline-gps-db`), upgraded non-destructively to v2 keyed by `localRecordId`
+ *   so multiple accounts recording the same `rideId` never overwrite each other.
+ * - Legacy rows with `participantUserId == null` are preserved on disk and strictly
+ *   excluded from account-scoped reads, recovery, edits, and deletions.
  */
 export const GROUP_RIDE_INDEXED_DB_NAME = 'wayline-group-ride-db';
-const GROUP_RIDE_INDEXED_DB_VERSION = 1;
-const STORE_RECORDS = 'group_ride_records';
+const GROUP_RIDE_INDEXED_DB_VERSION = 2;
+const STORE_RECORDS_V1 = 'group_ride_records';
+const STORE_RECORDS_V2 = 'group_ride_records_v2';
 const STORE_SAMPLES = 'group_ride_samples';
 
+export function buildGroupRideLocalRecordId(trackingSessionId: string): string {
+  return `grr:${trackingSessionId}`;
+}
+
 export interface GroupRideLocalRecord {
+  localRecordId: string;
   rideId: string;
   name: string;
   groupUsername: string | null;
@@ -55,7 +64,9 @@ export interface GroupRideLocalRecord {
 
 export interface GroupRideLocalSample {
   id: number;
+  localRecordId: string;
   rideId: string;
+  trackingSessionId?: string | null;
   latitude: number;
   longitude: number;
   timestampMs: number;
@@ -73,6 +84,7 @@ export interface GroupRideNativeAuthCredentials {
 
 export interface StartLocalGroupRideInput {
   rideId: string;
+  localRecordId?: string | null;
   name: string;
   groupUsername?: string | null;
   destination?: string | null;
@@ -170,7 +182,10 @@ function parseJsonCoords(raw: string): [number, number][] {
 
 function mapNativeRecord(record: WaylinePersistedGroupRideRecord): GroupRideLocalRecord {
   return {
+    localRecordId: record.localRecordId,
     rideId: record.rideId,
+    participantUserId: record.participantUserId ?? null,
+    trackingSessionId: record.trackingSessionId ?? null,
     name: record.name,
     groupUsername: record.groupUsername ?? null,
     destination: record.destination ?? null,
@@ -298,15 +313,23 @@ export function toCompletedGroupRideSummary(record: GroupRideLocalRecord): Compl
   };
 }
 
-// ── Web Dedicated IndexedDB Backing Store ─────────────────────────────────────
+// ── Web Dedicated IndexedDB Backing Store (v2: keyed by localRecordId) ────────
 
-interface WebIdbBackend {
+export interface WebIdbBackend {
   putRecord(record: GroupRideLocalRecord): Promise<void>;
-  getRecord(rideId: string): Promise<GroupRideLocalRecord | null>;
+  getRecord(localRecordId: string): Promise<GroupRideLocalRecord | null>;
   getAllRecords(): Promise<GroupRideLocalRecord[]>;
-  deleteRecord(rideId: string): Promise<boolean>;
+  deleteRecord(localRecordId: string): Promise<boolean>;
   addSample(sample: Omit<GroupRideLocalSample, 'id'>): Promise<GroupRideLocalSample>;
-  getSamples(rideId: string): Promise<GroupRideLocalSample[]>;
+  getSamples(localRecordId: string): Promise<GroupRideLocalSample[]>;
+}
+
+function resolveRecordKey(record: Partial<GroupRideLocalRecord> & { rideId: string }): string {
+  return record.localRecordId?.trim() || `legacy:${record.rideId}`;
+}
+
+function resolveSampleRecordKey(sample: Partial<GroupRideLocalSample> & { rideId: string }): string {
+  return sample.localRecordId?.trim() || `legacy:${sample.rideId}`;
 }
 
 function createInMemoryBackend(): WebIdbBackend {
@@ -316,28 +339,32 @@ function createInMemoryBackend(): WebIdbBackend {
 
   return {
     async putRecord(record) {
-      records.set(record.rideId, { ...record });
+      const key = resolveRecordKey(record);
+      records.set(key, { ...record, localRecordId: key });
     },
-    async getRecord(rideId) {
-      const r = records.get(rideId);
+    async getRecord(localRecordId) {
+      const r = records.get(localRecordId);
       return r ? { ...r } : null;
     },
     async getAllRecords() {
       return [...records.values()].sort((a, b) => b.startedAtMs - a.startedAtMs);
     },
-    async deleteRecord(rideId) {
-      samples.delete(rideId);
-      return records.delete(rideId);
+    async deleteRecord(localRecordId) {
+      samples.delete(localRecordId);
+      return records.delete(localRecordId);
     },
     async addSample(sample) {
-      const list = samples.get(sample.rideId) ?? [];
-      const created: GroupRideLocalSample = { ...sample, id: nextId++ };
+      const key = resolveSampleRecordKey(sample);
+      const list = samples.get(key) ?? [];
+      const created: GroupRideLocalSample = { ...sample, localRecordId: key, id: nextId++ };
       list.push(created);
-      samples.set(sample.rideId, list);
+      samples.set(key, list);
       return created;
     },
-    async getSamples(rideId) {
-      return [...(samples.get(rideId) ?? [])].sort((a, b) => a.timestampMs - b.timestampMs || a.id - b.id);
+    async getSamples(localRecordId) {
+      return [...(samples.get(localRecordId) ?? [])].sort(
+        (a, b) => a.timestampMs - b.timestampMs || a.id - b.id
+      );
     },
   };
 }
@@ -349,19 +376,71 @@ function openDedicatedGroupRideIdb(): Promise<IDBDatabase> {
       return;
     }
     const req = indexedDB.open(GROUP_RIDE_INDEXED_DB_NAME, GROUP_RIDE_INDEXED_DB_VERSION);
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = (event) => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_RECORDS)) {
-        const recordStore = db.createObjectStore(STORE_RECORDS, { keyPath: 'rideId' });
-        recordStore.createIndex('startedAtMs', 'startedAtMs', { unique: false });
+      const tx = req.transaction;
+      const oldVersion = event.oldVersion;
+
+      // Create v2 records store keyed by localRecordId (supports multiple users on same rideId).
+      if (!db.objectStoreNames.contains(STORE_RECORDS_V2)) {
+        const recordStoreV2 = db.createObjectStore(STORE_RECORDS_V2, { keyPath: 'localRecordId' });
+        recordStoreV2.createIndex('rideId', 'rideId', { unique: false });
+        recordStoreV2.createIndex('participantUserId', 'participantUserId', { unique: false });
+        recordStoreV2.createIndex('startedAtMs', 'startedAtMs', { unique: false });
       }
+
+      // Ensure samples store exists and has localRecordId index.
+      let sampleStore: IDBObjectStore;
       if (!db.objectStoreNames.contains(STORE_SAMPLES)) {
-        const sampleStore = db.createObjectStore(STORE_SAMPLES, {
+        sampleStore = db.createObjectStore(STORE_SAMPLES, {
           keyPath: 'id',
           autoIncrement: true,
         });
+        sampleStore.createIndex('localRecordId', 'localRecordId', { unique: false });
         sampleStore.createIndex('rideId', 'rideId', { unique: false });
         sampleStore.createIndex('rideId_timestampMs', ['rideId', 'timestampMs'], { unique: false });
+      } else if (tx) {
+        sampleStore = tx.objectStore(STORE_SAMPLES);
+        if (!sampleStore.indexNames.contains('localRecordId')) {
+          sampleStore.createIndex('localRecordId', 'localRecordId', { unique: false });
+        }
+      }
+
+      // Non-destructive v1 -> v2 migration: copy legacy records with NULL unknown ownership
+      // unless the record already carried an explicit participantUserId.
+      if (oldVersion < 2 && tx && db.objectStoreNames.contains(STORE_RECORDS_V1)) {
+        const oldStore = tx.objectStore(STORE_RECORDS_V1);
+        const newStore = tx.objectStore(STORE_RECORDS_V2);
+        const oldRecordsReq = oldStore.getAll();
+        oldRecordsReq.onsuccess = () => {
+          const oldRecords = (oldRecordsReq.result as Array<Partial<GroupRideLocalRecord> & { rideId: string }>) ?? [];
+          for (const legacy of oldRecords) {
+            const migratedLocalId = legacy.localRecordId?.trim() || `legacy:${legacy.rideId}`;
+            newStore.put({
+              ...legacy,
+              localRecordId: migratedLocalId,
+              participantUserId: legacy.participantUserId ?? null,
+              trackingSessionId: legacy.trackingSessionId ?? `legacy-session:${legacy.rideId}`,
+            });
+          }
+        };
+
+        if (db.objectStoreNames.contains(STORE_SAMPLES)) {
+          const samplesCursorReq = tx.objectStore(STORE_SAMPLES).openCursor();
+          samplesCursorReq.onsuccess = () => {
+            const cursor = samplesCursorReq.result;
+            if (!cursor) return;
+            const value = cursor.value as Partial<GroupRideLocalSample> & { rideId: string };
+            if (!value.localRecordId) {
+              cursor.update({
+                ...value,
+                localRecordId: `legacy:${value.rideId}`,
+                trackingSessionId: value.trackingSessionId ?? `legacy-session:${value.rideId}`,
+              });
+            }
+            cursor.continue();
+          };
+        }
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -392,19 +471,20 @@ function createIndexedDbBackend(): WebIdbBackend {
     async putRecord(record) {
       const db = await getDb();
       if (!db) return memoryFallback.putRecord(record);
+      const normalized = { ...record, localRecordId: resolveRecordKey(record) };
       await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE_RECORDS, 'readwrite');
-        tx.objectStore(STORE_RECORDS).put(record);
+        const tx = db.transaction(STORE_RECORDS_V2, 'readwrite');
+        tx.objectStore(STORE_RECORDS_V2).put(normalized);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
     },
-    async getRecord(rideId) {
+    async getRecord(localRecordId) {
       const db = await getDb();
-      if (!db) return memoryFallback.getRecord(rideId);
+      if (!db) return memoryFallback.getRecord(localRecordId);
       return new Promise<GroupRideLocalRecord | null>((resolve, reject) => {
-        const tx = db.transaction(STORE_RECORDS, 'readonly');
-        const req = tx.objectStore(STORE_RECORDS).get(rideId);
+        const tx = db.transaction(STORE_RECORDS_V2, 'readonly');
+        const req = tx.objectStore(STORE_RECORDS_V2).get(localRecordId);
         req.onsuccess = () => resolve((req.result as GroupRideLocalRecord | undefined) ?? null);
         req.onerror = () => reject(req.error);
       });
@@ -413,30 +493,33 @@ function createIndexedDbBackend(): WebIdbBackend {
       const db = await getDb();
       if (!db) return memoryFallback.getAllRecords();
       return new Promise<GroupRideLocalRecord[]>((resolve, reject) => {
-        const tx = db.transaction(STORE_RECORDS, 'readonly');
-        const req = tx.objectStore(STORE_RECORDS).getAll();
+        const tx = db.transaction(STORE_RECORDS_V2, 'readonly');
+        const req = tx.objectStore(STORE_RECORDS_V2).getAll();
         req.onsuccess = () => {
-          const all = (req.result as GroupRideLocalRecord[]) ?? [];
+          const all = ((req.result as GroupRideLocalRecord[]) ?? []).map((r) => ({
+            ...r,
+            localRecordId: resolveRecordKey(r),
+          }));
           resolve(all.sort((a, b) => b.startedAtMs - a.startedAtMs));
         };
         req.onerror = () => reject(req.error);
       });
     },
-    async deleteRecord(rideId) {
+    async deleteRecord(localRecordId) {
       const db = await getDb();
-      if (!db) return memoryFallback.deleteRecord(rideId);
+      if (!db) return memoryFallback.deleteRecord(localRecordId);
       return new Promise<boolean>((resolve, reject) => {
-        const tx = db.transaction([STORE_RECORDS, STORE_SAMPLES], 'readwrite');
-        const recStore = tx.objectStore(STORE_RECORDS);
-        const existingReq = recStore.get(rideId);
+        const tx = db.transaction([STORE_RECORDS_V2, STORE_SAMPLES], 'readwrite');
+        const recStore = tx.objectStore(STORE_RECORDS_V2);
+        const existingReq = recStore.get(localRecordId);
         let existed = false;
         existingReq.onsuccess = () => {
           existed = Boolean(existingReq.result);
-          recStore.delete(rideId);
-          const sampleIndex = tx.objectStore(STORE_SAMPLES).index('rideId');
-          const keyReq = sampleIndex.getAllKeys(rideId);
+          recStore.delete(localRecordId);
+          const sampleStore = tx.objectStore(STORE_SAMPLES);
+          const sampleIndex = sampleStore.index('localRecordId');
+          const keyReq = sampleIndex.getAllKeys(localRecordId);
           keyReq.onsuccess = () => {
-            const sampleStore = tx.objectStore(STORE_SAMPLES);
             for (const key of keyReq.result) {
               sampleStore.delete(key);
             }
@@ -449,20 +532,21 @@ function createIndexedDbBackend(): WebIdbBackend {
     async addSample(sample) {
       const db = await getDb();
       if (!db) return memoryFallback.addSample(sample);
+      const normalized = { ...sample, localRecordId: resolveSampleRecordKey(sample) };
       return new Promise<GroupRideLocalSample>((resolve, reject) => {
         const tx = db.transaction(STORE_SAMPLES, 'readwrite');
-        const req = tx.objectStore(STORE_SAMPLES).add(sample);
-        req.onsuccess = () => resolve({ ...sample, id: Number(req.result) });
+        const req = tx.objectStore(STORE_SAMPLES).add(normalized);
+        req.onsuccess = () => resolve({ ...normalized, id: Number(req.result) });
         tx.onerror = () => reject(tx.error);
       });
     },
-    async getSamples(rideId) {
+    async getSamples(localRecordId) {
       const db = await getDb();
-      if (!db) return memoryFallback.getSamples(rideId);
+      if (!db) return memoryFallback.getSamples(localRecordId);
       return new Promise<GroupRideLocalSample[]>((resolve, reject) => {
         const tx = db.transaction(STORE_SAMPLES, 'readonly');
-        const idx = tx.objectStore(STORE_SAMPLES).index('rideId');
-        const req = idx.getAll(rideId);
+        const idx = tx.objectStore(STORE_SAMPLES).index('localRecordId');
+        const req = idx.getAll(localRecordId);
         req.onsuccess = () => {
           const rows = (req.result as GroupRideLocalSample[]) ?? [];
           resolve(rows.sort((a, b) => a.timestampMs - b.timestampMs || a.id - b.id));
@@ -473,6 +557,12 @@ function createIndexedDbBackend(): WebIdbBackend {
   };
 }
 
+function normalizeUserId(userId: string | null | undefined): string | null {
+  if (typeof userId !== 'string') return null;
+  const trimmed = userId.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
   private readonly webBackend: WebIdbBackend;
 
@@ -480,11 +570,47 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
     this.webBackend = webBackend ?? createIndexedDbBackend();
   }
 
-  async startRecording(input: StartLocalGroupRideInput): Promise<{ started: boolean }> {
+  private async findWebRecordForParticipant(
+    rideId: string,
+    participantUserId: string | null,
+    localRecordId?: string | null
+  ): Promise<GroupRideLocalRecord | null> {
+    if (!participantUserId) return null;
+    if (localRecordId?.trim()) {
+      const exact = await this.webBackend.getRecord(localRecordId.trim());
+      if (exact && exact.participantUserId === participantUserId && exact.rideId === rideId) {
+        return exact;
+      }
+      return null;
+    }
+    const all = await this.webBackend.getAllRecords();
+    return (
+      all.find(
+        (r) => r.rideId === rideId && r.participantUserId === participantUserId
+      ) ?? null
+    );
+  }
+
+  async startRecording(
+    input: StartLocalGroupRideInput
+  ): Promise<{ started: boolean; localRecordId?: string; trackingSessionId?: string }> {
     const now = input.startedAtMs ?? Date.now();
+    const cleanUserId = normalizeUserId(input.participantUserId);
+    if (!cleanUserId) {
+      throw new Error('Sign in required to start local Group Ride recording.');
+    }
+    const trackingSessionId =
+      input.trackingSessionId?.trim() ||
+      `grs-${input.rideId}-${cleanUserId}-${now}-${Math.random().toString(36).slice(2, 8)}`;
+    const localRecordId =
+      input.localRecordId?.trim() || buildGroupRideLocalRecordId(trackingSessionId);
+
     if (isAndroidNativeGroupRideBridgeAvailable()) {
       const result = await WaylineTracking.startGroupRideRecording!({
         rideId: input.rideId,
+        localRecordId,
+        participantUserId: cleanUserId,
+        trackingSessionId,
         name: input.name,
         groupUsername: input.groupUsername ?? undefined,
         destination: input.destination ?? undefined,
@@ -505,15 +631,25 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
       if (!result || result.started !== true) {
         throw new Error('Native Group Ride recording did not confirm startup.');
       }
-      return { started: true };
+      return {
+        started: true,
+        localRecordId: result.localRecordId ?? localRecordId,
+        trackingSessionId: result.trackingSessionId ?? trackingSessionId,
+      };
     }
 
-    const existing = await this.webBackend.getRecord(input.rideId);
+    const existing = await this.findWebRecordForParticipant(input.rideId, cleanUserId);
     if (existing && existing.status === 'completed') {
       throw new Error('This Group Ride has already ended and cannot be resumed.');
     }
+    const preservedLocalRecordId = existing?.localRecordId ?? localRecordId;
+    const preservedSessionId = existing?.trackingSessionId ?? trackingSessionId;
+
     const next: GroupRideLocalRecord = {
+      localRecordId: preservedLocalRecordId,
       rideId: input.rideId,
+      participantUserId: cleanUserId,
+      trackingSessionId: preservedSessionId,
       name: input.name.trim(),
       groupUsername: input.groupUsername ?? existing?.groupUsername ?? null,
       destination: input.destination ?? existing?.destination ?? null,
@@ -535,30 +671,38 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
       maxSpeedMps: existing?.maxSpeedMps ?? null,
       sampleCount: existing?.sampleCount ?? 0,
       previewCoordinates: existing?.previewCoordinates ?? [],
-      participantUserId: input.participantUserId ?? existing?.participantUserId ?? null,
-      trackingSessionId: existing?.trackingSessionId ?? input.trackingSessionId ?? null,
     };
     await this.webBackend.putRecord(next);
-    return { started: true };
+    return {
+      started: true,
+      localRecordId: preservedLocalRecordId,
+      trackingSessionId: preservedSessionId,
+    };
   }
 
-  async reconcileRemoteRecording(auth?: GroupRideNativeAuthCredentials | null): Promise<void> {
+  async reconcileRemoteRecording(
+    auth?: GroupRideNativeAuthCredentials | null,
+    participantUserId?: string | null
+  ): Promise<void> {
     if (
       !isAndroidNativeGroupRideBridgeAvailable() ||
       typeof WaylineTracking.reconcileGroupRideRecording !== 'function'
     ) {
       return;
     }
-    await WaylineTracking.reconcileGroupRideRecording(
-      auth
+    const cleanUserId = normalizeUserId(participantUserId);
+    if (!cleanUserId) return;
+    await WaylineTracking.reconcileGroupRideRecording({
+      participantUserId: cleanUserId,
+      ...(auth
         ? {
             supabaseUrl: auth.supabaseUrl,
             publishableKey: auth.publishableKey,
             accessToken: auth.accessToken,
             refreshToken: auth.refreshToken,
           }
-        : undefined
-    );
+        : {}),
+    });
   }
 
   async updateMetadata(
@@ -568,11 +712,16 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
         StartLocalGroupRideInput,
         'name' | 'groupUsername' | 'destination' | 'transportCategory' | 'role' | 'participantCount' | 'participantNames'
       >
-    >
+    >,
+    participantUserId?: string | null
   ): Promise<void> {
+    const cleanUserId = normalizeUserId(participantUserId);
+    if (!cleanUserId) return;
+
     if (isAndroidNativeGroupRideBridgeAvailable()) {
       await WaylineTracking.updateGroupRideRecordingMetadata!({
         rideId,
+        participantUserId: cleanUserId,
         name: patch.name,
         groupUsername: patch.groupUsername ?? undefined,
         destination: patch.destination ?? undefined,
@@ -586,7 +735,7 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
       return;
     }
 
-    const existing = await this.webBackend.getRecord(rideId);
+    const existing = await this.findWebRecordForParticipant(rideId, cleanUserId);
     if (!existing) return;
     await this.webBackend.putRecord({
       ...existing,
@@ -603,18 +752,27 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
     });
   }
 
-  async appendTrackPoint(rideId: string, point: GroupRideLocalTrackPoint): Promise<void> {
-    // On Android native, samples are persisted directly by FusedLocationEngine in Room v2.
+  async appendTrackPoint(
+    rideId: string,
+    point: GroupRideLocalTrackPoint,
+    participantUserId?: string | null,
+    localRecordId?: string | null
+  ): Promise<void> {
+    // On Android native, samples are persisted directly by FusedLocationEngine in Room v3.
     if (isAndroidNativeGroupRideBridgeAvailable()) return;
     if (!isValidGroupRideTrackPoint(point)) return;
+    const cleanUserId = normalizeUserId(participantUserId);
+    if (!cleanUserId) return;
 
-    const existing = await this.webBackend.getRecord(rideId);
+    const existing = await this.findWebRecordForParticipant(rideId, cleanUserId, localRecordId);
     if (!existing || existing.status !== 'recording') return;
-    const priorSamples = await this.webBackend.getSamples(rideId);
+    const priorSamples = await this.webBackend.getSamples(existing.localRecordId);
     if (isDuplicateGroupRideTrackPoint(priorSamples, point)) return;
 
     await this.webBackend.addSample({
-      rideId,
+      localRecordId: existing.localRecordId,
+      rideId: existing.rideId,
+      trackingSessionId: existing.trackingSessionId ?? null,
       latitude: point.latitude,
       longitude: point.longitude,
       timestampMs: point.timestampMs,
@@ -622,7 +780,7 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
       speedMps: point.speedMps,
       headingDegrees: point.headingDegrees,
     });
-    const samples = await this.webBackend.getSamples(rideId);
+    const samples = await this.webBackend.getSamples(existing.localRecordId);
     const stats = computeRecordStatsFromSamples(existing.startedAtMs, existing.endedAtMs, samples);
     await this.webBackend.putRecord({
       ...existing,
@@ -638,17 +796,25 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
 
   async finalizeRideRecording(
     rideId: string,
-    endedAtIso = new Date().toISOString()
+    endedAtIso = new Date().toISOString(),
+    participantUserId?: string | null
   ): Promise<CompletedGroupRideSummary | null> {
+    const cleanUserId = normalizeUserId(participantUserId);
+    if (!cleanUserId) return null;
+
     if (isAndroidNativeGroupRideBridgeAvailable()) {
       const parsedEnd = Date.parse(endedAtIso);
       const endedAtMs = Number.isFinite(parsedEnd) && parsedEnd > 0 ? parsedEnd : undefined;
-      await WaylineTracking.stopGroupRideRecording!({ rideId, endedAtMs });
-      const record = await this.getRecord(rideId);
+      await WaylineTracking.stopGroupRideRecording!({
+        rideId,
+        participantUserId: cleanUserId,
+        endedAtMs,
+      });
+      const record = await this.getRecord(rideId, cleanUserId);
       return record ? toCompletedGroupRideSummary(record) : null;
     }
 
-    const existing = await this.webBackend.getRecord(rideId);
+    const existing = await this.findWebRecordForParticipant(rideId, cleanUserId);
     if (!existing) return null;
     if (existing.status === 'completed' && existing.endedAtMs !== null) {
       return toCompletedGroupRideSummary(existing);
@@ -657,7 +823,7 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
       existing.startedAtMs,
       Date.parse(endedAtIso) || Date.now()
     );
-    const samples = await this.webBackend.getSamples(rideId);
+    const samples = await this.webBackend.getSamples(existing.localRecordId);
     const stats = computeRecordStatsFromSamples(existing.startedAtMs, endedAtMs, samples);
     const finalized: GroupRideLocalRecord = {
       ...existing,
@@ -675,34 +841,75 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
     return toCompletedGroupRideSummary(finalized);
   }
 
-  async listRecords(): Promise<GroupRideLocalRecord[]> {
-    if (isAndroidNativeGroupRideBridgeAvailable() && WaylineTracking.getGroupRideRecords) {
-      const res = await WaylineTracking.getGroupRideRecords();
-      return res.records.map(mapNativeRecord);
+  async listRecords(participantUserId?: string | null): Promise<GroupRideLocalRecord[]> {
+    const cleanUserId = normalizeUserId(participantUserId);
+    if (!cleanUserId) {
+      return [];
     }
-    return this.webBackend.getAllRecords();
+    if (isAndroidNativeGroupRideBridgeAvailable() && WaylineTracking.getGroupRideRecords) {
+      const res = await WaylineTracking.getGroupRideRecords({ participantUserId: cleanUserId });
+      return res.records
+        .map(mapNativeRecord)
+        .filter((r) => r.participantUserId === cleanUserId);
+    }
+    const all = await this.webBackend.getAllRecords();
+    return all.filter((r) => r.participantUserId === cleanUserId);
   }
 
-  async getRecordingStatus(): Promise<WaylineGroupRideRecordingStatusSnapshot | null> {
+  async getRecordingStatus(
+    participantUserId?: string | null
+  ): Promise<WaylineGroupRideRecordingStatusSnapshot | null> {
     if (
       !isAndroidNativeGroupRideBridgeAvailable() ||
       typeof WaylineTracking.getGroupRideRecordingStatus !== 'function'
     ) {
       return null;
     }
+    const cleanUserId = normalizeUserId(participantUserId);
+    if (!cleanUserId) return null;
     try {
-      return await WaylineTracking.getGroupRideRecordingStatus();
+      const snapshot = await WaylineTracking.getGroupRideRecordingStatus({
+        participantUserId: cleanUserId,
+      });
+      if (
+        snapshot.activeParticipantUserId &&
+        snapshot.activeParticipantUserId !== cleanUserId
+      ) {
+        return {
+          activeRideId: null,
+          activeLocalRecordId: null,
+          activeParticipantUserId: null,
+          activeTrackingSessionId: null,
+          phase: 'idle',
+          sampleCount: 0,
+          lastSampleTimestampMs: null,
+          isLocationAvailable: true,
+          locationServicesEnabled: snapshot.locationServicesEnabled,
+          lastError: null,
+        };
+      }
+      return snapshot;
     } catch {
       return null;
     }
   }
 
-  async getRecord(rideId: string): Promise<GroupRideLocalRecord | null> {
-    const records = await this.listRecords();
+  async getRecord(
+    rideId: string,
+    participantUserId?: string | null
+  ): Promise<GroupRideLocalRecord | null> {
+    const records = await this.listRecords(participantUserId);
     return records.find((r) => r.rideId === rideId) ?? null;
   }
 
-  async getSamples(rideId: string): Promise<GroupRideLocalSample[]> {
+  async getSamples(
+    rideId: string,
+    participantUserId?: string | null,
+    localRecordId?: string | null
+  ): Promise<GroupRideLocalSample[]> {
+    const cleanUserId = normalizeUserId(participantUserId);
+    if (!cleanUserId) return [];
+
     if (isAndroidNativeGroupRideBridgeAvailable() && WaylineTracking.getGroupRideSamples) {
       const collected: GroupRideLocalSample[] = [];
       let afterSampleId = 0;
@@ -711,13 +918,17 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
         guard++;
         const page = await WaylineTracking.getGroupRideSamples({
           rideId,
+          participantUserId: cleanUserId,
+          ...(localRecordId?.trim() ? { localRecordId: localRecordId.trim() } : {}),
           afterSampleId,
           limit: 500,
         });
         for (const s of page.samples) {
           collected.push({
             id: s.id,
+            localRecordId: s.localRecordId ?? page.localRecordId,
             rideId: s.rideId,
+            trackingSessionId: s.trackingSessionId ?? null,
             latitude: s.latitude,
             longitude: s.longitude,
             timestampMs: s.timestamp,
@@ -731,29 +942,51 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
       }
       return collected.sort((a, b) => a.timestampMs - b.timestampMs || a.id - b.id);
     }
-    return this.webBackend.getSamples(rideId);
+
+    const existing = await this.findWebRecordForParticipant(rideId, cleanUserId, localRecordId);
+    if (!existing) return [];
+    return this.webBackend.getSamples(existing.localRecordId);
   }
 
-  async deleteRecord(rideId: string): Promise<boolean> {
+  async deleteRecord(
+    rideId: string,
+    participantUserId?: string | null,
+    localRecordId?: string | null
+  ): Promise<boolean> {
+    const cleanUserId = normalizeUserId(participantUserId);
+    if (!cleanUserId) return false;
+
     if (isAndroidNativeGroupRideBridgeAvailable() && WaylineTracking.deleteGroupRideRecord) {
-      const res = await WaylineTracking.deleteGroupRideRecord({ rideId });
+      const res = await WaylineTracking.deleteGroupRideRecord({
+        rideId,
+        participantUserId: cleanUserId,
+        ...(localRecordId?.trim() ? { localRecordId: localRecordId.trim() } : {}),
+      });
       return res.deleted;
     }
-    return this.webBackend.deleteRecord(rideId);
+
+    const existing = await this.findWebRecordForParticipant(rideId, cleanUserId, localRecordId);
+    if (!existing) return false;
+    return this.webBackend.deleteRecord(existing.localRecordId);
   }
 
-  async listCompletedRides(): Promise<CompletedGroupRideSummary[]> {
-    const records = await this.listRecords();
+  async listCompletedRides(
+    participantUserId?: string | null
+  ): Promise<CompletedGroupRideSummary[]> {
+    const records = await this.listRecords(participantUserId);
     return records.map(toCompletedGroupRideSummary);
   }
 
-  async getCompletedRideById(rideId: string): Promise<CompletedGroupRideSummary | null> {
-    const record = await this.getRecord(rideId);
+  async getCompletedRideById(
+    rideId: string,
+    participantUserId?: string | null
+  ): Promise<CompletedGroupRideSummary | null> {
+    const record = await this.getRecord(rideId, participantUserId);
     return record ? toCompletedGroupRideSummary(record) : null;
   }
 
-  async listRecoverableDrafts() {
-    const records = await this.listRecords();
+  async listRecoverableDrafts(participantUserId?: string | null) {
+    const records = await this.listRecords(participantUserId);
     return records
       .filter((r) => r.status === 'recording')
       .map((r) => ({
