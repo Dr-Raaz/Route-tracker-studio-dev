@@ -192,7 +192,7 @@ open class WaylineTrackingPlugin : Plugin() {
         return lifecycleCoordinatorOverride ?: TrackingLifecycleCoordinator.shared
     }
 
-    protected open fun getSessionVerifier(): SupabaseSessionVerifier {
+    internal open fun getSessionVerifier(): SupabaseSessionVerifier {
         return sessionVerifierOverride ?: HttpUrlConnectionSupabaseSessionVerifier(clockMs = getClockMs())
     }
 
