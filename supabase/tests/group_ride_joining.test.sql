@@ -475,7 +475,10 @@ select throws_ok(
 -- Verify 20-cap when friend invite was pending BEFORE saturation and friend accepts AFTER saturation
 set local role postgres;
 update public.group_ride_participants
-set status = 'left'
+set
+  status = 'left',
+  left_at = now(),
+  updated_at = now()
 where ride_id = (select ride_id from grj_ctx)
   and user_id = '71000000-0000-4000-8000-000000000021';
 
@@ -490,7 +493,10 @@ set inv_3 = (
 
 set local role postgres;
 update public.group_ride_participants
-set status = 'active'
+set
+  status = 'active',
+  left_at = null,
+  updated_at = now()
 where ride_id = (select ride_id from grj_ctx)
   and user_id = '71000000-0000-4000-8000-000000000021';
 
