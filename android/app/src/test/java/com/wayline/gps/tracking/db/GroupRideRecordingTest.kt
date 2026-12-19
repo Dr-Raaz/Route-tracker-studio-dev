@@ -294,13 +294,12 @@ class GroupRideRecordingTest {
             isMock = false
         )
         val rejectedTail = (1..16).map { index ->
-            val isBay = index % 2 == 0
             anchor.copy(
                 id = index.toLong() + 1L,
                 ordinal = index,
                 sampleKey = "spike:$index",
-                latitude = if (isBay) 37.7749 else 40.7128,
-                longitude = if (isBay) -122.4194 else -74.0060,
+                latitude = 40.7128,
+                longitude = -74.0060,
                 timestamp = baseTime + index * 4_000L,
                 capturedAt = baseTime + index * 4_000L,
                 elapsedRealtimeNanos = (index + 1L) * 4_000_000_000L,
