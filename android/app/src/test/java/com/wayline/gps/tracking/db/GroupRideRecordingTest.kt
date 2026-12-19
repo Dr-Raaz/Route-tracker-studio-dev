@@ -266,6 +266,89 @@ class GroupRideRecordingTest {
         assertTrue(GroupRideRouteStatsCalculator.parsePreviewPairsJson(fullStats.previewCoordinatesJson).size <= 64)
     }
 
+    @Test
+    fun incrementalStatsFallsBackWhenLastAcceptedAnchorFallsOutsideSixteenSampleTail() {
+        val baseTime = 1_760_000_000_000L
+        val anchor = GroupRideSampleRecord(
+            id = 1L,
+            localRecordId = "grr:grs-tail",
+            rideId = "gr-tail",
+            trackingSessionId = "grs-tail",
+            ordinal = 0,
+            sampleKey = "anchor",
+            latitude = 37.7749,
+            longitude = -122.4194,
+            timestamp = baseTime,
+            capturedAt = baseTime,
+            elapsedRealtimeNanos = 1L,
+            accuracyMeters = 5.0,
+            altitudeMeters = null,
+            verticalAccuracyMeters = null,
+            speedMps = 8.0,
+            speedAccuracyMps = null,
+            bearingDegrees = null,
+            bearingAccuracyDegrees = null,
+            provider = "fused",
+            source = "gps",
+            isMock = false
+        )
+        val rejectedTail = (1..16).map { index ->
+            anchor.copy(
+                id = index.toLong() + 1L,
+                ordinal = index,
+                sampleKey = "spike:$index",
+                latitude = 40.7128,
+                longitude = -74.0060,
+                timestamp = baseTime + index * 4_000L,
+                capturedAt = baseTime + index * 4_000L,
+                elapsedRealtimeNanos = (index + 1L) * 4_000_000_000L,
+                accuracyMeters = 5.0,
+                speedMps = 10.0
+            )
+        }
+        val existing = NewGroupRideRecord(
+            rideId = "gr-tail",
+            participantUserId = "user-a",
+            trackingSessionId = "grs-tail",
+            name = "Tail Anchor Recovery",
+            createdAt = baseTime,
+            startedAt = baseTime
+        ).toEntity().copy(
+            sampleCount = 17,
+            distanceMeters = 0.0,
+            startLatitude = anchor.latitude,
+            startLongitude = anchor.longitude,
+            endLatitude = anchor.latitude,
+            endLongitude = anchor.longitude
+        )
+        val nextNormal = anchor.copy(
+            id = 18L,
+            ordinal = 17,
+            sampleKey = "normal-after-spikes",
+            latitude = 37.7755,
+            timestamp = baseTime + 68_000L,
+            capturedAt = baseTime + 68_000L,
+            elapsedRealtimeNanos = 68_000_000_000L,
+            speedMps = 9.0
+        )
+
+        val incremental = GroupRideRouteStatsCalculator.computeIncremental(
+            existingRecord = existing,
+            earliestSample = anchor,
+            priorTailChronological = rejectedTail,
+            newSamplesChronological = listOf(nextNormal)
+        )
+
+        assertNull("Missing persisted anchor in bounded tail must request canonical recomputation", incremental)
+        val canonical = GroupRideRouteStatsCalculator.compute(
+            startedAtMs = baseTime,
+            endedAtMs = null,
+            samplesChronological = listOf(anchor) + rejectedTail + nextNormal
+        )
+        assertTrue(canonical.totalDistanceMeters > 50.0)
+        assertTrue(canonical.totalDistanceMeters < 100.0)
+    }
+
     private class InMemoryGroupRideStore : GroupRideLocalStore {
         private val records = LinkedHashMap<String, GroupRideRecordEntity>()
         private val samples = ArrayList<GroupRideSampleEntity>()
