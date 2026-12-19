@@ -1,6 +1,9 @@
 package com.wayline.gps.tracking.service
 
-import com.sun.net.httpserver.HttpServer
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import com.wayline.gps.tracking.db.GroupRideLocalStatus
 import com.wayline.gps.tracking.db.GroupRideLocalStore
 import com.wayline.gps.tracking.db.GroupRideMetadataUpdate
@@ -28,7 +31,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.net.InetSocketAddress
 import java.util.Base64
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -365,23 +367,18 @@ class GroupRideIdentityVerificationTest {
     fun fabricatedJwtWithArbitrarySubIsRejectedByLoopbackBackendVerifierAndEndpointValidator() {
         val fabricatedJwtForVictim = makeJwt(sub = "victim-user-id", signature = "forged-sig")
         var authUserRequests = 0
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/auth/v1/user") { exchange ->
-            authUserRequests++
-            val authHeader = exchange.requestHeaders.getFirst("Authorization")
-            val body = if (authHeader == "Bearer $fabricatedJwtForVictim") {
-                """{"code":401,"msg":"invalid JWT: unable to parse or verify signature"}"""
-            } else {
-                """{"id":"user-a"}"""
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                authUserRequests++
+                val bad = request.getHeader("Authorization") == "Bearer $fabricatedJwtForVictim"
+                return MockResponse().setResponseCode(if (bad) 401 else 200)
+                    .setBody(if (bad) """{"code":401,"msg":"invalid JWT: unable to parse or verify signature"}""" else """{"id":"user-a"}""")
             }
-            val status = if (authHeader == "Bearer $fabricatedJwtForVictim") 401 else 200
-            val bytes = body.toByteArray(Charsets.UTF_8)
-            exchange.sendResponseHeaders(status, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
         }
         server.start()
         try {
-            val serverUrl = "http://127.0.0.1:${server.address.port}"
+            val serverUrl = server.url("/").toString().trimEnd('/')
             val realVerifier = HttpUrlConnectionSupabaseSessionVerifier(clockMs = { nowMs })
 
             val outcome = realVerifier.verifyAccessToken(
@@ -421,19 +418,15 @@ class GroupRideIdentityVerificationTest {
             assertTrue(transientBridgeResult is GroupRideIdentityVerifier.IdentityVerificationResult.Rejected)
             assertTrue((transientBridgeResult as GroupRideIdentityVerifier.IdentityVerificationResult.Rejected).isTransient)
         } finally {
-            server.stop(0)
+            server.shutdown()
         }
 
         // Backend user mismatch against JWT subject must be rejected even on HTTP 200.
-        val mismatchServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        mismatchServer.createContext("/auth/v1/user") { exchange ->
-            val bytes = """{"id":"real-user-b"}""".toByteArray(Charsets.UTF_8)
-            exchange.sendResponseHeaders(200, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
-        }
+        val mismatchServer = MockWebServer()
+        mismatchServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"real-user-b"}"""))
         mismatchServer.start()
         try {
-            val mismatchUrl = "http://127.0.0.1:${mismatchServer.address.port}"
+            val mismatchUrl = mismatchServer.url("/").toString().trimEnd('/')
             val realVerifier = HttpUrlConnectionSupabaseSessionVerifier(clockMs = { nowMs })
             val mismatchOutcome = realVerifier.verifyAccessToken(
                 supabaseUrl = mismatchUrl,
@@ -443,7 +436,7 @@ class GroupRideIdentityVerificationTest {
             )
             assertTrue(mismatchOutcome is SessionVerificationOutcome.Rejected)
         } finally {
-            mismatchServer.stop(0)
+            mismatchServer.shutdown()
         }
 
         // Endpoint validator rejects insecure non-HTTPS remote URLs, secret keys, and cross-origin hijack.
@@ -639,32 +632,23 @@ class GroupRideIdentityVerificationTest {
         // Loopback HTTP server verifies refreshed access token belongs to expected user-a, rejects user-b.
         val rotatedJwtA = makeJwt(sub = "user-a", expSec = nowSec + 7_200L)
         val wrongUserJwtB = makeJwt(sub = "user-b", expSec = nowSec + 7_200L)
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/auth/v1/token") { exchange ->
-            val reqBody = exchange.requestBody.bufferedReader().readText()
-            val body = if (reqBody.contains("refresh-wrong-user")) {
-                """{"access_token":"$wrongUserJwtB","refresh_token":"refresh-b-2"}"""
-            } else {
-                """{"access_token":"$rotatedJwtA","refresh_token":"refresh-a-2"}"""
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                "/auth/v1/token" -> {
+                    val body = if (request.body.readUtf8().contains("refresh-wrong-user")) """{"access_token":"$wrongUserJwtB","refresh_token":"refresh-b-2"}""" else """{"access_token":"$rotatedJwtA","refresh_token":"refresh-a-2"}"""
+                    MockResponse().setResponseCode(200).setBody(body)
+                }
+                "/auth/v1/user" -> {
+                    val body = if (request.getHeader("Authorization") == "Bearer $rotatedJwtA") """{"id":"user-a"}""" else """{"id":"user-b"}"""
+                    MockResponse().setResponseCode(200).setBody(body)
+                }
+                else -> MockResponse().setResponseCode(404)
             }
-            val bytes = body.toByteArray(Charsets.UTF_8)
-            exchange.sendResponseHeaders(200, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
-        }
-        server.createContext("/auth/v1/user") { exchange ->
-            val authHeader = exchange.requestHeaders.getFirst("Authorization")
-            val body = if (authHeader == "Bearer $rotatedJwtA") {
-                """{"id":"user-a"}"""
-            } else {
-                """{"id":"user-b"}"""
-            }
-            val bytes = body.toByteArray(Charsets.UTF_8)
-            exchange.sendResponseHeaders(200, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
         }
         server.start()
         try {
-            val url = "http://127.0.0.1:${server.address.port}"
+            val url = server.url("/").toString().trimEnd('/')
             val verifier = HttpUrlConnectionSupabaseSessionVerifier(clockMs = { nowMs })
 
             val ok = verifier.refreshAndVerifySession(url, defaultKey, "refresh-a-1", "user-a")
@@ -677,7 +661,7 @@ class GroupRideIdentityVerificationTest {
             val wrong = verifier.refreshAndVerifySession(url, defaultKey, "refresh-wrong-user", "user-a")
             assertTrue(wrong is SessionVerificationOutcome.Rejected)
         } finally {
-            server.stop(0)
+            server.shutdown()
         }
     }
 
@@ -747,40 +731,27 @@ class GroupRideIdentityVerificationTest {
     fun backgroundRecoveryWithValidAndRefreshedCredentialsFinalizesAndResumesCorrectly() = runTest {
         val expiredToken = makeJwt(sub = "user-a", expSec = nowSec - 60L, iatSec = nowSec - 3_660L)
         val freshToken = makeJwt(sub = "user-a", expSec = nowSec + 3_600L, iatSec = nowSec)
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val server = MockWebServer()
         var detailsAuthHeader: String? = null
         var rideStatusMode = "completed"
-
-        server.createContext("/auth/v1/token") { exchange ->
-            val bytes = """{"access_token":"$freshToken","refresh_token":"refresh-rotated"}""".toByteArray(Charsets.UTF_8)
-            exchange.sendResponseHeaders(200, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
-        }
-        server.createContext("/auth/v1/user") { exchange ->
-            val authHeader = exchange.requestHeaders.getFirst("Authorization")
-            val (status, body) = if (authHeader == "Bearer $freshToken") {
-                200 to """{"id":"user-a"}"""
-            } else {
-                401 to """{"msg":"token expired"}"""
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                "/auth/v1/token" -> MockResponse().setResponseCode(200).setBody("""{"access_token":"$freshToken","refresh_token":"refresh-rotated"}""")
+                "/auth/v1/user" -> {
+                    val valid = request.getHeader("Authorization") == "Bearer $freshToken"
+                    MockResponse().setResponseCode(if (valid) 200 else 401).setBody(if (valid) """{"id":"user-a"}""" else """{"msg":"token expired"}""")
+                }
+                "/rest/v1/rpc/get_group_ride_details" -> {
+                    detailsAuthHeader = request.getHeader("Authorization")
+                    val body = if (rideStatusMode == "completed") """[{"status":"completed","name":"Morning Loop","ended_at":"2025-10-09T09:00:00Z","participants":[{"user_id":"user-a","status":"active"}]}]""" else """[{"status":"active","name":"Afternoon Loop","participants":[{"user_id":"user-a","status":"active"},{"user_id":"user-b","status":"active"}]}]"""
+                    MockResponse().setResponseCode(200).setBody(body)
+                }
+                else -> MockResponse().setResponseCode(404)
             }
-            val bytes = body.toByteArray(Charsets.UTF_8)
-            exchange.sendResponseHeaders(status, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
-        }
-        server.createContext("/rest/v1/rpc/get_group_ride_details") { exchange ->
-            detailsAuthHeader = exchange.requestHeaders.getFirst("Authorization")
-            val body = if (rideStatusMode == "completed") {
-                """[{"status":"completed","name":"Morning Loop","ended_at":"2025-10-09T09:00:00Z","participants":[{"user_id":"user-a","status":"active"}]}]"""
-            } else {
-                """[{"status":"active","name":"Afternoon Loop","participants":[{"user_id":"user-a","status":"active"},{"user_id":"user-b","status":"active"}]}]"""
-            }
-            val bytes = body.toByteArray(Charsets.UTF_8)
-            exchange.sendResponseHeaders(200, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
         }
         server.start()
         try {
-            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val baseUrl = server.url("/").toString().trimEnd('/')
             val verifier = HttpUrlConnectionSupabaseSessionVerifier(clockMs = { nowMs })
             val transport = HttpUrlConnectionGroupRideStatusTransport(
                 sessionVerifier = verifier,
@@ -870,7 +841,7 @@ class GroupRideIdentityVerificationTest {
             assertEquals(GroupRideLocalStatus.COMPLETED, persistedDone?.status)
             assertEquals(1, persistedDone?.sampleCount)
         } finally {
-            server.stop(0)
+            server.shutdown()
         }
     }
 
