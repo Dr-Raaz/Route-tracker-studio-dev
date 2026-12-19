@@ -245,6 +245,8 @@ internal fun NewGpsSample.toGroupRideEntity(
 internal object GroupRideRouteStatsCalculator {
     private const val EARTH_RADIUS_METERS = 6_371_000.0
     private const val MAX_PREVIEW_POINTS = 64
+    private const val KNOWN_ACCURACY_LIMIT_METERS = 5_000.0
+    private const val MAX_PLAUSIBLE_SPEED_MPS = 90.0
 
     data class ComputedStats(
         val totalDistanceMeters: Double,
@@ -273,6 +275,70 @@ internal object GroupRideRouteStatsCalculator {
         return EARTH_RADIUS_METERS * c
     }
 
+    internal fun isValidCoordinate(latitude: Double, longitude: Double): Boolean {
+        return latitude.isFinite() &&
+            longitude.isFinite() &&
+            latitude >= -90.0 &&
+            latitude <= 90.0 &&
+            longitude >= -180.0 &&
+            longitude <= 180.0
+    }
+
+    private fun knownAccuracyOrNull(accuracyMeters: Double): Double? {
+        return accuracyMeters.takeIf {
+            it.isFinite() && it >= 0.0 && it < KNOWN_ACCURACY_LIMIT_METERS
+        }
+    }
+
+    /**
+     * Evaluates whether a chronological transition from [lastAccepted] to [candidate]
+     * is plausible enough to advance route distance/geometry, returning the positive
+     * segment distance in meters when accepted or `null` when excluded as a spike/teleport.
+     * Raw samples remain preserved in storage regardless of filter outcome.
+     */
+    internal fun evaluateSegmentDistanceMeters(
+        lastAccepted: GroupRideSampleRecord,
+        candidate: GroupRideSampleRecord
+    ): Double? {
+        if (!isValidCoordinate(candidate.latitude, candidate.longitude)) return null
+        val dtMs = candidate.timestamp - lastAccepted.timestamp
+        if (dtMs <= 0L) return null
+
+        val segMeters = haversineMeters(
+            lastAccepted.latitude,
+            lastAccepted.longitude,
+            candidate.latitude,
+            candidate.longitude
+        )
+        if (!segMeters.isFinite()) return null
+
+        val dtSec = dtMs / 1000.0
+        val impliedSpeedMps = segMeters / dtSec
+        val prevAcc = knownAccuracyOrNull(lastAccepted.accuracyMeters)
+        val currAcc = knownAccuracyOrNull(candidate.accuracyMeters)
+        val combinedUncertainty = if (prevAcc != null && currAcc != null) {
+            maxOf(25.0, prevAcc + currAcc)
+        } else {
+            50.0
+        }
+        val isDegradedAccuracyHop = prevAcc != null &&
+            currAcc != null &&
+            prevAcc <= 25.0 &&
+            currAcc > 120.0 &&
+            segMeters > maxOf(80.0, currAcc * 1.5)
+        val isHighUncertaintyHop = currAcc != null &&
+            currAcc > 150.0 &&
+            segMeters > maxOf(50.0, combinedUncertainty * 1.5)
+        val isSpeedSpike = impliedSpeedMps > MAX_PLAUSIBLE_SPEED_MPS &&
+            segMeters > combinedUncertainty + 35.0
+
+        return if (isDegradedAccuracyHop || isHighUncertaintyHop || isSpeedSpike) {
+            null
+        } else {
+            segMeters
+        }
+    }
+
     fun compute(
         startedAtMs: Long,
         endedAtMs: Long?,
@@ -298,27 +364,44 @@ internal object GroupRideRouteStatsCalculator {
 
         var distance = 0.0
         var maxSpeed: Double? = null
-        var prev = samplesChronological.first()
-        prev.speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.let { maxSpeed = it }
+        var firstAccepted: GroupRideSampleRecord? = null
+        var lastAccepted: GroupRideSampleRecord? = null
+        val acceptedCoords = ArrayList<Pair<Double, Double>>(samplesChronological.size)
 
-        for (i in 1 until samplesChronological.size) {
-            val curr = samplesChronological[i]
-            val segMeters = haversineMeters(prev.latitude, prev.longitude, curr.latitude, curr.longitude)
-            val dtSec = maxOf(0.0, (curr.timestamp - prev.timestamp) / 1000.0)
-            // Ignore obvious single-fix spikes (> 85 m/s unless multi-point) while preserving raw points
-            if (segMeters.isFinite() && (dtSec <= 0.0 || segMeters / dtSec <= 90.0)) {
-                distance += segMeters
+        for (curr in samplesChronological) {
+            if (!isValidCoordinate(curr.latitude, curr.longitude)) continue
+            val anchor = lastAccepted
+            if (anchor == null) {
+                firstAccepted = curr
+                lastAccepted = curr
+                acceptedCoords.add(curr.longitude to curr.latitude)
+                curr.speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.let { spd ->
+                    maxSpeed = if (maxSpeed == null) spd else maxOf(maxSpeed!!, spd)
+                }
+            } else {
+                val segMeters = evaluateSegmentDistanceMeters(anchor, curr)
+                if (segMeters != null) {
+                    distance += segMeters
+                    lastAccepted = curr
+                    acceptedCoords.add(curr.longitude to curr.latitude)
+                    curr.speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.let { spd ->
+                        maxSpeed = if (maxSpeed == null) spd else maxOf(maxSpeed!!, spd)
+                    }
+                }
             }
-            curr.speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.let { spd ->
-                maxSpeed = if (maxSpeed == null) spd else maxOf(maxSpeed!!, spd)
-            }
-            prev = curr
         }
 
-        val first = samplesChronological.first()
-        val last = samplesChronological.last()
-        val effectiveStart = minOf(startedAtMs, first.timestamp)
-        val effectiveEnd = maxOf(endedAtMs ?: last.timestamp, last.timestamp)
+        val firstSample = samplesChronological.first()
+        val lastSample = samplesChronological.last()
+        val startCoord = firstAccepted?.let { GeoCoordinate(it.latitude, it.longitude) }
+            ?: firstSample.takeIf { isValidCoordinate(it.latitude, it.longitude) }
+                ?.let { GeoCoordinate(it.latitude, it.longitude) }
+        val endCoord = lastAccepted?.let { GeoCoordinate(it.latitude, it.longitude) }
+            ?: lastSample.takeIf { isValidCoordinate(it.latitude, it.longitude) }
+                ?.let { GeoCoordinate(it.latitude, it.longitude) }
+
+        val effectiveStart = minOf(startedAtMs, firstSample.timestamp)
+        val effectiveEnd = maxOf(endedAtMs ?: lastSample.timestamp, lastSample.timestamp)
         val durationMs = maxOf(0L, effectiveEnd - effectiveStart)
         val avgSpeed = if (durationMs > 0L && distance > 0.0) {
             distance / (durationMs / 1000.0)
@@ -326,7 +409,7 @@ internal object GroupRideRouteStatsCalculator {
             null
         }
 
-        val preview = downsamplePreviewJson(samplesChronological)
+        val preview = downsamplePreviewPairsJson(acceptedCoords)
         val checkpointCapture = samplesChronological.maxOfOrNull { it.capturedAt }
 
         return ComputedStats(
@@ -334,34 +417,188 @@ internal object GroupRideRouteStatsCalculator {
             averageSpeedMps = avgSpeed,
             maxSpeedMps = maxSpeed,
             durationMs = durationMs,
-            startLocation = GeoCoordinate(first.latitude, first.longitude),
-            endLocation = GeoCoordinate(last.latitude, last.longitude),
+            startLocation = startCoord,
+            endLocation = endCoord,
             previewCoordinatesJson = preview,
             checkpointCaptureAt = checkpointCapture
         )
     }
 
-    private fun downsamplePreviewJson(samples: List<GroupRideSampleRecord>): String {
-        if (samples.isEmpty()) return "[]"
-        val selected = if (samples.size <= MAX_PREVIEW_POINTS) {
-            samples
-        } else {
-            val result = ArrayList<GroupRideSampleRecord>(MAX_PREVIEW_POINTS)
-            val step = (samples.size - 1).toDouble() / (MAX_PREVIEW_POINTS - 1).toDouble()
-            for (i in 0 until MAX_PREVIEW_POINTS) {
-                val idx = minOf(samples.size - 1, (i * step).toInt())
-                result.add(samples[idx])
+    /**
+     * O(1) incremental stats calculation for strictly chronological tail appends.
+     * Callers must fall back to [compute] if timestamps overlap/invert relative to [priorTailChronological]
+     * or if a non-empty [priorTailChronological] yields no valid anchor.
+     */
+    fun computeIncremental(
+        existingRecord: GroupRideRecordEntity,
+        earliestSample: GroupRideSampleRecord?,
+        priorTailChronological: List<GroupRideSampleRecord>,
+        newSamplesChronological: List<GroupRideSampleRecord>
+    ): ComputedStats? {
+        if (newSamplesChronological.isEmpty()) {
+            return ComputedStats(
+                totalDistanceMeters = existingRecord.distanceMeters,
+                averageSpeedMps = existingRecord.averageSpeedMps,
+                maxSpeedMps = existingRecord.maxSpeedMps,
+                durationMs = existingRecord.durationMs,
+                startLocation = if (existingRecord.startLatitude != null && existingRecord.startLongitude != null) {
+                    GeoCoordinate(existingRecord.startLatitude, existingRecord.startLongitude)
+                } else {
+                    null
+                },
+                endLocation = if (existingRecord.endLatitude != null && existingRecord.endLongitude != null) {
+                    GeoCoordinate(existingRecord.endLatitude, existingRecord.endLongitude)
+                } else {
+                    null
+                },
+                previewCoordinatesJson = existingRecord.previewCoordinatesJson,
+                checkpointCaptureAt = existingRecord.checkpointCaptureAt
+            )
+        }
+
+        var lastAccepted: GroupRideSampleRecord? = null
+        if (priorTailChronological.isNotEmpty()) {
+            for (tailSample in priorTailChronological) {
+                if (!isValidCoordinate(tailSample.latitude, tailSample.longitude)) continue
+                val currentAnchor = lastAccepted
+                if (currentAnchor == null || evaluateSegmentDistanceMeters(currentAnchor, tailSample) != null) {
+                    lastAccepted = tailSample
+                }
             }
+            if (lastAccepted == null) return null
+        }
+
+        var totalDistance = existingRecord.distanceMeters
+        var maxSpeed = existingRecord.maxSpeedMps
+        var firstNewAccepted: GroupRideSampleRecord? = null
+        val newAcceptedCoords = ArrayList<Pair<Double, Double>>(newSamplesChronological.size)
+
+        for (curr in newSamplesChronological) {
+            if (!isValidCoordinate(curr.latitude, curr.longitude)) continue
+            val currentAnchor = lastAccepted
+            if (currentAnchor == null) {
+                firstNewAccepted = curr
+                lastAccepted = curr
+                newAcceptedCoords.add(curr.longitude to curr.latitude)
+                curr.speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.let { spd ->
+                    maxSpeed = if (maxSpeed == null) spd else maxOf(maxSpeed!!, spd)
+                }
+            } else {
+                val segMeters = evaluateSegmentDistanceMeters(currentAnchor, curr)
+                if (segMeters != null) {
+                    totalDistance += segMeters
+                    lastAccepted = curr
+                    newAcceptedCoords.add(curr.longitude to curr.latitude)
+                    curr.speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.let { spd ->
+                        maxSpeed = if (maxSpeed == null) spd else maxOf(maxSpeed!!, spd)
+                    }
+                }
+            }
+        }
+
+        val earliestTs = earliestSample?.timestamp ?: newSamplesChronological.first().timestamp
+        val latestTs = newSamplesChronological.last().timestamp
+        val effectiveStart = minOf(existingRecord.startedAt, earliestTs)
+        val effectiveEnd = maxOf(existingRecord.endedAt ?: latestTs, latestTs)
+        val durationMs = maxOf(0L, effectiveEnd - effectiveStart)
+        val avgSpeed = if (durationMs > 0L && totalDistance > 0.0) {
+            totalDistance / (durationMs / 1000.0)
+        } else {
+            null
+        }
+
+        val existingStart = if (existingRecord.startLatitude != null && existingRecord.startLongitude != null) {
+            GeoCoordinate(existingRecord.startLatitude, existingRecord.startLongitude)
+        } else {
+            null
+        }
+        val startCoord = existingStart
+            ?: firstNewAccepted?.let { GeoCoordinate(it.latitude, it.longitude) }
+            ?: earliestSample?.takeIf { isValidCoordinate(it.latitude, it.longitude) }
+                ?.let { GeoCoordinate(it.latitude, it.longitude) }
+
+        val endCoord = lastAccepted?.let { GeoCoordinate(it.latitude, it.longitude) }
+            ?: if (existingRecord.endLatitude != null && existingRecord.endLongitude != null) {
+                GeoCoordinate(existingRecord.endLatitude, existingRecord.endLongitude)
+            } else {
+                null
+            }
+
+        val mergedPreviewCoords = if (newAcceptedCoords.isEmpty() && existingRecord.previewCoordinatesJson != "[]") {
+            null
+        } else {
+            parsePreviewPairsJson(existingRecord.previewCoordinatesJson) + newAcceptedCoords
+        }
+        val previewJson = if (mergedPreviewCoords != null) {
+            downsamplePreviewPairsJson(mergedPreviewCoords)
+        } else {
+            existingRecord.previewCoordinatesJson
+        }
+
+        val latestBatchCapture = newSamplesChronological.maxOf { it.capturedAt }
+        val checkpointCapture = maxOf(existingRecord.checkpointCaptureAt ?: Long.MIN_VALUE, latestBatchCapture)
+            .takeIf { it != Long.MIN_VALUE }
+
+        return ComputedStats(
+            totalDistanceMeters = totalDistance,
+            averageSpeedMps = avgSpeed,
+            maxSpeedMps = maxSpeed,
+            durationMs = durationMs,
+            startLocation = startCoord,
+            endLocation = endCoord,
+            previewCoordinatesJson = previewJson,
+            checkpointCaptureAt = checkpointCapture
+        )
+    }
+
+    internal fun parsePreviewPairsJson(rawJson: String): List<Pair<Double, Double>> {
+        val trimmed = rawJson.trim()
+        if (trimmed.length < 4 || !trimmed.startsWith("[") || !trimmed.endsWith("]")) {
+            return emptyList()
+        }
+        val pairs = ArrayList<Pair<Double, Double>>()
+        var i = 1
+        val end = trimmed.length - 1
+        while (i < end) {
+            val open = trimmed.indexOf('[', i)
+            if (open < 0 || open >= end) break
+            val close = trimmed.indexOf(']', open + 1)
+            if (close < 0 || close >= end) break
+            val comma = trimmed.indexOf(',', open + 1)
+            if (comma in (open + 1) until close) {
+                val lng = trimmed.substring(open + 1, comma).trim().toDoubleOrNull()
+                val lat = trimmed.substring(comma + 1, close).trim().toDoubleOrNull()
+                if (lng != null && lat != null && isValidCoordinate(lat, lng)) {
+                    pairs.add(lng to lat)
+                }
+            }
+            i = close + 1
+        }
+        return pairs
+    }
+
+    private fun downsamplePreviewPairsJson(coords: List<Pair<Double, Double>>): String {
+        if (coords.isEmpty()) return "[]"
+        val selected = if (coords.size <= MAX_PREVIEW_POINTS) {
+            coords
+        } else {
+            val result = ArrayList<Pair<Double, Double>>(MAX_PREVIEW_POINTS)
+            val step = (coords.size - 1).toDouble() / (MAX_PREVIEW_POINTS - 1).toDouble()
+            for (i in 0 until MAX_PREVIEW_POINTS - 1) {
+                val idx = minOf(coords.size - 1, (i * step).toInt())
+                result.add(coords[idx])
+            }
+            result.add(coords.last())
             result
         }
         return buildString {
             append('[')
-            selected.forEachIndexed { index, sample ->
+            selected.forEachIndexed { index, (lng, lat) ->
                 if (index > 0) append(',')
                 append('[')
-                append(sample.longitude)
+                append(lng)
                 append(',')
-                append(sample.latitude)
+                append(lat)
                 append(']')
             }
             append(']')

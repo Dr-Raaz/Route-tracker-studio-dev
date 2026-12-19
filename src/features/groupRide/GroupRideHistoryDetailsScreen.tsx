@@ -12,13 +12,12 @@ import { JourneyMap, type JourneyMapHandle } from '../map/JourneyMap';
 import { PlaybackControls } from '../playback/PlaybackControls';
 import { RouteInspectorPopup } from '../playback/RouteInspectorPopup';
 import {
+  buildFilteredGroupRidePoints,
   groupRideLocalHistoryStore,
-  haversineDistanceMeters,
   type GroupRideLocalRecord,
   type GroupRideLocalSample,
 } from '../../services/groupRide/groupRideLocalHistoryStore';
 import type {
-  FilteredRoutePoint,
   GeoCoordinate,
   PlaybackSpeed,
   RouteInspectionResult,
@@ -43,49 +42,6 @@ interface GroupRideHistoryDetailsScreenProps {
   unit: DistanceUnit;
   onBack: () => void;
   onDeleteRecord: (rideId: string) => Promise<void>;
-}
-
-function buildFilteredPointsFromLocalSamples(
-  samples: readonly GroupRideLocalSample[]
-): FilteredRoutePoint[] {
-  if (samples.length === 0) return [];
-  const ordered = [...samples].sort(
-    (a, b) => a.timestampMs - b.timestampMs || a.id - b.id
-  );
-  const points: FilteredRoutePoint[] = [];
-  let cumulativeDistanceMeters = 0;
-
-  for (let i = 0; i < ordered.length; i++) {
-    const s = ordered[i];
-    if (i > 0) {
-      const prev = ordered[i - 1];
-      const seg = haversineDistanceMeters(
-        prev.latitude,
-        prev.longitude,
-        s.latitude,
-        s.longitude
-      );
-      const dtSec = Math.max(0, (s.timestampMs - prev.timestampMs) / 1000);
-      if (Number.isFinite(seg) && (dtSec <= 0 || seg / dtSec <= 90)) {
-        cumulativeDistanceMeters += seg;
-      }
-    }
-    points.push({
-      rawIndex: i,
-      cumulativeDistanceMeters,
-      sample: {
-        latitude: s.latitude,
-        longitude: s.longitude,
-        timestamp: s.timestampMs,
-        accuracy: s.accuracyMeters ?? -1,
-        altitude: null,
-        speed: s.speedMps ?? null,
-        heading: s.headingDegrees ?? null,
-      },
-    });
-  }
-
-  return points;
 }
 
 export const GroupRideHistoryDetailsScreen: React.FC<
@@ -174,7 +130,7 @@ export const GroupRideHistoryDetailsScreen: React.FC<
   }, [rideId, userId]);
 
   const filteredPoints = useMemo(
-    () => buildFilteredPointsFromLocalSamples(samples),
+    () => buildFilteredGroupRidePoints(samples),
     [samples]
   );
 

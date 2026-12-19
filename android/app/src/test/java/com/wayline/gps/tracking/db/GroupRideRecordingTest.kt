@@ -146,6 +146,123 @@ class GroupRideRecordingTest {
         assertEquals(2_000L, merged.minUpdateIntervalMillis)
     }
 
+    @Test
+    fun incrementalStatsMatchFullComputationOverChronologicalStreamAndFilterSpikesWithoutDroppingRawSamples() {
+        val baseTime = 1_760_000_000_000L
+        val samples = ArrayList<GroupRideSampleRecord>(220)
+        var currentLat = 37.7749
+        val lng = -122.4194
+        for (i in 0 until 220) {
+            val ts = if (i == 50) {
+                // Non-monotonic / duplicate timestamp far away: must NOT count as teleport
+                samples.last().timestamp
+            } else {
+                baseTime + i * 4_000L
+            }
+            val lat = when (i) {
+                50 -> 37.9000
+                100 -> 40.7128 // Spatial spike (> 90 m/s with degraded accuracy)
+                else -> currentLat
+            }
+            val sampleLng = when (i) {
+                50 -> -122.5500
+                100 -> -74.0060
+                else -> lng
+            }
+            val acc = when (i) {
+                100 -> 400.0
+                120 -> 9999.0 // UNKNOWN_ACCURACY_METERS on genuine short step must stay accepted
+                else -> 5.0
+            }
+            samples.add(
+                GroupRideSampleRecord(
+                    id = (i + 1).toLong(),
+                    localRecordId = "grr:grs-inc",
+                    rideId = "gr-inc",
+                    trackingSessionId = "grs-inc",
+                    ordinal = i,
+                    sampleKey = "k:$i",
+                    latitude = lat,
+                    longitude = sampleLng,
+                    timestamp = ts,
+                    capturedAt = ts + 50L,
+                    elapsedRealtimeNanos = (i + 1) * 4_000_000_000L,
+                    accuracyMeters = acc,
+                    altitudeMeters = null,
+                    verticalAccuracyMeters = null,
+                    speedMps = if (i == 50 || i == 100) 150.0 else 10.0,
+                    speedAccuracyMps = null,
+                    bearingDegrees = null,
+                    bearingAccuracyDegrees = null,
+                    provider = "fused",
+                    source = "gps",
+                    isMock = false
+                )
+            )
+            if (i != 50 && i != 100) {
+                currentLat += 0.00035
+            }
+        }
+
+        // Fold incrementally sample-by-sample using computeIncremental and compare with full compute
+        var runningEntity = NewGroupRideRecord(
+            rideId = "gr-inc",
+            participantUserId = "user-a",
+            trackingSessionId = "grs-inc",
+            name = "Long Highway Run",
+            createdAt = baseTime,
+            startedAt = baseTime
+        ).toEntity()
+        val earliest = samples.first()
+        val acceptedSoFar = ArrayList<GroupRideSampleRecord>()
+        for (sample in samples) {
+            val prevTail = acceptedSoFar.takeLast(16)
+            val prevLast = acceptedSoFar.lastOrNull()
+            val stats = if (prevLast == null || sample.timestamp > prevLast.timestamp) {
+                GroupRideRouteStatsCalculator.computeIncremental(
+                    existingRecord = runningEntity,
+                    earliestSample = earliest.takeIf { acceptedSoFar.isNotEmpty() },
+                    priorTailChronological = prevTail,
+                    newSamplesChronological = listOf(sample)
+                )!!
+            } else {
+                GroupRideRouteStatsCalculator.compute(
+                    startedAtMs = runningEntity.startedAt,
+                    endedAtMs = runningEntity.endedAt,
+                    samplesChronological = acceptedSoFar + sample
+                )
+            }
+            acceptedSoFar.add(sample)
+            runningEntity = runningEntity.copy(
+                sampleCount = acceptedSoFar.size,
+                distanceMeters = stats.totalDistanceMeters,
+                averageSpeedMps = stats.averageSpeedMps,
+                maxSpeedMps = stats.maxSpeedMps,
+                durationMs = stats.durationMs,
+                startLatitude = stats.startLocation?.latitude,
+                startLongitude = stats.startLocation?.longitude,
+                endLatitude = stats.endLocation?.latitude,
+                endLongitude = stats.endLocation?.longitude,
+                previewCoordinatesJson = stats.previewCoordinatesJson,
+                checkpointCaptureAt = stats.checkpointCaptureAt
+            )
+        }
+
+        val fullStats = GroupRideRouteStatsCalculator.compute(
+            startedAtMs = baseTime,
+            endedAtMs = null,
+            samplesChronological = samples
+        )
+        assertEquals(fullStats.totalDistanceMeters, runningEntity.distanceMeters, 1e-6)
+        assertEquals(fullStats.maxSpeedMps!!, runningEntity.maxSpeedMps!!, 1e-6)
+        assertEquals(fullStats.durationMs, runningEntity.durationMs)
+        assertEquals(fullStats.checkpointCaptureAt, runningEntity.checkpointCaptureAt)
+        // Normal points (~217 segments of ~38.9m) remain far below NYC jump
+        assertTrue(fullStats.totalDistanceMeters in 7_000.0..10_000.0)
+        assertTrue(GroupRideRouteStatsCalculator.parsePreviewPairsJson(runningEntity.previewCoordinatesJson).size <= 64)
+        assertTrue(GroupRideRouteStatsCalculator.parsePreviewPairsJson(fullStats.previewCoordinatesJson).size <= 64)
+    }
+
     private class InMemoryGroupRideStore : GroupRideLocalStore {
         private val records = LinkedHashMap<String, GroupRideRecordEntity>()
         private val samples = ArrayList<GroupRideSampleEntity>()

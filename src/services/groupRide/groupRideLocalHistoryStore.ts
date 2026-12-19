@@ -13,6 +13,7 @@ import type {
   GroupRideParticipantRole,
   GroupRideTransportCategory,
 } from '../../features/groupRide/groupRideTypes';
+import type { FilteredRoutePoint } from '../../types/journey';
 
 /**
  * Dedicated local storage boundary for Group Ride history and GPS samples.
@@ -242,6 +243,125 @@ function downsampleCoordinates(
   return result;
 }
 
+const KNOWN_ACCURACY_LIMIT_METERS = 5_000;
+const MAX_PLAUSIBLE_SPEED_MPS = 90;
+
+function isValidLatLng(latitude: number, longitude: number): boolean {
+  return (
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    latitude >= -90 &&
+    latitude <= 90 &&
+    longitude >= -180 &&
+    longitude <= 180
+  );
+}
+
+function knownAccuracyOrNull(accuracyMeters: number | null | undefined): number | null {
+  if (
+    accuracyMeters === null ||
+    accuracyMeters === undefined ||
+    !Number.isFinite(accuracyMeters) ||
+    accuracyMeters < 0 ||
+    accuracyMeters >= KNOWN_ACCURACY_LIMIT_METERS
+  ) {
+    return null;
+  }
+  return accuracyMeters;
+}
+
+/**
+ * Separates raw persisted Group Ride GPS samples from filtered route geometry & distance stats.
+ * Raw samples are never discarded; outlier spikes and non-monotonic / duplicate-timestamp
+ * teleports are excluded from distance and displayed polyline without advancing `lastAccepted`.
+ */
+export function buildFilteredGroupRidePoints(
+  samples: readonly GroupRideLocalSample[]
+): FilteredRoutePoint[] {
+  if (samples.length === 0) return [];
+  const ordered = [...samples].sort(
+    (a, b) => a.timestampMs - b.timestampMs || a.id - b.id
+  );
+  const points: FilteredRoutePoint[] = [];
+
+  for (let i = 0; i < ordered.length; i++) {
+    const s = ordered[i];
+    if (!isValidLatLng(s.latitude, s.longitude)) continue;
+
+    const lastAccepted = points.length > 0 ? points[points.length - 1] : null;
+    if (!lastAccepted) {
+      points.push({
+        rawIndex: i,
+        cumulativeDistanceMeters: 0,
+        sample: {
+          latitude: s.latitude,
+          longitude: s.longitude,
+          timestamp: s.timestampMs,
+          accuracy: s.accuracyMeters ?? -1,
+          altitude: null,
+          speed: s.speedMps ?? null,
+          heading: s.headingDegrees ?? null,
+        },
+      });
+      continue;
+    }
+
+    const dtMs = s.timestampMs - lastAccepted.sample.timestamp;
+    if (dtMs <= 0) {
+      continue;
+    }
+
+    const seg = haversineDistanceMeters(
+      lastAccepted.sample.latitude,
+      lastAccepted.sample.longitude,
+      s.latitude,
+      s.longitude
+    );
+    if (!Number.isFinite(seg)) {
+      continue;
+    }
+
+    const dtSec = dtMs / 1000;
+    const impliedSpeedMps = seg / dtSec;
+    const prevAcc = knownAccuracyOrNull(lastAccepted.sample.accuracy);
+    const currAcc = knownAccuracyOrNull(s.accuracyMeters);
+    const combinedUncertainty =
+      prevAcc !== null && currAcc !== null ? Math.max(25, prevAcc + currAcc) : 50;
+    const isDegradedAccuracyHop =
+      prevAcc !== null &&
+      currAcc !== null &&
+      prevAcc <= 25 &&
+      currAcc > 120 &&
+      seg > Math.max(80, currAcc * 1.5);
+    const isHighUncertaintyHop =
+      currAcc !== null &&
+      currAcc > 150 &&
+      seg > Math.max(50, combinedUncertainty * 1.5);
+    const isSpeedSpike =
+      impliedSpeedMps > MAX_PLAUSIBLE_SPEED_MPS && seg > combinedUncertainty + 35;
+
+    if (isDegradedAccuracyHop || isHighUncertaintyHop || isSpeedSpike) {
+      continue;
+    }
+
+    points.push({
+      rawIndex: i,
+      cumulativeDistanceMeters: lastAccepted.cumulativeDistanceMeters + seg,
+      sample: {
+        latitude: s.latitude,
+        longitude: s.longitude,
+        timestamp: s.timestampMs,
+        accuracy: s.accuracyMeters ?? -1,
+        altitude: null,
+        speed: s.speedMps ?? null,
+        heading: s.headingDegrees ?? null,
+      },
+    });
+  }
+
+  return points;
+}
+
 export function computeRecordStatsFromSamples(
   startedAtMs: number,
   endedAtMs: number | null,
@@ -265,20 +385,17 @@ export function computeRecordStatsFromSamples(
     };
   }
   const ordered = [...samples].sort((a, b) => a.timestampMs - b.timestampMs || a.id - b.id);
-  let distanceMeters = 0;
-  let maxSpeedMps: number | null =
-    ordered[0].speedMps !== null && ordered[0].speedMps >= 0 ? ordered[0].speedMps : null;
+  const filteredPoints = buildFilteredGroupRidePoints(ordered);
+  const distanceMeters =
+    filteredPoints.length > 0
+      ? filteredPoints[filteredPoints.length - 1].cumulativeDistanceMeters
+      : 0;
 
-  for (let i = 1; i < ordered.length; i++) {
-    const prev = ordered[i - 1];
-    const curr = ordered[i];
-    const seg = haversineDistanceMeters(prev.latitude, prev.longitude, curr.latitude, curr.longitude);
-    const dtSec = Math.max(0, (curr.timestampMs - prev.timestampMs) / 1000);
-    if (Number.isFinite(seg) && (dtSec <= 0 || seg / dtSec <= 90)) {
-      distanceMeters += seg;
-    }
-    if (curr.speedMps !== null && Number.isFinite(curr.speedMps) && curr.speedMps >= 0) {
-      maxSpeedMps = maxSpeedMps === null ? curr.speedMps : Math.max(maxSpeedMps, curr.speedMps);
+  let maxSpeedMps: number | null = null;
+  for (const point of filteredPoints) {
+    const spd = point.sample.speed;
+    if (spd !== null && Number.isFinite(spd) && spd >= 0) {
+      maxSpeedMps = maxSpeedMps === null ? spd : Math.max(maxSpeedMps, spd);
     }
   }
 
@@ -287,12 +404,14 @@ export function computeRecordStatsFromSamples(
   const durationMs = Math.max(0, effectiveEnd - effectiveStart);
   const averageSpeedMps = durationMs > 0 && distanceMeters > 0 ? distanceMeters / (durationMs / 1000) : null;
 
+  const previewSamples = filteredPoints.map((p) => ordered[p.rawIndex]);
+
   return {
     distanceMeters,
     durationMs,
     averageSpeedMps,
     maxSpeedMps,
-    previewCoordinates: downsampleCoordinates(ordered),
+    previewCoordinates: downsampleCoordinates(previewSamples),
   };
 }
 
@@ -769,7 +888,7 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
     const priorSamples = await this.webBackend.getSamples(existing.localRecordId);
     if (isDuplicateGroupRideTrackPoint(priorSamples, point)) return;
 
-    await this.webBackend.addSample({
+    const insertedSample = await this.webBackend.addSample({
       localRecordId: existing.localRecordId,
       rideId: existing.rideId,
       trackingSessionId: existing.trackingSessionId ?? null,
@@ -780,7 +899,7 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
       speedMps: point.speedMps,
       headingDegrees: point.headingDegrees,
     });
-    const samples = await this.webBackend.getSamples(existing.localRecordId);
+    const samples = [...priorSamples, insertedSample];
     const stats = computeRecordStatsFromSamples(existing.startedAtMs, existing.endedAtMs, samples);
     await this.webBackend.putRecord({
       ...existing,

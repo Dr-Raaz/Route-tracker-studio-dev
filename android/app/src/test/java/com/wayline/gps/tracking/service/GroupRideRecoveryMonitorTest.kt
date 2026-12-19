@@ -23,6 +23,7 @@ import com.wayline.gps.tracking.db.TrackingLocalStore
 import com.wayline.gps.tracking.db.TrackingRepository
 import com.wayline.gps.tracking.db.TrackingSession
 import com.wayline.gps.tracking.db.TrackingSessionMetadataUpdate
+import com.wayline.gps.tracking.db.TrackingSessionSnapshot
 import com.wayline.gps.tracking.db.TrackingSessionStatus
 import com.wayline.gps.tracking.db.toDomain
 import com.wayline.gps.tracking.db.toEntity
@@ -41,6 +42,7 @@ import com.wayline.gps.tracking.location.TrackingConsumerId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -947,6 +949,133 @@ class GroupRideRecoveryMonitorTest {
         assertTrue((restartAttempt as LocationEngineStartResult.Rejected).error is LocationEngineError.AlreadyRunning)
         assertEquals(GroupRideLocalStatus.COMPLETED, groupRepo.getRecord("ride-phase3", "user-a")?.status)
         assertEquals(authoritativeEnd, groupRepo.getRecord("ride-phase3", "user-a")?.endedAt)
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun writeFailureSessionNotFoundOrConflictStopsGroupRideWithoutDeadlockingLifecycleMutex() = runTest {
+        var now = 1_760_000_000_000L
+        val soloStore = InMemorySoloStore()
+        val groupStore = InMemoryGroupRideLocalStore()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val soloRepo = TrackingRepository(soloStore, dispatcher) { now }
+        val groupRepo = GroupRideRepository(groupStore, dispatcher) { now }
+        val gateway = FakeLocationGateway()
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = FixedPermissions(true),
+            settingsInspector = FixedSettings(true),
+            clockMs = { now }
+        )
+        val registry = GroupRideRecordingStateRegistry()
+        val terminatedErrors = ArrayList<LocationEngineError>()
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = soloRepo,
+            locationEngine = engine,
+            permissionChecker = FixedPermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            groupRideRepository = groupRepo,
+            groupRideStateRegistry = registry,
+            onGroupRideEngineTerminated = { terminatedErrors.add(it) }
+        )
+
+        val started = controller.startGroupRideRecording(
+            NewGroupRideRecord(
+                rideId = "ride-deadlock-check",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-deadlock-a",
+                name = "Deadlock Check",
+                createdAt = now
+            )
+        )
+        assertTrue(started is LocationEngineStartResult.Started)
+        assertTrue(controller.isGroupRideRecordingActive())
+        assertTrue(controller.hasAnyLocationOwner())
+
+        // Delete the local record externally while active, then emit a GPS fix -> triggers
+        // SessionNotFoundException inside handleGroupRideMeasurement. Before the fix, this
+        // deadlocked lifecycleMutex by awaiting its own writeDone deferred inline.
+        assertTrue(groupRepo.deleteRecordForParticipant("ride-deadlock-check", "user-a", "grr:grs-deadlock-a"))
+        now += 4_000L
+        gateway.emit(37.8010, -122.4010, now)
+        advanceUntilIdle()
+
+        assertFalse(controller.isGroupRideRecordingActive())
+        assertFalse(controller.hasAnyLocationOwner())
+        assertEquals(GroupRideRecordingStatusSnapshot.PHASE_ERROR, registry.current().phase)
+        assertEquals(1, terminatedErrors.size)
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun soloJourneyAndGroupRideRemainStrictlyIsolatedWhenStartedAndStoppedInEitherOrder() = runTest {
+        var now = 1_760_000_000_000L
+        val soloStore = InMemorySoloStore()
+        val groupStore = InMemoryGroupRideLocalStore()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val soloRepo = TrackingRepository(soloStore, dispatcher) { now }
+        val groupRepo = GroupRideRepository(groupStore, dispatcher) { now }
+        val gateway = FakeLocationGateway()
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = FixedPermissions(true),
+            settingsInspector = FixedSettings(true),
+            clockMs = { now }
+        )
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = soloRepo,
+            locationEngine = engine,
+            permissionChecker = FixedPermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            groupRideRepository = groupRepo
+        )
+
+        assertTrue(
+            controller.startSession(TrackingStartRequest("solo-coex-1", "Solo Run")) is SessionStartOutcome.Started
+        )
+        assertTrue(
+            controller.startGroupRideRecording(
+                NewGroupRideRecord(
+                    rideId = "ride-coex-1",
+                    participantUserId = "user-a",
+                    trackingSessionId = "grs-coex-1",
+                    name = "Group Coex",
+                    createdAt = now
+                )
+            ) is LocationEngineStartResult.Started
+        )
+        assertEquals(1, gateway.registerCount)
+
+        now += 4_000L
+        gateway.emit(37.7750, -122.4190, now)
+        advanceUntilIdle()
+
+        assertEquals(1, soloRepo.getSampleCount("solo-coex-1"))
+        assertEquals(1, groupRepo.getRecord("ride-coex-1", "user-a")?.sampleCount)
+
+        // Stop solo first -> Group Ride must continue receiving samples on shared gateway
+        controller.stopSession(TrackingSessionStatus.COMPLETED)
+        assertFalse(controller.isRouteRecordingActive())
+        assertTrue(controller.isGroupRideRecordingActive())
+        assertTrue(controller.hasAnyLocationOwner())
+        assertEquals(0, gateway.unregisterCount)
+
+        now += 4_000L
+        gateway.emit(37.7760, -122.4190, now)
+        advanceUntilIdle()
+        assertEquals(1, soloRepo.getSampleCount("solo-coex-1"))
+        assertEquals(2, groupRepo.getRecord("ride-coex-1", "user-a")?.sampleCount)
+
+        // Stop Group Ride -> shared engine unregisters cleanly
+        controller.stopGroupRideRecording(rideId = "ride-coex-1", participantUserId = "user-a")
+        assertFalse(controller.isGroupRideRecordingActive())
+        assertFalse(controller.hasAnyLocationOwner())
+        assertEquals(1, gateway.unregisterCount)
+        controllerScope.cancel()
     }
 
     private fun fakeJwt(sub: String, expSeconds: Long): String {
@@ -966,36 +1095,53 @@ class GroupRideRecoveryMonitorTest {
     }
 
     private class FakeLocationGateway : LocationClientGateway {
-        private var currentListener: LocationEngineListener? = null
-        override fun subscribe(
+        var registerCount = 0
+        var unregisterCount = 0
+        private var onLocationsCb: ((List<NativeLocationMeasurement>) -> Unit)? = null
+        private var onAvailabilityCb: ((Boolean) -> Unit)? = null
+        private var onFailureCb: ((Throwable) -> Unit)? = null
+
+        override suspend fun registerUpdates(
             config: LocationEngineConfig,
-            listener: LocationEngineListener
-        ): LocationClientSubscription {
-            currentListener = listener
-            return object : LocationClientSubscription {
-                override fun cancel() {
-                    currentListener = null
+            onLocations: (List<NativeLocationMeasurement>) -> Unit,
+            onAvailability: (Boolean) -> Unit,
+            onFailure: (Throwable) -> Unit
+        ): Result<LocationClientSubscription> {
+            registerCount += 1
+            onLocationsCb = onLocations
+            onAvailabilityCb = onAvailability
+            onFailureCb = onFailure
+            return Result.success(
+                object : LocationClientSubscription {
+                    override fun unregister() {
+                        unregisterCount += 1
+                        onLocationsCb = null
+                        onAvailabilityCb = null
+                        onFailureCb = null
+                    }
                 }
-            }
+            )
         }
 
         fun emit(lat: Double, lon: Double, tsMs: Long) {
-            currentListener?.onLocationMeasurement(
-                NativeLocationMeasurement(
-                    latitude = lat,
-                    longitude = lon,
-                    timestampMs = tsMs,
-                    capturedAtMs = tsMs,
-                    elapsedRealtimeNanos = 1_000_000_000L,
-                    accuracyMeters = 4.0,
-                    altitudeMeters = null,
-                    verticalAccuracyMeters = null,
-                    speedMps = null,
-                    speedAccuracyMps = null,
-                    bearingDegrees = null,
-                    bearingAccuracyDegrees = null,
-                    provider = "gps",
-                    isMock = false
+            onLocationsCb?.invoke(
+                listOf(
+                    NativeLocationMeasurement(
+                        latitude = lat,
+                        longitude = lon,
+                        timestampMs = tsMs,
+                        capturedAtMs = tsMs,
+                        elapsedRealtimeNanos = 1_000_000_000L,
+                        accuracyMeters = 4.0,
+                        altitudeMeters = null,
+                        verticalAccuracyMeters = null,
+                        speedMps = null,
+                        speedAccuracyMps = null,
+                        bearingDegrees = null,
+                        bearingAccuracyDegrees = null,
+                        provider = "gps",
+                        isMock = false
+                    )
                 )
             )
         }
@@ -1040,11 +1186,35 @@ class GroupRideRecoveryMonitorTest {
 
         override suspend fun getSession(sessionId: String): TrackingSession? = sessions[sessionId]
         override suspend fun getAllSessions(): List<TrackingSession> = sessions.values.toList()
-        override suspend fun getUnfinishedSessions(): List<TrackingSession> =
-            sessions.values.filter { it.status.isUnfinished }
-
         override suspend fun getSessionsByStatuses(statuses: List<TrackingSessionStatus>): List<TrackingSession> =
             sessions.values.filter { it.status in statuses }
+
+        override suspend fun getSessionSnapshot(sessionId: String): TrackingSessionSnapshot? {
+            val session = sessions[sessionId] ?: return null
+            return TrackingSessionSnapshot(session, getSamplesForSessionChronological(sessionId))
+        }
+
+        override suspend fun updateSessionStatus(
+            sessionId: String,
+            status: TrackingSessionStatus,
+            endedAt: Long?,
+            clearEndedAt: Boolean,
+            finalizationToken: String?,
+            clearFinalizationToken: Boolean,
+            finalizationBoundary: Long?,
+            updatedAt: Long
+        ): TrackingSession {
+            val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
+            val updated = existing.copy(
+                status = status,
+                endedAt = if (clearEndedAt) null else (endedAt ?: existing.endedAt),
+                finalizationToken = if (clearFinalizationToken) null else (finalizationToken ?: existing.finalizationToken),
+                finalizationBoundary = finalizationBoundary ?: existing.finalizationBoundary,
+                updatedAt = updatedAt
+            )
+            sessions[sessionId] = updated
+            return updated
+        }
 
         override suspend fun appendSamples(
             sessionId: String,
@@ -1083,7 +1253,7 @@ class GroupRideRecoveryMonitorTest {
             val total = this.samples.count { it.sessionId == sessionId }
             val updated = session.copy(sampleCount = total, updatedAt = updatedAt)
             sessions[sessionId] = updated
-            return BatchSampleInsertResult(ids, ids.size, 0, total, updated)
+            return BatchSampleInsertResult(ids, ids.size, 0, total)
         }
 
         override suspend fun updateSessionMetadata(
@@ -1096,8 +1266,8 @@ class GroupRideRecoveryMonitorTest {
             sessionId: String,
             status: TrackingSessionStatus,
             endedAt: Long,
-            updatedAt: Long,
-            startedAtHintMs: Long?
+            startedAtHintMs: Long?,
+            updatedAt: Long
         ): TrackingSession {
             val existing = sessions[sessionId] ?: throw SessionNotFoundException(sessionId)
             val finalized = existing.copy(status = status, endedAt = endedAt, updatedAt = updatedAt)
@@ -1105,25 +1275,36 @@ class GroupRideRecoveryMonitorTest {
             return finalized
         }
 
-        override suspend fun deleteSession(sessionId: String): Boolean {
+        override suspend fun deleteSession(sessionId: String, allowActive: Boolean): Boolean {
             samples.removeAll { it.sessionId == sessionId }
             return sessions.remove(sessionId) != null
         }
 
-        override suspend fun getSamplesForSession(sessionId: String): List<GpsSampleRecord> =
+        override suspend fun getSamplesForSessionChronological(sessionId: String): List<GpsSampleRecord> =
             samples.filter { it.sessionId == sessionId }
+                .sortedWith(compareBy({ it.timestamp }, { it.ordinal ?: Int.MAX_VALUE }, { it.id }))
 
-        override suspend fun getSamplesPage(sessionId: String, afterSampleId: Long, limit: Int): GpsSamplePage {
-            val matching = getSamplesForSession(sessionId).filter { it.id > afterSampleId }
+        override suspend fun getSamplesForSessionAfterId(sessionId: String, afterSampleId: Long): List<GpsSampleRecord> =
+            getSamplesForSessionChronological(sessionId).filter { it.id > afterSampleId }
+
+        override suspend fun getSamplesPageForSession(sessionId: String, afterSampleId: Long, limit: Int): GpsSamplePage {
+            val matching = getSamplesForSessionChronological(sessionId).filter { it.id > afterSampleId }
             val page = matching.take(limit)
             return GpsSamplePage(sessionId, afterSampleId, page.maxOfOrNull { it.id } ?: afterSampleId, matching.size > limit, page)
         }
 
-        override suspend fun getSampleCount(sessionId: String): Int =
+        override suspend fun getSamplesForSessionInTimeRange(
+            sessionId: String,
+            fromTimestampMs: Long,
+            toTimestampMs: Long
+        ): List<GpsSampleRecord> =
+            getSamplesForSessionChronological(sessionId).filter { it.timestamp in fromTimestampMs..toTimestampMs }
+
+        override suspend fun getSampleCountForSession(sessionId: String): Int =
             samples.count { it.sessionId == sessionId }
 
-        override suspend fun getLatestSample(sessionId: String): GpsSampleRecord? =
-            samples.lastOrNull { it.sessionId == sessionId }
+        override suspend fun getLatestSampleForSession(sessionId: String): GpsSampleRecord? =
+            getSamplesForSessionChronological(sessionId).lastOrNull()
     }
 
     private class InMemoryGroupRideLocalStore : GroupRideLocalStore {

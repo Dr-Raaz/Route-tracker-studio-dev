@@ -1089,4 +1089,93 @@ class TrackingDatabaseTest {
         assertNull(groupRecordDao.getRecordByLocalId(recA.localRecordId))
         assertEquals(0, groupSampleDao.getSampleCountForLocalRecord(recA.localRecordId))
     }
+
+    @Test
+    fun groupRideRoomIncrementalStatsMatchFullRecomputeAndSupportCursorPaginationAndOutOfOrderFallback() = runTest {
+        val groupRideRepo = GroupRideRepository(database)
+        val groupSampleDao = database.groupRideSampleDao()
+        val startMs = 1_760_000_000_000L
+
+        val rec = groupRideRepo.startOrResumeRecord(
+            NewGroupRideRecord(
+                rideId = "ride-room-inc-1",
+                participantUserId = "user-a",
+                trackingSessionId = "grs-room-inc-1",
+                name = "Incremental Room Run",
+                createdAt = startMs,
+                startedAt = startMs
+            )
+        )
+
+        // Append 120 chronological samples one-by-one (exercising O(1) incremental path past 64-pt preview boundary)
+        var lat = 37.7749
+        for (i in 0 until 120) {
+            val ts = startMs + (i + 1) * 4_000L
+            groupRideRepo.appendSample(
+                localRecordId = rec.localRecordId,
+                sample = NewGpsSample(
+                    latitude = lat,
+                    longitude = -122.4194,
+                    timestamp = ts,
+                    capturedAt = ts + 50L,
+                    accuracyMeters = 4.0,
+                    speedMps = 11.0,
+                    sampleKey = "inc-key-$i"
+                ),
+                expectedParticipantUserId = "user-a"
+            )
+            lat += 0.0003
+        }
+
+        // Inject an out-of-order timestamp sample -> must trigger full recompute cleanly
+        groupRideRepo.appendSample(
+            localRecordId = rec.localRecordId,
+            sample = NewGpsSample(
+                latitude = 37.77505,
+                longitude = -122.4194,
+                timestamp = startMs + 6_000L,
+                capturedAt = startMs + 6_050L,
+                accuracyMeters = 4.0,
+                speedMps = 11.0,
+                sampleKey = "inc-key-ooo"
+            ),
+            expectedParticipantUserId = "user-a"
+        )
+
+        val storedBeforeFinalize = groupRideRepo.getRecord("ride-room-inc-1", "user-a")!!
+        val allChronological = groupSampleDao.getSamplesForLocalRecordChronological(rec.localRecordId).map { it.toDomain() }
+        val canonicalStats = GroupRideRouteStatsCalculator.compute(
+            startedAtMs = storedBeforeFinalize.startedAt,
+            endedAtMs = null,
+            samplesChronological = allChronological
+        )
+        assertEquals(121, storedBeforeFinalize.sampleCount)
+        assertEquals(canonicalStats.totalDistanceMeters, storedBeforeFinalize.distanceMeters, 1e-6)
+
+        // Verify cursor pagination reads all 121 samples across pages without duplicates or gaps
+        val pagedIds = ArrayList<Long>()
+        var cursor = 0L
+        do {
+            val page = groupRideRepo.getSamplesPageForParticipant(
+                rideId = "ride-room-inc-1",
+                participantUserId = "user-a",
+                localRecordId = rec.localRecordId,
+                afterSampleId = cursor,
+                limit = 40
+            )
+            pagedIds.addAll(page.samples.map { it.id })
+            cursor = page.nextAfterSampleId
+        } while (page.hasMore)
+        assertEquals(121, pagedIds.size)
+        assertEquals(121, pagedIds.toSet().size)
+
+        val finalized = groupRideRepo.finalizeRecord(
+            localRecordId = rec.localRecordId,
+            status = GroupRideLocalStatus.COMPLETED,
+            endedAt = startMs + 500_000L,
+            expectedParticipantUserId = "user-a"
+        )
+        assertEquals(GroupRideLocalStatus.COMPLETED, finalized.status)
+        assertEquals(canonicalStats.totalDistanceMeters, finalized.distanceMeters, 1e-6)
+    }
 }

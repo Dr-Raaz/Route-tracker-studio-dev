@@ -162,14 +162,29 @@ internal class RoomGroupRideLocalStore(
                         "Group Ride '${existing.rideId}' is '${existing.status}' and cannot accept new samples."
                     )
                 }
+                val totalBefore = sampleDao.getSampleCountForLocalRecord(localRecordId)
                 if (samples.isEmpty()) {
                     return@withTransaction GroupRideSampleAppendResult(
                         insertedSampleIds = emptyList(),
                         insertedCount = 0,
                         skippedCount = 0,
-                        totalSampleCount = sampleDao.getSampleCountForLocalRecord(localRecordId),
+                        totalSampleCount = totalBefore,
                         record = existing.toDomain()
                     )
+                }
+
+                val earliestBefore = if (totalBefore > 0) {
+                    sampleDao.getEarliestSampleForLocalRecord(localRecordId)?.toDomain()
+                } else {
+                    null
+                }
+                val priorTailAsc = if (totalBefore > 0) {
+                    sampleDao.getRecentSamplesForLocalRecordDesc(
+                        localRecordId = localRecordId,
+                        limit = INCREMENTAL_TAIL_WINDOW
+                    ).asReversed().map { it.toDomain() }
+                } else {
+                    emptyList()
                 }
 
                 var nextOrdinal = (sampleDao.getMaxOrdinalForLocalRecord(localRecordId) ?: -1) + 1
@@ -186,16 +201,60 @@ internal class RoomGroupRideLocalStore(
                 }
 
                 val rowIds = sampleDao.insertSamples(entitiesToInsert)
-                val insertedIds = rowIds.filter { it != -1L }
-                val allSamples = sampleDao.getSamplesForLocalRecordChronological(localRecordId)
-                    .map { it.toDomain() }
-                val stats = GroupRideRouteStatsCalculator.compute(
-                    startedAtMs = existing.startedAt,
-                    endedAtMs = existing.endedAt,
-                    samplesChronological = allSamples
+                val insertedEntries = ArrayList<GroupRideSampleRecord>(rowIds.size)
+                val insertedIds = ArrayList<Long>(rowIds.size)
+                rowIds.forEachIndexed { index, rowId ->
+                    if (rowId != -1L) {
+                        insertedIds.add(rowId)
+                        insertedEntries.add(entitiesToInsert[index].copy(id = rowId).toDomain())
+                    }
+                }
+
+                if (insertedIds.isEmpty()) {
+                    return@withTransaction GroupRideSampleAppendResult(
+                        insertedSampleIds = emptyList(),
+                        insertedCount = 0,
+                        skippedCount = samples.size,
+                        totalSampleCount = totalBefore,
+                        record = existing.toDomain()
+                    )
+                }
+
+                val totalAfter = totalBefore + insertedIds.size
+                val insertedChronological = insertedEntries.sortedWith(
+                    compareBy<GroupRideSampleRecord>(
+                        { it.timestamp },
+                        { it.ordinal ?: Int.MAX_VALUE },
+                        { it.id }
+                    )
                 )
+                val latestBefore = priorTailAsc.lastOrNull()
+                val canComputeIncrementally = totalBefore == existing.sampleCount &&
+                    (latestBefore == null || insertedChronological.first().timestamp > latestBefore.timestamp)
+
+                val incrementalStats = if (canComputeIncrementally) {
+                    GroupRideRouteStatsCalculator.computeIncremental(
+                        existingRecord = existing,
+                        earliestSample = earliestBefore,
+                        priorTailChronological = priorTailAsc,
+                        newSamplesChronological = insertedChronological
+                    )
+                } else {
+                    null
+                }
+
+                val stats = incrementalStats ?: run {
+                    val allSamples = sampleDao.getSamplesForLocalRecordChronological(localRecordId)
+                        .map { it.toDomain() }
+                    GroupRideRouteStatsCalculator.compute(
+                        startedAtMs = existing.startedAt,
+                        endedAtMs = existing.endedAt,
+                        samplesChronological = allSamples
+                    )
+                }
+
                 val updatedEntity = existing.copy(
-                    sampleCount = allSamples.size,
+                    sampleCount = totalAfter,
                     distanceMeters = stats.totalDistanceMeters,
                     averageSpeedMps = stats.averageSpeedMps,
                     maxSpeedMps = stats.maxSpeedMps,
@@ -214,11 +273,15 @@ internal class RoomGroupRideLocalStore(
                     insertedSampleIds = insertedIds,
                     insertedCount = insertedIds.size,
                     skippedCount = samples.size - insertedIds.size,
-                    totalSampleCount = allSamples.size,
+                    totalSampleCount = totalAfter,
                     record = updatedEntity.toDomain()
                 )
             }
         }
+    }
+
+    private companion object {
+        const val INCREMENTAL_TAIL_WINDOW = 16
     }
 
     override suspend fun finalizeRecord(

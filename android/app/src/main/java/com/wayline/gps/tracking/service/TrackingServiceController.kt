@@ -298,7 +298,7 @@ class TrackingServiceController(
         liveShareConsumers.isNotEmpty() ||
             phase == TrackingServicePhase.STARTING ||
             phase == TrackingServicePhase.RECORDING ||
-            activeGroupRideId != null
+            activeGroupRideLocalRecordId != null
     }
 
     suspend fun startGroupRideRecording(
@@ -1637,18 +1637,22 @@ class TrackingServiceController(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (missing: SessionNotFoundException) {
-                        stopGroupRideRecording(
-                            rideId = targetRideId,
-                            participantUserId = targetUserId,
+                        scheduleStopGroupRideFromWriteFailure(
+                            targetLocalRecordId = targetLocalRecordId,
+                            targetRideId = targetRideId,
+                            targetUserId = targetUserId,
+                            expectedGen = expectedGen,
                             targetStatus = GroupRideLocalStatus.INTERRUPTED,
                             terminalPhase = GroupRideRecordingStatusSnapshot.PHASE_ERROR,
                             terminalError = missing.message ?: "Local Group Ride record was removed."
                         )
                         return@launch
                     } catch (conflict: SessionConflictException) {
-                        stopGroupRideRecording(
-                            rideId = targetRideId,
-                            participantUserId = targetUserId,
+                        scheduleStopGroupRideFromWriteFailure(
+                            targetLocalRecordId = targetLocalRecordId,
+                            targetRideId = targetRideId,
+                            targetUserId = targetUserId,
+                            expectedGen = expectedGen,
                             targetStatus = GroupRideLocalStatus.COMPLETED,
                             terminalPhase = GroupRideRecordingStatusSnapshot.PHASE_STOPPED,
                             terminalError = conflict.message
@@ -1718,6 +1722,42 @@ class TrackingServiceController(
             if (t !is CancellationException) {
                 throw t
             }
+        }
+    }
+
+    private fun scheduleStopGroupRideFromWriteFailure(
+        targetLocalRecordId: String,
+        targetRideId: String?,
+        targetUserId: String?,
+        expectedGen: Long,
+        targetStatus: GroupRideLocalStatus,
+        terminalPhase: String,
+        terminalError: String?
+    ) {
+        val shouldStop = synchronized(stateLock) {
+            val matches = groupRideWriteGeneration == expectedGen &&
+                activeGroupRideLocalRecordId == targetLocalRecordId
+            if (matches && acceptingGroupRideSamplesForLocalId == targetLocalRecordId) {
+                acceptingGroupRideSamplesForLocalId = null
+            }
+            matches
+        }
+        if (!shouldStop) return
+        // Launch outside the write job so invokeOnCompletion removes this job's writeDone before
+        // finalizeGroupRideInternalLocked awaits pendingGroupRideWrites.
+        serviceScope.launch {
+            stopGroupRideRecording(
+                rideId = targetRideId,
+                participantUserId = targetUserId,
+                targetStatus = targetStatus,
+                terminalPhase = terminalPhase,
+                terminalError = terminalError
+            )
+            onGroupRideEngineTerminated(
+                LocationEngineError.ProviderFailure(
+                    terminalError ?: "Group Ride local recording stopped."
+                )
+            )
         }
     }
 

@@ -605,8 +605,12 @@ class WaylineLocationForegroundService : Service() {
                         if (isDestroyed) return@runOnMainThread
                         if (isControllerActive()) {
                             updateUnifiedNotification()
-                        } else if (!pendingGroupRideRecovery && cmd.startId > 0) {
-                            detachForegroundAndStop(stopSelfResultId = cmd.startId)
+                        } else if (!pendingGroupRideRecovery) {
+                            if (cmd.startId > 0) {
+                                detachForegroundAndStop(stopSelfResultId = cmd.startId)
+                            } else {
+                                detachForegroundAndStop(stopSelfImmediately = true)
+                            }
                         }
                     }
                 }
@@ -697,6 +701,11 @@ class WaylineLocationForegroundService : Service() {
             null
         }
         val verifiedAuthUserId = NativeGroupRideCredentialStore.resolveAuthenticatedUserId(applicationContext)
+            ?: NativeGroupRideCredentialStore.resolveRecoverableUserId(applicationContext)?.takeIf { recoveredUserId ->
+                val (activeRideId, _, _) = controller.activeGroupRideInfo()
+                val (_, activeUserId, _) = controller.activeGroupRideIdentity()
+                activeRideId == rideId && activeUserId == recoveredUserId
+            }
         val requestedParticipantUserId = intent.getStringExtra(EXTRA_GROUP_RIDE_PARTICIPANT_USER_ID)
             ?.trim()?.takeIf { it.isNotEmpty() }
         val participantUserId = if (verifiedAuthUserId == null ||
@@ -994,6 +1003,7 @@ class WaylineLocationForegroundService : Service() {
             runOnMainThread {
                 if (isDestroyed) return@runOnMainThread
                 if (!isControllerActive() &&
+                    !pendingGroupRideRecovery &&
                     commandCoordinator.shouldDetachAfterStartFailure(cmd.seq, false)
                 ) {
                     detachForegroundAndStop(stopSelfResultId = cmd.startId)
@@ -1079,8 +1089,9 @@ class WaylineLocationForegroundService : Service() {
         if (isDestroyed || !controller.isGroupRideRecordingActive()) return
         if (groupRideMonitorJob?.isActive == true) return
         groupRideMonitorJob = serviceScope.launch(Dispatchers.IO) {
+            var monitorDelayMs = GROUP_RIDE_MONITOR_INTERVAL_MS
             while (isActive && !isDestroyed && controller.isGroupRideRecordingActive()) {
-                delay(GROUP_RIDE_MONITOR_INTERVAL_MS)
+                delay(monitorDelayMs)
                 if (isDestroyed || !controller.isGroupRideRecordingActive()) break
                 val (activeRideId, _, _) = controller.activeGroupRideInfo()
                 val (_, activeUserId, _) = controller.activeGroupRideIdentity()
@@ -1092,6 +1103,8 @@ class WaylineLocationForegroundService : Service() {
                 ) ?: continue
                 when (val outcome = groupRideStatusTransport.checkRideStatus(creds)) {
                     is GroupRideRemoteStatusOutcome.StillActive -> {
+                        monitorDelayMs = GROUP_RIDE_MONITOR_INTERVAL_MS
+                        pendingGroupRideRecovery = false
                         outcome.rotatedVerifiedSession?.let { rotated ->
                             if (rotated.verifiedUserId == activeUserId) {
                                 NativeGroupRideCredentialStore.syncVerifiedAuthSession(
@@ -1160,6 +1173,9 @@ class WaylineLocationForegroundService : Service() {
                         if (outcome.retryable) {
                             pendingGroupRideRecovery = true
                             registerConnectivityCallbackIfNeeded()
+                            monitorDelayMs = minOf(monitorDelayMs * 2L, GROUP_RIDE_MONITOR_MAX_BACKOFF_MS)
+                        } else {
+                            monitorDelayMs = GROUP_RIDE_MONITOR_MAX_BACKOFF_MS
                         }
                     }
                 }
@@ -1639,6 +1655,7 @@ class WaylineLocationForegroundService : Service() {
     companion object {
         private const val TAG = "WaylineLiveShare"
         private const val GROUP_RIDE_MONITOR_INTERVAL_MS = 20_000L
+        private const val GROUP_RIDE_MONITOR_MAX_BACKOFF_MS = 120_000L
 
         @Volatile
         var isServiceRunning: Boolean = false

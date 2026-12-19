@@ -93,6 +93,35 @@ interface GroupRideSampleDao {
     @Query(
         """
         SELECT * FROM group_ride_samples
+        WHERE local_record_id = :localRecordId
+        ORDER BY timestamp ASC,
+                 CASE WHEN ordinal IS NULL THEN 1 ELSE 0 END ASC,
+                 ordinal ASC,
+                 id ASC
+        LIMIT 1
+        """
+    )
+    suspend fun getEarliestSampleForLocalRecord(localRecordId: String): GroupRideSampleEntity?
+
+    @Query(
+        """
+        SELECT * FROM group_ride_samples
+        WHERE local_record_id = :localRecordId
+        ORDER BY timestamp DESC,
+                 CASE WHEN ordinal IS NULL THEN 1 ELSE 0 END DESC,
+                 ordinal DESC,
+                 id DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getRecentSamplesForLocalRecordDesc(
+        localRecordId: String,
+        limit: Int
+    ): List<GroupRideSampleEntity>
+
+    @Query(
+        """
+        SELECT * FROM group_ride_samples
         WHERE local_record_id = :localRecordId AND id > :afterSampleId
         ORDER BY id ASC
         LIMIT :limit

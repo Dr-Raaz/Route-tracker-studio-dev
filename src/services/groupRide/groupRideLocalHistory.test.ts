@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   GROUP_RIDE_INDEXED_DB_NAME,
   GroupRideLocalHistoryStore,
+  buildFilteredGroupRidePoints,
   computeRecordStatsFromSamples,
   type GroupRideLocalRecord,
   type GroupRideLocalSample,
@@ -256,3 +257,111 @@ test('computeRecordStatsFromSamples rejects impossible telemetry spikes when com
   assert.equal(stats.distanceMeters, 0);
   assert.equal(stats.durationMs, 10_000);
 });
+
+test('buildFilteredGroupRidePoints and computeRecordStatsFromSamples block dt<=0 teleports and keep lastAccepted anchor across spikes', () => {
+  const startMs = 1_766_000_000_000;
+  const samples: GroupRideLocalSample[] = [
+    {
+      id: 1,
+      localRecordId: 'grr:r2',
+      rideId: 'r2',
+      latitude: 37.7749,
+      longitude: -122.4194,
+      timestampMs: startMs,
+      accuracyMeters: 5,
+      speedMps: 8,
+      headingDegrees: 0,
+    },
+    // Duplicate/non-increasing timestamp far away -> must NOT add teleport distance!
+    {
+      id: 2,
+      localRecordId: 'grr:r2',
+      rideId: 'r2',
+      latitude: 37.85,
+      longitude: -122.5,
+      timestampMs: startMs,
+      accuracyMeters: 5,
+      speedMps: 150,
+      headingDegrees: 0,
+    },
+    // Degraded accuracy spatial jump -> excluded from polyline & anchor
+    {
+      id: 3,
+      localRecordId: 'grr:r2',
+      rideId: 'r2',
+      latitude: 40.7128,
+      longitude: -74.006,
+      timestampMs: startMs + 4_000,
+      accuracyMeters: 450,
+      speedMps: 120,
+      headingDegrees: 0,
+    },
+    // Normal subsequent point 5s later (~111m north of point 1) -> must compare from point 1, not point 3!
+    {
+      id: 4,
+      localRecordId: 'grr:r2',
+      rideId: 'r2',
+      latitude: 37.7759,
+      longitude: -122.4194,
+      timestampMs: startMs + 8_000,
+      accuracyMeters: 5,
+      speedMps: 14,
+      headingDegrees: 0,
+    },
+  ];
+
+  const filtered = buildFilteredGroupRidePoints(samples);
+  assert.equal(filtered.length, 2);
+  assert.equal(filtered[0].rawIndex, 0);
+  assert.equal(filtered[1].rawIndex, 3);
+  assert.ok(filtered[1].cumulativeDistanceMeters > 90 && filtered[1].cumulativeDistanceMeters < 130);
+
+  const stats = computeRecordStatsFromSamples(startMs, startMs + 8_000, samples);
+  assert.equal(stats.distanceMeters, filtered[1].cumulativeDistanceMeters);
+  assert.equal(stats.maxSpeedMps, 14);
+  assert.equal(stats.previewCoordinates.length, 2);
+});
+
+test('appendTrackPoint performs single prior getSamples read per appended fix', async () => {
+  const basePort = createMemoryPort();
+  let getSamplesCalls = 0;
+  const countedPort: WebIdbBackend = {
+    ...basePort,
+    async getSamples(localRecordId) {
+      getSamplesCalls += 1;
+      return basePort.getSamples(localRecordId);
+    },
+  };
+  const store = new GroupRideLocalHistoryStore(countedPort);
+  const startMs = 1_766_000_000_000;
+  await store.startRecording({
+    rideId: 'ride-perf-1',
+    name: 'Perf Test Ride',
+    transportCategory: 'bicycle',
+    role: 'rider',
+    participantCount: 1,
+    participantNames: ['Alex'],
+    startedAtMs: startMs,
+    participantUserId: 'user-a',
+    trackingSessionId: 'grs-perf-1',
+  });
+
+  await store.appendTrackPoint(
+    'ride-perf-1',
+    { latitude: 37.7749, longitude: -122.4194, timestampMs: startMs + 1000, accuracyMeters: 5, speedMps: 5, headingDegrees: 0 },
+    'user-a'
+  );
+  assert.equal(getSamplesCalls, 1);
+
+  await store.appendTrackPoint(
+    'ride-perf-1',
+    { latitude: 37.7755, longitude: -122.4194, timestampMs: startMs + 5000, accuracyMeters: 5, speedMps: 8, headingDegrees: 0 },
+    'user-a'
+  );
+  assert.equal(getSamplesCalls, 2);
+
+  const record = await store.getRecord('ride-perf-1', 'user-a');
+  assert.equal(record?.sampleCount, 2);
+  assert.ok((record?.distanceMeters ?? 0) > 50);
+});
+
