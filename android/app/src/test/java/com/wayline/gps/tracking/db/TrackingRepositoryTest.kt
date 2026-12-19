@@ -362,8 +362,12 @@ class TrackingRepositoryTest {
     @Test
     fun migrationConfigDisablesDestructiveFallbackDefaults() {
         assertEquals("wayline_tracking.db", TrackingDatabase.DATABASE_NAME)
-        assertEquals(2, TrackingDatabase.SCHEMA_VERSION)
-        assertEquals(1, TrackingDatabaseMigrations.ALL_MIGRATIONS.size)
+        assertEquals(3, TrackingDatabase.SCHEMA_VERSION)
+        assertEquals(2, TrackingDatabaseMigrations.ALL_MIGRATIONS.size)
+        assertEquals(1, TrackingDatabaseMigrations.ALL_MIGRATIONS[0].startVersion)
+        assertEquals(2, TrackingDatabaseMigrations.ALL_MIGRATIONS[0].endVersion)
+        assertEquals(2, TrackingDatabaseMigrations.ALL_MIGRATIONS[1].startVersion)
+        assertEquals(3, TrackingDatabaseMigrations.ALL_MIGRATIONS[1].endVersion)
     }
 
     private class InMemoryTrackingLocalStore : TrackingLocalStore {

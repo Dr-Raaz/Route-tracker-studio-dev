@@ -335,6 +335,11 @@ object TrackingDatabaseMigrations {
             db.execSQL(
                 "CREATE UNIQUE INDEX IF NOT EXISTS `index_group_ride_samples_sample_key` ON `group_ride_samples` (`sample_key`)"
             )
+            db.query("PRAGMA foreign_key_check('group_ride_samples')").use { cursor ->
+                if (cursor.moveToFirst()) {
+                    throw IllegalStateException("MIGRATION_2_3 detected foreign key violations in group_ride_samples.")
+                }
+            }
         }
     }
 

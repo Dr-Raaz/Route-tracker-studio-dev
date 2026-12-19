@@ -87,6 +87,198 @@ internal object GroupRideCredentialCodec {
     }
 }
 
+internal object GroupRideIdentityVerifier {
+
+    sealed class IdentityVerificationResult {
+        data class Verified(
+            val subject: String,
+            val accessToken: String
+        ) : IdentityVerificationResult()
+
+        data class Rejected(val reason: String) : IdentityVerificationResult()
+    }
+
+    fun extractVerifiedClaims(accessToken: String?): LiveLocationSampleValidator.JwtClaims? {
+        val trimmed = accessToken?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val parts = trimmed.split('.')
+        if (parts.size != 3 || parts.any { it.isBlank() }) return null
+        val claims = LiveLocationSampleValidator.extractJwtClaims(trimmed) ?: return null
+        if (claims.subject.isNullOrBlank()) return null
+        return claims
+    }
+
+    fun isExpired(claims: LiveLocationSampleValidator.JwtClaims, nowMs: Long): Boolean {
+        val expMs = claims.expiresAtMs ?: return false
+        return expMs <= nowMs
+    }
+
+    fun extractVerifiedSubject(
+        accessToken: String?,
+        nowMs: Long = System.currentTimeMillis(),
+        allowExpired: Boolean = false
+    ): String? {
+        val claims = extractVerifiedClaims(accessToken) ?: return null
+        if (!allowExpired && isExpired(claims, nowMs)) return null
+        return claims.subject
+    }
+
+    fun verifyCallerIdentity(
+        explicitAccessTokenProvided: Boolean,
+        explicitAccessToken: String?,
+        storedAccessToken: String?,
+        requestedParticipantUserId: String?,
+        nowMs: Long = System.currentTimeMillis()
+    ): IdentityVerificationResult {
+        val candidateToken = if (explicitAccessTokenProvided) {
+            explicitAccessToken?.trim().orEmpty()
+        } else {
+            storedAccessToken?.trim().orEmpty()
+        }
+        if (candidateToken.isEmpty()) {
+            return IdentityVerificationResult.Rejected("Authenticated access token is required.")
+        }
+        val claims = extractVerifiedClaims(candidateToken)
+            ?: return IdentityVerificationResult.Rejected("Access token is malformed or missing a valid subject claim.")
+        if (isExpired(claims, nowMs)) {
+            return IdentityVerificationResult.Rejected("Access token is expired.")
+        }
+        val verifiedSubject = claims.subject
+            ?: return IdentityVerificationResult.Rejected("Access token is missing a valid subject claim.")
+        val requestedUser = requestedParticipantUserId?.trim()?.takeIf { it.isNotEmpty() }
+        if (requestedUser != null && requestedUser != verifiedSubject) {
+            return IdentityVerificationResult.Rejected("Requested participant identity does not match the signed-in account.")
+        }
+        return IdentityVerificationResult.Verified(
+            subject = verifiedSubject,
+            accessToken = candidateToken
+        )
+    }
+
+    fun resolveStoredAccessToken(
+        authSessionAccessToken: String?,
+        liveShareAccessToken: String?,
+        activeRideCreds: NativeGroupRideCredentialStore.GroupRideCredentials?,
+        nowMs: Long = System.currentTimeMillis()
+    ): String? {
+        if (authSessionAccessToken != null) {
+            return authSessionAccessToken.takeIf {
+                extractVerifiedSubject(it, nowMs = nowMs, allowExpired = false) != null
+            }
+        }
+        if (liveShareAccessToken != null) {
+            return liveShareAccessToken.takeIf {
+                extractVerifiedSubject(it, nowMs = nowMs, allowExpired = false) != null
+            }
+        }
+        if (activeRideCreds != null) {
+            val tokenSub = extractVerifiedSubject(
+                activeRideCreds.accessToken,
+                nowMs = nowMs,
+                allowExpired = false
+            ) ?: return null
+            if (activeRideCreds.participantUserId != null && activeRideCreds.participantUserId != tokenSub) {
+                return null
+            }
+            return activeRideCreds.accessToken
+        }
+        return null
+    }
+
+    fun resolveStoredAuthenticatedUserId(
+        authSessionAccessToken: String?,
+        liveShareAccessToken: String?,
+        activeRideCreds: NativeGroupRideCredentialStore.GroupRideCredentials?,
+        nowMs: Long = System.currentTimeMillis()
+    ): String? {
+        val token = resolveStoredAccessToken(
+            authSessionAccessToken = authSessionAccessToken,
+            liveShareAccessToken = liveShareAccessToken,
+            activeRideCreds = activeRideCreds,
+            nowMs = nowMs
+        ) ?: return null
+        return extractVerifiedSubject(token, nowMs = nowMs, allowExpired = false)
+    }
+
+    fun resolveCredentialsForRide(
+        rideId: String,
+        expectedParticipantUserId: String? = null,
+        activeRideCreds: NativeGroupRideCredentialStore.GroupRideCredentials?,
+        liveShareCreds: NativeLiveShareCredentialStore.Credentials?,
+        nowMs: Long = System.currentTimeMillis()
+    ): NativeGroupRideCredentialStore.GroupRideCredentials? {
+        val cleanedRideId = rideId.trim()
+        if (cleanedRideId.isEmpty()) return null
+        val requiredUser = expectedParticipantUserId?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (activeRideCreds != null) {
+            val tokenSub = extractVerifiedSubject(
+                accessToken = activeRideCreds.accessToken,
+                nowMs = nowMs,
+                allowExpired = activeRideCreds.refreshToken.isNotBlank()
+            ) ?: return null
+            if (activeRideCreds.participantUserId != null && activeRideCreds.participantUserId != tokenSub) {
+                return null
+            }
+            if (requiredUser != null && tokenSub != requiredUser) {
+                return null
+            }
+            if (liveShareCreds != null) {
+                val liveSub = extractVerifiedSubject(
+                    accessToken = liveShareCreds.accessToken,
+                    nowMs = nowMs,
+                    allowExpired = true
+                )
+                if (liveSub != null && liveSub != tokenSub) {
+                    return null
+                }
+            }
+            return activeRideCreds.copy(
+                activeRideId = cleanedRideId,
+                participantUserId = tokenSub
+            )
+        }
+
+        val live = liveShareCreds ?: return null
+        val liveSub = extractVerifiedSubject(
+            accessToken = live.accessToken,
+            nowMs = nowMs,
+            allowExpired = live.refreshToken.isNotBlank()
+        ) ?: return null
+        if (requiredUser != null && liveSub != requiredUser) {
+            return null
+        }
+        return NativeGroupRideCredentialStore.GroupRideCredentials(
+            supabaseUrl = live.supabaseUrl,
+            publishableKey = live.publishableKey,
+            accessToken = live.accessToken,
+            refreshToken = live.refreshToken,
+            activeRideId = cleanedRideId,
+            participantUserId = liveSub
+        )
+    }
+
+    fun isTokenFreshnessAllowed(
+        currentAccessToken: String?,
+        incomingAccessToken: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val incomingClaims = extractVerifiedClaims(incomingAccessToken) ?: return false
+        if (isExpired(incomingClaims, nowMs)) return false
+        val currentClaims = extractVerifiedClaims(currentAccessToken) ?: return true
+        if (currentClaims.subject != incomingClaims.subject) return true
+        if (currentClaims.expiresAtMs != null && incomingClaims.expiresAtMs != null) {
+            if (incomingClaims.expiresAtMs < currentClaims.expiresAtMs) return false
+            if (incomingClaims.expiresAtMs > currentClaims.expiresAtMs) return true
+        }
+        if (currentClaims.issuedAtMs != null && incomingClaims.issuedAtMs != null) {
+            if (incomingClaims.issuedAtMs < currentClaims.issuedAtMs) return false
+            if (incomingClaims.issuedAtMs > currentClaims.issuedAtMs) return true
+        }
+        return true
+    }
+}
+
 internal object GroupRideCredentialStateMachine {
     enum class UpdateStatus {
         UPDATED,
@@ -105,7 +297,8 @@ internal object GroupRideCredentialStateMachine {
         supabaseUrl: String?,
         publishableKey: String?,
         accessToken: String,
-        refreshToken: String
+        refreshToken: String,
+        nowMs: Long = System.currentTimeMillis()
     ): UpdateResult {
         if (current == null || current.activeRideId.isBlank()) {
             return UpdateResult(UpdateStatus.IGNORED_NONE, null)
@@ -115,21 +308,34 @@ internal object GroupRideCredentialStateMachine {
         if (nextAccess.isBlank() || nextRefresh.isBlank()) {
             return UpdateResult(UpdateStatus.IGNORED_STALE, current)
         }
-        return when (LiveLocationSampleValidator.evaluateTokenUpdate(current.accessToken, nextAccess)) {
-            LiveLocationSampleValidator.TokenUpdateDecision.REJECT_STALE_OR_INVALID ->
-                UpdateResult(UpdateStatus.IGNORED_STALE, current)
-            LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_IDENTITY_CHANGED ->
-                UpdateResult(UpdateStatus.CLEARED_IDENTITY_CHANGED, null)
-            LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_SAME_IDENTITY -> {
-                val updated = current.copy(
-                    supabaseUrl = supabaseUrl?.trim()?.takeIf { it.isNotBlank() } ?: current.supabaseUrl,
-                    publishableKey = publishableKey?.trim()?.takeIf { it.isNotBlank() } ?: current.publishableKey,
-                    accessToken = nextAccess,
-                    refreshToken = nextRefresh
-                )
-                UpdateResult(UpdateStatus.UPDATED, updated)
-            }
+        val incomingSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+            accessToken = nextAccess,
+            nowMs = nowMs,
+            allowExpired = false
+        ) ?: return UpdateResult(UpdateStatus.IGNORED_STALE, current)
+
+        val currentTokenSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+            accessToken = current.accessToken,
+            nowMs = nowMs,
+            allowExpired = true
+        )
+        if (currentTokenSub == null ||
+            (current.participantUserId != null && current.participantUserId != currentTokenSub) ||
+            currentTokenSub != incomingSub
+        ) {
+            return UpdateResult(UpdateStatus.CLEARED_IDENTITY_CHANGED, null)
         }
+        if (!GroupRideIdentityVerifier.isTokenFreshnessAllowed(current.accessToken, nextAccess, nowMs)) {
+            return UpdateResult(UpdateStatus.IGNORED_STALE, current)
+        }
+        val updated = current.copy(
+            supabaseUrl = supabaseUrl?.trim()?.takeIf { it.isNotBlank() } ?: current.supabaseUrl,
+            publishableKey = publishableKey?.trim()?.takeIf { it.isNotBlank() } ?: current.publishableKey,
+            accessToken = nextAccess,
+            refreshToken = nextRefresh,
+            participantUserId = incomingSub
+        )
+        return UpdateResult(UpdateStatus.UPDATED, updated)
     }
 }
 
@@ -137,10 +343,14 @@ internal object GroupRideCredentialStateMachine {
  * Stores Supabase credentials + active Group Ride ID encrypted with an Android Keystore AES-GCM key
  * using synchronous `.commit()` so sticky process-death recovery and background ride-end checks can
  * verify remote ride status even while WebView is destroyed.
+ *
+ * Also stores a lightweight encrypted verified auth-session token (wiped on sign-out) so Group Ride
+ * history queries continue to enforce verified JWT identity even when no ride or live share is active.
  */
 internal object NativeGroupRideCredentialStore {
     private const val PREFS = "wayline_group_ride_secure"
     private const val ENTRY = "encrypted_payload"
+    private const val AUTH_SESSION_ENTRY = "encrypted_auth_session"
     private const val KEY_ALIAS = "wayline_group_ride_credentials_v1"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val SEP = ":"
@@ -157,6 +367,57 @@ internal object NativeGroupRideCredentialStore {
     )
 
     @Synchronized
+    fun saveAuthSession(
+        context: Context,
+        accessToken: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val nextAccess = accessToken.trim()
+        val incomingSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+            accessToken = nextAccess,
+            nowMs = nowMs,
+            allowExpired = false
+        ) ?: return false
+        val existingAccess = loadAuthSessionAccessToken(context)
+        val existingSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+            accessToken = existingAccess,
+            nowMs = nowMs,
+            allowExpired = true
+        )
+        if (existingSub == incomingSub &&
+            !GroupRideIdentityVerifier.isTokenFreshnessAllowed(existingAccess, nextAccess, nowMs)
+        ) {
+            return false
+        }
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val encrypted = cipher.doFinal(nextAccess.toByteArray(Charsets.UTF_8))
+        val encoded = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) +
+            SEP +
+            Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(AUTH_SESSION_ENTRY, encoded)
+            .commit()
+        return true
+    }
+
+    @Synchronized
+    fun loadAuthSessionAccessToken(context: Context): String? {
+        val encoded = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(AUTH_SESSION_ENTRY, null) ?: return null
+        return runCatching {
+            val splitIdx = encoded.indexOf(SEP)
+            if (splitIdx <= 0) return null
+            val iv = Base64.decode(encoded.substring(0, splitIdx), Base64.NO_WRAP)
+            val encrypted = Base64.decode(encoded.substring(splitIdx + 1), Base64.NO_WRAP)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(encrypted), Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    @Synchronized
     fun saveActiveRideAuth(
         context: Context,
         supabaseUrl: String,
@@ -166,17 +427,26 @@ internal object NativeGroupRideCredentialStore {
         activeRideId: String,
         participantUserId: String? = null,
         trackingSessionId: String? = null,
-        localRecordId: String? = null
-    ) {
-        val jwtSubject = LiveLocationSampleValidator.extractJwtClaims(accessToken)?.subject
-        val resolvedUserId = participantUserId?.trim()?.takeIf { it.isNotEmpty() } ?: jwtSubject
+        localRecordId: String? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val cleanedAccess = accessToken.trim()
+        val jwtSubject = GroupRideIdentityVerifier.extractVerifiedSubject(
+            accessToken = cleanedAccess,
+            nowMs = nowMs,
+            allowExpired = false
+        ) ?: return false
+        val requestedUser = participantUserId?.trim()?.takeIf { it.isNotEmpty() }
+        if (requestedUser != null && requestedUser != jwtSubject) {
+            return false
+        }
         val cleaned = GroupRideCredentials(
             supabaseUrl = supabaseUrl.trim(),
             publishableKey = publishableKey.trim(),
-            accessToken = accessToken.trim(),
+            accessToken = cleanedAccess,
             refreshToken = refreshToken.trim(),
             activeRideId = activeRideId.trim(),
-            participantUserId = resolvedUserId,
+            participantUserId = jwtSubject,
             trackingSessionId = trackingSessionId?.trim()?.takeIf { it.isNotEmpty() },
             localRecordId = localRecordId?.trim()?.takeIf { it.isNotEmpty() }
         )
@@ -186,7 +456,7 @@ internal object NativeGroupRideCredentialStore {
             cleaned.refreshToken.isBlank() ||
             cleaned.activeRideId.isBlank()
         ) {
-            return
+            return false
         }
         val plaintext = GroupRideCredentialCodec.encode(cleaned)
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -199,6 +469,8 @@ internal object NativeGroupRideCredentialStore {
             .edit()
             .putString(ENTRY, encoded)
             .commit()
+        saveAuthSession(context, cleaned.accessToken, nowMs = nowMs)
+        return true
     }
 
     @Synchronized
@@ -218,54 +490,44 @@ internal object NativeGroupRideCredentialStore {
     }
 
     @Synchronized
-    fun resolveAuthenticatedUserId(context: Context): String? {
-        val groupCreds = load(context)
-        if (groupCreds != null) {
-            return LiveLocationSampleValidator.extractJwtClaims(groupCreds.accessToken)?.subject
-                ?: groupCreds.participantUserId
-        }
-        val liveShareCreds = NativeLiveShareCredentialStore.load(context) ?: return null
-        return LiveLocationSampleValidator.extractJwtClaims(liveShareCreds.accessToken)?.subject
+    fun resolveVerifiedAccessToken(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis()
+    ): String? {
+        return GroupRideIdentityVerifier.resolveStoredAccessToken(
+            authSessionAccessToken = loadAuthSessionAccessToken(context),
+            liveShareAccessToken = NativeLiveShareCredentialStore.load(context)?.accessToken,
+            activeRideCreds = load(context),
+            nowMs = nowMs
+        )
+    }
+
+    @Synchronized
+    fun resolveAuthenticatedUserId(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis()
+    ): String? {
+        return GroupRideIdentityVerifier.resolveStoredAuthenticatedUserId(
+            authSessionAccessToken = loadAuthSessionAccessToken(context),
+            liveShareAccessToken = NativeLiveShareCredentialStore.load(context)?.accessToken,
+            activeRideCreds = load(context),
+            nowMs = nowMs
+        )
     }
 
     @Synchronized
     fun resolveForRide(
         context: Context,
         rideId: String,
-        expectedParticipantUserId: String? = null
+        expectedParticipantUserId: String? = null,
+        nowMs: Long = System.currentTimeMillis()
     ): GroupRideCredentials? {
-        val cleanedRideId = rideId.trim()
-        if (cleanedRideId.isEmpty()) return null
-        val requiredUser = expectedParticipantUserId?.trim()?.takeIf { it.isNotEmpty() }
-
-        val groupCreds = load(context)
-        if (groupCreds != null) {
-            val tokenSub = LiveLocationSampleValidator.extractJwtClaims(groupCreds.accessToken)?.subject
-                ?: groupCreds.participantUserId
-            if (requiredUser != null && tokenSub != requiredUser) {
-                return null
-            }
-            if (requiredUser != null && groupCreds.participantUserId != null && groupCreds.participantUserId != requiredUser) {
-                return null
-            }
-            return groupCreds.copy(
-                activeRideId = cleanedRideId,
-                participantUserId = groupCreds.participantUserId ?: tokenSub
-            )
-        }
-
-        val liveShareCreds = NativeLiveShareCredentialStore.load(context) ?: return null
-        val liveSub = LiveLocationSampleValidator.extractJwtClaims(liveShareCreds.accessToken)?.subject
-        if (requiredUser != null && liveSub != requiredUser) {
-            return null
-        }
-        return GroupRideCredentials(
-            supabaseUrl = liveShareCreds.supabaseUrl,
-            publishableKey = liveShareCreds.publishableKey,
-            accessToken = liveShareCreds.accessToken,
-            refreshToken = liveShareCreds.refreshToken,
-            activeRideId = cleanedRideId,
-            participantUserId = liveSub
+        return GroupRideIdentityVerifier.resolveCredentialsForRide(
+            rideId = rideId,
+            expectedParticipantUserId = expectedParticipantUserId,
+            activeRideCreds = load(context),
+            liveShareCreds = NativeLiveShareCredentialStore.load(context),
+            nowMs = nowMs
         )
     }
 
@@ -275,15 +537,33 @@ internal object NativeGroupRideCredentialStore {
         supabaseUrl: String?,
         publishableKey: String?,
         accessToken: String,
-        refreshToken: String
+        refreshToken: String,
+        nowMs: Long = System.currentTimeMillis()
     ): GroupRideCredentialStateMachine.UpdateResult {
+        val incomingSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+            accessToken = accessToken,
+            nowMs = nowMs,
+            allowExpired = false
+        )
+        if (incomingSub == null) {
+            return GroupRideCredentialStateMachine.UpdateResult(
+                GroupRideCredentialStateMachine.UpdateStatus.IGNORED_STALE,
+                load(context)
+            )
+        }
         val current = load(context)
+        val priorAuthSessionSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+            accessToken = loadAuthSessionAccessToken(context),
+            nowMs = nowMs,
+            allowExpired = true
+        )
         val result = GroupRideCredentialStateMachine.applyAuthUpdate(
             current = current,
             supabaseUrl = supabaseUrl,
             publishableKey = publishableKey,
             accessToken = accessToken,
-            refreshToken = refreshToken
+            refreshToken = refreshToken,
+            nowMs = nowMs
         )
         when (result.status) {
             GroupRideCredentialStateMachine.UpdateStatus.UPDATED -> {
@@ -297,13 +577,25 @@ internal object NativeGroupRideCredentialStore {
                         activeRideId = it.activeRideId,
                         participantUserId = it.participantUserId,
                         trackingSessionId = it.trackingSessionId,
-                        localRecordId = it.localRecordId
+                        localRecordId = it.localRecordId,
+                        nowMs = nowMs
                     )
                 }
             }
-            GroupRideCredentialStateMachine.UpdateStatus.CLEARED_IDENTITY_CHANGED -> clearAll(context)
-            GroupRideCredentialStateMachine.UpdateStatus.IGNORED_STALE,
-            GroupRideCredentialStateMachine.UpdateStatus.IGNORED_NONE -> Unit
+            GroupRideCredentialStateMachine.UpdateStatus.CLEARED_IDENTITY_CHANGED -> {
+                clearActiveRideCredentialsOnly(context)
+                saveAuthSession(context, accessToken, nowMs = nowMs)
+            }
+            GroupRideCredentialStateMachine.UpdateStatus.IGNORED_STALE -> Unit
+            GroupRideCredentialStateMachine.UpdateStatus.IGNORED_NONE -> {
+                saveAuthSession(context, accessToken, nowMs = nowMs)
+                if (priorAuthSessionSub != null && priorAuthSessionSub != incomingSub) {
+                    return GroupRideCredentialStateMachine.UpdateResult(
+                        GroupRideCredentialStateMachine.UpdateStatus.CLEARED_IDENTITY_CHANGED,
+                        null
+                    )
+                }
+            }
         }
         return result
     }
@@ -317,11 +609,26 @@ internal object NativeGroupRideCredentialStore {
             if (cleaned != null && current.activeRideId != cleaned) {
                 return
             }
+            val tokenSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+                current.accessToken,
+                allowExpired = true
+            )
             if (expectedUser != null && current.participantUserId != null && current.participantUserId != expectedUser) {
                 return
             }
+            if (expectedUser != null && tokenSub != null && tokenSub != expectedUser) {
+                return
+            }
         }
-        clearAll(context)
+        clearActiveRideCredentialsOnly(context)
+    }
+
+    @Synchronized
+    private fun clearActiveRideCredentialsOnly(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(ENTRY)
+            .commit()
     }
 
     @Synchronized
@@ -329,6 +636,7 @@ internal object NativeGroupRideCredentialStore {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .remove(ENTRY)
+            .remove(AUTH_SESSION_ENTRY)
             .commit()
     }
 

@@ -694,9 +694,18 @@ class WaylineLocationForegroundService : Service() {
         } else {
             null
         }
-        val participantUserId = intent.getStringExtra(EXTRA_GROUP_RIDE_PARTICIPANT_USER_ID)
+        val verifiedAuthUserId = NativeGroupRideCredentialStore.resolveAuthenticatedUserId(applicationContext)
+        val requestedParticipantUserId = intent.getStringExtra(EXTRA_GROUP_RIDE_PARTICIPANT_USER_ID)
             ?.trim()?.takeIf { it.isNotEmpty() }
-            ?: NativeGroupRideCredentialStore.resolveAuthenticatedUserId(applicationContext)
+        val participantUserId = if (verifiedAuthUserId == null ||
+            (requestedParticipantUserId != null && requestedParticipantUserId != verifiedAuthUserId)
+        ) {
+            Log.w(TAG, "Ignoring Group Ride metadata update without matching verified account identity.")
+            if (!isControllerActive()) stopSelfResult(startId)
+            return if (isControllerActive()) START_STICKY else START_NOT_STICKY
+        } else {
+            verifiedAuthUserId
+        }
         val update = GroupRideMetadataUpdate(
             name = intent.getStringExtra(EXTRA_GROUP_RIDE_NAME),
             groupUsername = intent.getStringExtra(EXTRA_GROUP_RIDE_USERNAME),
@@ -1022,7 +1031,7 @@ class WaylineLocationForegroundService : Service() {
                 },
                 onResumeRide = { record, outcome ->
                     val ownerId = record.participantUserId
-                    if (!allowResume || isDestroyed || ownerId.isNullOrBlank()) {
+                    if (!allowResume || isDestroyed || ownerId.isNullOrBlank() || ownerId != currentUserId) {
                         false
                     } else {
                         val resumeInput = NewGroupRideRecord(
@@ -1084,18 +1093,24 @@ class WaylineLocationForegroundService : Service() {
                 when (val outcome = groupRideStatusTransport.checkRideStatus(creds)) {
                     is GroupRideRemoteStatusOutcome.StillActive -> {
                         if (outcome.rotatedAccessToken != null && outcome.rotatedRefreshToken != null) {
-                            NativeGroupRideCredentialStore.syncAuthEnvelope(
-                                applicationContext,
-                                supabaseUrl = null,
-                                publishableKey = null,
+                            val rotatedSub = GroupRideIdentityVerifier.extractVerifiedSubject(
                                 accessToken = outcome.rotatedAccessToken,
-                                refreshToken = outcome.rotatedRefreshToken
+                                allowExpired = false
                             )
-                            NativeLiveShareCredentialStore.updateTokens(
-                                applicationContext,
-                                outcome.rotatedAccessToken,
-                                outcome.rotatedRefreshToken
-                            )
+                            if (rotatedSub == activeUserId) {
+                                NativeGroupRideCredentialStore.syncAuthEnvelope(
+                                    applicationContext,
+                                    supabaseUrl = null,
+                                    publishableKey = null,
+                                    accessToken = outcome.rotatedAccessToken,
+                                    refreshToken = outcome.rotatedRefreshToken
+                                )
+                                NativeLiveShareCredentialStore.updateTokens(
+                                    applicationContext,
+                                    outcome.rotatedAccessToken,
+                                    outcome.rotatedRefreshToken
+                                )
+                            }
                         }
                         if (outcome.name != null || outcome.participantCount > 0) {
                             controller.updateGroupRideRecordingMetadata(
@@ -1110,11 +1125,24 @@ class WaylineLocationForegroundService : Service() {
                     }
                     is GroupRideRemoteStatusOutcome.EndedOrRemoved -> {
                         if (outcome.rotatedAccessToken != null && outcome.rotatedRefreshToken != null) {
-                            NativeLiveShareCredentialStore.updateTokens(
-                                applicationContext,
-                                outcome.rotatedAccessToken,
-                                outcome.rotatedRefreshToken
+                            val rotatedSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+                                accessToken = outcome.rotatedAccessToken,
+                                allowExpired = false
                             )
+                            if (rotatedSub == activeUserId) {
+                                NativeGroupRideCredentialStore.syncAuthEnvelope(
+                                    applicationContext,
+                                    supabaseUrl = null,
+                                    publishableKey = null,
+                                    accessToken = outcome.rotatedAccessToken,
+                                    refreshToken = outcome.rotatedRefreshToken
+                                )
+                                NativeLiveShareCredentialStore.updateTokens(
+                                    applicationContext,
+                                    outcome.rotatedAccessToken,
+                                    outcome.rotatedRefreshToken
+                                )
+                            }
                         }
                         controller.stopGroupRideRecording(
                             rideId = activeRideId,

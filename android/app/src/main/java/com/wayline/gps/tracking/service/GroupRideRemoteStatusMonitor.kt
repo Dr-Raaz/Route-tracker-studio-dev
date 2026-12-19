@@ -218,6 +218,20 @@ internal class HttpUrlConnectionGroupRideStatusTransport(
             )
         }
 
+        val originalSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+            accessToken = credentials.accessToken,
+            allowExpired = credentials.refreshToken.isNotBlank()
+        ) ?: return GroupRideRemoteStatusOutcome.TransientFailure(
+            reason = "Missing or malformed JWT subject for Group Ride verification.",
+            retryable = false
+        )
+        if (credentials.participantUserId != null && credentials.participantUserId != originalSub) {
+            return GroupRideRemoteStatusOutcome.TransientFailure(
+                reason = "Group Ride credential identity mismatch.",
+                retryable = false
+            )
+        }
+
         var accessToken = credentials.accessToken
         var rotatedAccess: String? = null
         var rotatedRefresh: String? = null
@@ -232,6 +246,16 @@ internal class HttpUrlConnectionGroupRideStatusTransport(
         if (response.httpStatus == 401 && credentials.refreshToken.isNotBlank()) {
             when (val refresh = refreshTransport.refreshSessionTokens(url, credentials.publishableKey, credentials.refreshToken)) {
                 is TokenRefreshOutcome.Success -> {
+                    val refreshedSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+                        accessToken = refresh.accessToken,
+                        allowExpired = false
+                    )
+                    if (refreshedSub == null || refreshedSub != originalSub) {
+                        return GroupRideRemoteStatusOutcome.TransientFailure(
+                            reason = "Refreshed token identity did not match Group Ride account.",
+                            retryable = false
+                        )
+                    }
                     accessToken = refresh.accessToken
                     rotatedAccess = refresh.accessToken
                     rotatedRefresh = refresh.refreshToken
@@ -257,7 +281,19 @@ internal class HttpUrlConnectionGroupRideStatusTransport(
             }
         }
 
-        val callerUserId = LiveLocationSampleValidator.extractJwtClaims(accessToken)?.subject
+        val callerUserId = GroupRideIdentityVerifier.extractVerifiedSubject(
+            accessToken = accessToken,
+            allowExpired = false
+        ) ?: return GroupRideRemoteStatusOutcome.TransientFailure(
+            reason = "Unable to verify caller identity from access token.",
+            retryable = false
+        )
+        if (callerUserId != originalSub) {
+            return GroupRideRemoteStatusOutcome.TransientFailure(
+                reason = "Access token identity does not match Group Ride owner.",
+                retryable = false
+            )
+        }
         return GroupRideRemoteStatusParser.classifyResponse(
             rideId = credentials.activeRideId,
             httpStatus = response.httpStatus,
@@ -364,9 +400,16 @@ internal class GroupRideRecoveryCoordinator(
                 pendingRetry.add(record.rideId)
                 continue
             }
-            val tokenSub = LiveLocationSampleValidator.extractJwtClaims(credentials.accessToken)?.subject
-            if (tokenSub != null && tokenSub != ownerUserId) {
-                // Never verify or finalize a user's ride record with a different account's token.
+            val tokenSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+                accessToken = credentials.accessToken,
+                nowMs = clockMs(),
+                allowExpired = credentials.refreshToken.isNotBlank()
+            )
+            if (tokenSub == null ||
+                tokenSub != ownerUserId ||
+                (credentials.participantUserId != null && credentials.participantUserId != ownerUserId)
+            ) {
+                // Never verify or finalize a user's ride record without an exact verified JWT subject match.
                 pendingRetry.add(record.rideId)
                 continue
             }

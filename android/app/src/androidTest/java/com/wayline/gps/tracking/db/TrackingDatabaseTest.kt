@@ -51,9 +51,20 @@ class TrackingDatabaseTest {
     }
 
     @Test
-    fun schemaExportCreatesValidVersion1Database() {
+    fun schemaExportCreatesValidVersion3Database() {
+        assertEquals(3, TrackingDatabase.SCHEMA_VERSION)
         val db = migrationTestHelper.createDatabase("migration-validation.db", TrackingDatabase.SCHEMA_VERSION)
-        assertEquals(TrackingDatabase.SCHEMA_VERSION, db.version)
+        assertEquals(3, db.version)
+        val tables = HashSet<String>()
+        db.query("SELECT name FROM sqlite_master WHERE type = 'table'").use { cursor ->
+            while (cursor.moveToNext()) {
+                tables.add(cursor.getString(0))
+            }
+        }
+        assertTrue(tables.contains("tracking_sessions"))
+        assertTrue(tables.contains("gps_samples"))
+        assertTrue(tables.contains("group_ride_records"))
+        assertTrue(tables.contains("group_ride_samples"))
         db.close()
     }
 
