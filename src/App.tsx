@@ -540,6 +540,7 @@ export default function App() {
             groupRide.clearError();
             groupRide.selectRide(ride.id);
             if (ride.status === 'active') {
+              groupRide.enterTrackingExperience(ride.id);
               setGroupRideLiveOrigin('group-ride');
               setActiveRoute('group-ride-live');
             } else {
@@ -587,6 +588,7 @@ export default function App() {
             groupRide.selectRide(rideId);
             const matched = groupRide.activeRides.find((r) => r.id === rideId);
             if (matched?.status === 'active') {
+              groupRide.enterTrackingExperience(matched.id);
               setGroupRideLiveOrigin('group-ride');
               setActiveRoute('group-ride-live');
             } else {
@@ -624,6 +626,7 @@ export default function App() {
             if (ride.status === 'lobby') {
               await groupRide.startRide(ride.id);
             }
+            groupRide.enterTrackingExperience(ride.id);
             setGroupRideLiveOrigin('group-ride-lobby');
             setActiveRoute('group-ride-live');
           }}
@@ -644,19 +647,28 @@ export default function App() {
             theme={settings.theme}
             localRecordingActive={groupRide.localRecordingRideId === groupRide.selectedRide.id}
             recordingError={groupRide.recordingError}
+            trackingStatus={groupRide.trackingStatus}
+            onRequestLocationPermission={() => {
+              void groupRide.requestLocationPermissionAndRetry();
+            }}
             onRetryRecording={() => {
               void groupRide.retryLocalRecording();
             }}
-            onBack={() => setActiveRoute(groupRideLiveOrigin)}
+            onBack={() => {
+              groupRide.enterTrackingExperience(null);
+              setActiveRoute(groupRideLiveOrigin);
+            }}
             onEndRide={async () => {
               const ride = groupRide.selectedRide;
               if (!ride) return;
+              groupRide.enterTrackingExperience(null);
               await groupRide.endRide(ride.id);
               setActiveRoute('group-ride');
             }}
             onLeaveRide={async () => {
               const ride = groupRide.selectedRide;
               if (!ride) return;
+              groupRide.enterTrackingExperience(null);
               await groupRide.leaveRide(ride.id);
               setActiveRoute('group-ride');
             }}

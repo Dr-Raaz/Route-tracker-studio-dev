@@ -53,6 +53,11 @@ internal class RoomGroupRideLocalStore(
                     recordDao.insertRecord(entity)
                     return@withTransaction entity.toDomain()
                 }
+                if (existing.status == GroupRideLocalStatus.COMPLETED.wireValue) {
+                    throw SessionConflictException(
+                        "Group Ride '${input.rideId.trim()}' has already completed and cannot be resumed."
+                    )
+                }
                 val updated = existing.copy(
                     name = input.name.trim(),
                     groupUsername = input.groupUsername?.trim()?.takeIf { it.isNotEmpty() } ?: existing.groupUsername,

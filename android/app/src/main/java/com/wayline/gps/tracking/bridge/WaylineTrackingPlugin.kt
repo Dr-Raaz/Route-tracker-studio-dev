@@ -669,6 +669,11 @@ open class WaylineTrackingPlugin : Plugin() {
                     putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
                 }
                 notifiedService = runCatching { appContext.startService(serviceIntent) }.isSuccess
+                val stopGroupRideIntent = android.content.Intent(appContext, WaylineLocationForegroundService::class.java).apply {
+                    action = WaylineLocationForegroundService.ACTION_STOP_GROUP_RIDE_RECORDING
+                    putExtra(WaylineLocationForegroundService.EXTRA_FROM_PLUGIN, true)
+                }
+                runCatching { appContext.startService(stopGroupRideIntent) }
             }
             if (!notifiedService) {
                 val hasPerm = AndroidLocationPermissionChecker(appContext).hasLocationPermission()
@@ -1073,6 +1078,7 @@ open class WaylineTrackingPlugin : Plugin() {
     fun stopGroupRideRecording(call: PluginCall) {
         val appContext = context.applicationContext
         val rideId = call.getString("rideId")?.trim()?.takeIf { it.isNotEmpty() }
+        val endedAtMs = call.getDouble("endedAtMs")?.toLong()?.takeIf { it > 0L }
         NativeGroupRideCredentialStore.clearRide(appContext, rideId)
         var notifiedService = false
         if (WaylineLocationForegroundService.isServiceStartingOrRunning) {
@@ -1082,6 +1088,9 @@ open class WaylineTrackingPlugin : Plugin() {
                 if (rideId != null) {
                     putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_ID, rideId)
                 }
+                if (endedAtMs != null) {
+                    putExtra(WaylineLocationForegroundService.EXTRA_GROUP_RIDE_ENDED_AT_MS, endedAtMs)
+                }
             }
             notifiedService = runCatching { appContext.startService(serviceIntent) }.isSuccess
         }
@@ -1089,10 +1098,36 @@ open class WaylineTrackingPlugin : Plugin() {
             val scope = pluginIoScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO).also { pluginIoScope = it }
             val repo = getGroupRideRepository()
             scope.launch {
-                runCatching { repo.finalizeRecord(rideId) }
+                runCatching {
+                    if (endedAtMs != null) {
+                        repo.finalizeRecord(rideId, endedAt = endedAtMs)
+                    } else {
+                        repo.finalizeRecord(rideId)
+                    }
+                }
             }
         }
         call.resolve(JSObject().put("stopped", true))
+    }
+
+    @PluginMethod
+    fun getGroupRideRecordingStatus(call: PluginCall) {
+        val appContext = context.applicationContext
+        val hasPerm = AndroidLocationPermissionChecker(appContext).hasLocationPermission()
+        val settingsEnabled = AndroidLocationSettingsInspector(appContext).isLocationEnabled()
+        val snapshot = com.wayline.gps.tracking.service.GroupRideRecordingStateRegistry.shared.current()
+        val effectivePhase = when {
+            !hasPerm -> com.wayline.gps.tracking.service.GroupRideRecordingStatusSnapshot.PHASE_PERMISSION_MISSING
+            !settingsEnabled && snapshot.activeRideId != null ->
+                com.wayline.gps.tracking.service.GroupRideRecordingStatusSnapshot.PHASE_LOCATION_DISABLED
+            else -> snapshot.phase
+        }
+        val effectiveSnapshot = snapshot.copy(
+            phase = effectivePhase,
+            locationServicesEnabled = settingsEnabled,
+            isLocationAvailable = hasPerm && settingsEnabled && snapshot.isLocationAvailable
+        )
+        call.resolve(WaylineTrackingJsonAdapter.mapToJSObject(effectiveSnapshot.toWireMap()))
     }
 
     @PluginMethod

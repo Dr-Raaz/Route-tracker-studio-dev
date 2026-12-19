@@ -30,6 +30,10 @@ import {
   resolveLobbyCapacitySummary,
 } from './groupRideLogic';
 import { GroupRideTransportIcon } from './GroupRideTransportIcon';
+import {
+  INITIAL_GROUP_RIDE_TRACKING_STATUS,
+  type GroupRideTrackingStatus,
+} from './groupRideRecordingSync';
 
 setWorkerUrl(maplibreWorkerUrl);
 
@@ -41,6 +45,8 @@ interface GroupRideMapScreenProps {
   theme: ThemeMode;
   localRecordingActive?: boolean;
   recordingError?: string | null;
+  trackingStatus?: GroupRideTrackingStatus;
+  onRequestLocationPermission?: () => void;
   onRetryRecording?: () => void;
   onBack: () => void;
   onEndRide: () => Promise<void> | void;
@@ -85,6 +91,8 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
   theme,
   localRecordingActive = false,
   recordingError = null,
+  trackingStatus = INITIAL_GROUP_RIDE_TRACKING_STATUS,
+  onRequestLocationPermission,
   onRetryRecording,
   onBack,
   onEndRide,
@@ -115,6 +123,91 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
   const transport = getTransportCategoryOption(ride.transportCategory);
   const selectedParticipant: GroupRideParticipant | null =
     visibleParticipants.find((p) => p.userId === selectedParticipantId) ?? null;
+
+  const effectivePhase =
+    trackingStatus.phase === 'idle' && localRecordingActive
+      ? 'acquiring'
+      : trackingStatus.phase;
+
+  const statusPresentation = (() => {
+    switch (effectivePhase) {
+      case 'active':
+        return {
+          badgeLabel: 'GPS active',
+          badgeClass:
+            'text-emerald-800 dark:text-emerald-200 bg-emerald-50/90 dark:bg-emerald-950/60 border-emerald-200/80 dark:border-emerald-800/60',
+          title: 'Recording ride locally',
+          description:
+            trackingStatus.sampleCount > 0
+              ? `${trackingStatus.sampleCount} GPS ${trackingStatus.sampleCount === 1 ? 'point' : 'points'} saved on this device, separate from solo Journeys.`
+              : 'GPS signal active. Saving points locally on this device, separate from solo Journeys.',
+        };
+      case 'signal_unavailable':
+        return {
+          badgeLabel: 'GPS unavailable',
+          badgeClass:
+            'text-amber-800 dark:text-amber-200 bg-amber-50/90 dark:bg-amber-950/60 border-amber-200/80 dark:border-amber-800/60 w3d-status-warning',
+          title: 'GPS signal unavailable',
+          description:
+            trackingStatus.lastError ||
+            'Waiting for GPS signal to recover. Already saved points remain safe on this device.',
+        };
+      case 'permission_missing':
+        return {
+          badgeLabel: 'Permission needed',
+          badgeClass:
+            'text-rose-800 dark:text-rose-200 bg-rose-50/90 dark:bg-rose-950/60 border-rose-200/80 dark:border-rose-800/60',
+          title: 'Location permission required',
+          description:
+            trackingStatus.lastError ||
+            'Grant location permission so ChaTrack can record GPS points for this Group Ride locally.',
+        };
+      case 'location_disabled':
+        return {
+          badgeLabel: 'Location off',
+          badgeClass:
+            'text-amber-800 dark:text-amber-200 bg-amber-50/90 dark:bg-amber-950/60 border-amber-200/80 dark:border-amber-800/60 w3d-status-warning',
+          title: 'Device location is off',
+          description:
+            trackingStatus.lastError ||
+            'Turn on device Location services to record GPS points for this Group Ride.',
+        };
+      case 'error':
+        return {
+          badgeLabel: 'Recording error',
+          badgeClass:
+            'text-rose-800 dark:text-rose-200 bg-rose-50/90 dark:bg-rose-950/60 border-rose-200/80 dark:border-rose-800/60',
+          title: 'Local recording interrupted',
+          description:
+            recordingError ||
+            trackingStatus.lastError ||
+            'Group Ride GPS recording stopped unexpectedly. Tap Retry to resume.',
+        };
+      case 'stopped':
+        return {
+          badgeLabel: 'Stopped',
+          badgeClass:
+            'text-slate-700 dark:text-slate-200 bg-slate-100/90 dark:bg-slate-800/80 border-slate-200/80 dark:border-slate-700',
+          title: 'Local recording stopped',
+          description:
+            trackingStatus.sampleCount > 0
+              ? `Saved ${trackingStatus.sampleCount} GPS ${trackingStatus.sampleCount === 1 ? 'point' : 'points'} locally on this device.`
+              : 'Group Ride tracking is currently stopped.',
+        };
+      case 'acquiring':
+      case 'idle':
+      default:
+        return {
+          badgeLabel: 'GPS waiting',
+          badgeClass:
+            'text-amber-800 dark:text-amber-200 bg-amber-50/90 dark:bg-amber-950/60 border-amber-200/80 dark:border-amber-800/60 w3d-status-warning',
+          title: 'Waiting for live GPS & group sync',
+          description: localRecordingActive
+            ? 'Local recording is armed and will save points as soon as a GPS fix arrives.'
+            : 'Ride membership is active. Local GPS recording starts once location tracking confirms.',
+        };
+    }
+  })();
 
   useAndroidBackHandler(() => {
     if (participantsOpen) {
@@ -285,11 +378,11 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
         </div>
 
         <div
-          className="shrink-0 flex items-center gap-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-200 px-2.5 py-1.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/60 border border-amber-200/80 dark:border-amber-800/60 w3d-status-warning"
+          className={`shrink-0 flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1.5 rounded-xl border ${statusPresentation.badgeClass}`}
           data-testid="group-ride-gps-connection-status"
         >
           <Radio className="w-3.5 h-3.5 shrink-0" />
-          <span className="whitespace-nowrap">GPS waiting</span>
+          <span className="whitespace-nowrap">{statusPresentation.badgeLabel}</span>
         </div>
       </header>
 
@@ -309,12 +402,12 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
             data-testid="group-ride-waiting-state"
           >
             <p className="font-semibold text-slate-900 dark:text-white">
-              Waiting for live GPS &amp; group sync
+              {statusPresentation.title}
             </p>
             <p className="w3d-muted mt-0.5 leading-relaxed text-slate-600 dark:text-slate-400">
-              Ride membership and lifecycle are active. Live GPS rider positions and convoy markers activate once native Group Ride telemetry connects.
+              {statusPresentation.description}
             </p>
-            {localRecordingActive && (
+            {localRecordingActive && effectivePhase !== 'active' && effectivePhase !== 'permission_missing' && effectivePhase !== 'location_disabled' && effectivePhase !== 'error' && (
               <p
                 className="mt-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
                 data-testid="group-ride-local-recording-status"
@@ -322,23 +415,35 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
                 Saving ride locally on this device (separate from solo Journeys)
               </p>
             )}
-            {!localRecordingActive && recordingError && (
+            {effectivePhase === 'permission_missing' && onRequestLocationPermission && (
+              <div className="mt-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onRequestLocationPermission}
+                  className="min-h-[34px] px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold"
+                  data-testid="group-ride-request-location-permission-btn"
+                >
+                  Enable Location
+                </button>
+              </div>
+            )}
+            {(effectivePhase === 'location_disabled' || (!localRecordingActive && recordingError && effectivePhase !== 'permission_missing')) && onRetryRecording && (
               <div
                 className="mt-2 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50/90 dark:bg-rose-950/60 p-2 flex items-center justify-between gap-2 text-[11px] text-rose-800 dark:text-rose-200"
                 role="alert"
                 data-testid="group-ride-local-recording-error"
               >
-                <span className="min-w-0 flex-1">{recordingError}</span>
-                {onRetryRecording && (
-                  <button
-                    type="button"
-                    onClick={onRetryRecording}
-                    className="shrink-0 min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold"
-                    data-testid="group-ride-local-recording-retry-btn"
-                  >
-                    Retry
-                  </button>
-                )}
+                <span className="min-w-0 flex-1">
+                  {recordingError || trackingStatus.lastError || 'Tap Retry once Location is enabled.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={onRetryRecording}
+                  className="shrink-0 min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold"
+                  data-testid="group-ride-local-recording-retry-btn"
+                >
+                  Retry
+                </button>
               </div>
             )}
           </div>

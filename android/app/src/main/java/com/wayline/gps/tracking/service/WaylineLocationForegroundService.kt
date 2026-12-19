@@ -101,7 +101,8 @@ class WaylineLocationForegroundService : Service() {
         class StopGroupRideRecording(
             startId: Int,
             val seq: Long,
-            val rideId: String?
+            val rideId: String?,
+            val endedAtMs: Long? = null
         ) : QueuedCommand(startId)
 
         class ReconcileGroupRideRecording(startId: Int) : QueuedCommand(startId)
@@ -227,6 +228,23 @@ class WaylineLocationForegroundService : Service() {
                 currentGroupRideSampleCount = sampleCount
                 currentGroupRideLocationAvailable = isLocationAvailable
                 updateUnifiedNotification()
+            },
+            onGroupRideEngineTerminated = { error ->
+                Log.w(TAG, "Native Group Ride recording terminated cleanly: ${error.message}", error.cause)
+                runOnMainThread {
+                    if (isDestroyed) return@runOnMainThread
+                    groupRideMonitorJob?.cancel()
+                    groupRideMonitorJob = null
+                    currentGroupRideName = null
+                    currentGroupRideSampleCount = 0
+                    currentGroupRideLocationAvailable = error !is LocationEngineError.PermissionDenied
+                    maybeUnregisterConnectivityCallback()
+                    if (!isControllerActive()) {
+                        detachForegroundAndStop(stopSelfImmediately = true)
+                    } else {
+                        updateUnifiedNotification()
+                    }
+                }
             }
         )
 
@@ -689,8 +707,13 @@ class WaylineLocationForegroundService : Service() {
 
     private fun handleStopGroupRideRecording(intent: Intent, startId: Int): Int {
         val rideId = intent.getStringExtra(EXTRA_GROUP_RIDE_ID)?.trim()?.takeIf { it.isNotEmpty() }
+        val endedAtMs = if (intent.hasExtra(EXTRA_GROUP_RIDE_ENDED_AT_MS)) {
+            intent.getLongExtra(EXTRA_GROUP_RIDE_ENDED_AT_MS, 0L).takeIf { it > 0L }
+        } else {
+            null
+        }
         val seq = commandCoordinator.registerStopCommand()
-        commandChannel.trySend(QueuedCommand.StopGroupRideRecording(startId, seq, rideId))
+        commandChannel.trySend(QueuedCommand.StopGroupRideRecording(startId, seq, rideId, endedAtMs))
         return if (shouldStayStickyAfterCommand()) START_STICKY else START_NOT_STICKY
     }
 
@@ -746,7 +769,11 @@ class WaylineLocationForegroundService : Service() {
             groupRideMonitorJob?.cancel()
             groupRideMonitorJob = null
             pendingGroupRideRecovery = false
-            controller.stopGroupRideRecording(cmd.rideId, GroupRideLocalStatus.COMPLETED)
+            controller.stopGroupRideRecording(
+                rideId = cmd.rideId,
+                targetStatus = GroupRideLocalStatus.COMPLETED,
+                endedAtMs = cmd.endedAtMs
+            )
             NativeGroupRideCredentialStore.clearRide(applicationContext, cmd.rideId)
             currentGroupRideName = null
             currentGroupRideSampleCount = 0
@@ -1592,6 +1619,7 @@ class WaylineLocationForegroundService : Service() {
         const val EXTRA_GROUP_RIDE_PARTICIPANT_COUNT = "com.wayline.gps.tracking.extra.GROUP_RIDE_PARTICIPANT_COUNT"
         const val EXTRA_GROUP_RIDE_PARTICIPANT_NAMES_JSON = "com.wayline.gps.tracking.extra.GROUP_RIDE_PARTICIPANT_NAMES_JSON"
         const val EXTRA_GROUP_RIDE_CREATED_AT_MS = "com.wayline.gps.tracking.extra.GROUP_RIDE_CREATED_AT_MS"
+        const val EXTRA_GROUP_RIDE_ENDED_AT_MS = "com.wayline.gps.tracking.extra.GROUP_RIDE_ENDED_AT_MS"
         const val EXTRA_GROUP_RIDE_START_TOKEN = "com.wayline.gps.tracking.extra.GROUP_RIDE_START_TOKEN"
 
         internal fun parseGroupRideStartFromIntent(intent: Intent): NewGroupRideRecord? {

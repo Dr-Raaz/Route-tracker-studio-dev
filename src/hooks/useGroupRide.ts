@@ -15,7 +15,13 @@ import type {
   MyGroupRideRequestItem,
 } from '../features/groupRide/groupRideTypes';
 import { isUserLeader } from '../features/groupRide/groupRideLogic';
-import { createGroupRideRecordingSyncController } from '../features/groupRide/groupRideRecordingSync';
+import {
+  createGroupRideRecordingSyncController,
+  classifyGeolocationError,
+  INITIAL_GROUP_RIDE_TRACKING_STATUS,
+  type GroupRideTrackingStatus,
+} from '../features/groupRide/groupRideRecordingSync';
+import { WaylineTracking } from '../services/gps/WaylineTrackingPlugin';
 import {
   checkGroupUsernameAvailability as checkGroupUsernameAvailabilityRpc,
   createGroupRide as createGroupRideRpc,
@@ -74,12 +80,15 @@ export interface GroupRideController {
   localRideRecords: GroupRideLocalRecord[];
   localRecordingRideId: string | null;
   recordingError: string | null;
+  trackingStatus: GroupRideTrackingStatus;
   isLoadingRides: boolean;
   isLoadingLobbyDetails: boolean;
   isSubmitting: boolean;
   busyActionKey: string | null;
   error: string | null;
   selectRide: (rideId: string | null) => void;
+  enterTrackingExperience: (rideId: string | null) => void;
+  requestLocationPermissionAndRetry: () => Promise<void>;
   reconcile: () => void;
   refreshLocalHistory: () => Promise<void>;
   retryLocalRecording: () => Promise<void>;
@@ -135,8 +144,14 @@ export function useGroupRide(auth: AuthState): GroupRideController {
   const [myJoinRequests, setMyJoinRequests] = useState<MyGroupRideRequestItem[]>([]);
   const [myInvitations, setMyInvitations] = useState<MyGroupRideInvitationItem[]>([]);
   const [localRideRecords, setLocalRideRecords] = useState<GroupRideLocalRecord[]>([]);
+  const [localHistoryLoaded, setLocalHistoryLoaded] = useState(false);
   const [localRecordingRideId, setLocalRecordingRideId] = useState<string | null>(null);
   const [recordingError, setRecordingError] = useState<string | null>(null);
+  const [trackingExperienceRideId, setTrackingExperienceRideId] = useState<string | null>(null);
+  const [trackingStatus, setTrackingStatus] = useState<GroupRideTrackingStatus>(
+    INITIAL_GROUP_RIDE_TRACKING_STATUS
+  );
+  const [geoRetryNonce, setGeoRetryNonce] = useState(0);
 
   const [isLoadingRides, setIsLoadingRides] = useState(false);
   const [isLoadingLobbyDetails, setIsLoadingLobbyDetails] = useState(false);
@@ -157,6 +172,8 @@ export function useGroupRide(auth: AuthState): GroupRideController {
       setLocalRideRecords(records);
     } catch (err) {
       console.warn('[group-ride] Failed to load local ride history.', err);
+    } finally {
+      setLocalHistoryLoaded(true);
     }
   }, []);
 
@@ -265,6 +282,8 @@ export function useGroupRide(auth: AuthState): GroupRideController {
       setMyInvitations([]);
       setError(null);
       setRecordingError(null);
+      setTrackingExperienceRideId(null);
+      setTrackingStatus(INITIAL_GROUP_RIDE_TRACKING_STATUS);
       setBusyActionKey(null);
       return;
     }
@@ -298,28 +317,78 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     [activeRides]
   );
 
+  const hasExistingLocalRecordingForLiveRide = useMemo(() => {
+    if (!liveActiveRide) return false;
+    return localRideRecords.some(
+      (r) => r.rideId === liveActiveRide.id && r.status === 'recording'
+    );
+  }, [localRideRecords, liveActiveRide?.id]);
+
+  const enterTrackingExperience = useCallback((rideId: string | null) => {
+    setTrackingExperienceRideId(rideId);
+  }, []);
+
   const runRecordingSync = useCallback(
-    async (ride: GroupRideSession | null, forceRetry = false) => {
+    async (
+      ride: GroupRideSession | null,
+      forceRetry = false,
+      shouldStartNew = false,
+      hasExistingLocalRecording = false
+    ) => {
       const nativeAuth = ride && userId ? await readNativeAuthCredentials() : null;
       const outcome = await recordingSyncRef.current.sync({
         liveActiveRide: ride,
         userId,
         auth: nativeAuth,
         forceRetry,
+        shouldStartNew,
+        hasExistingLocalRecording,
       });
       setLocalRecordingRideId(outcome.activeRecordingId);
       setRecordingError(outcome.recordingError);
+      if (outcome.recordingError && !outcome.isRecordingActive) {
+        const lower = outcome.recordingError.toLowerCase();
+        const errorPhase = lower.includes('permission')
+          ? 'permission_missing'
+          : lower.includes('location service') || lower.includes('turn on device location')
+            ? 'location_disabled'
+            : 'error';
+        setTrackingStatus((prev) => ({
+          ...prev,
+          phase: errorPhase,
+          isLocationAvailable: errorPhase !== 'permission_missing' && errorPhase !== 'location_disabled',
+          locationServicesEnabled: errorPhase !== 'location_disabled',
+          lastError: outcome.recordingError,
+        }));
+      } else if (outcome.startedNow) {
+        setTrackingStatus((prev) => ({
+          ...prev,
+          phase: prev.sampleCount > 0 ? 'active' : 'acquiring',
+          lastError: null,
+        }));
+      } else if (!ride) {
+        setTrackingStatus(INITIAL_GROUP_RIDE_TRACKING_STATUS);
+      }
       return outcome;
     },
     [userId]
   );
 
   useEffect(() => {
+    if (!localHistoryLoaded) return;
     let cancelled = false;
     let watchId: number | null = null;
 
+    const shouldStartNew =
+      Boolean(liveActiveRide && trackingExperienceRideId === liveActiveRide.id);
+
     const syncLocalRecording = async () => {
-      const outcome = await runRecordingSync(liveActiveRide, false);
+      const outcome = await runRecordingSync(
+        liveActiveRide,
+        false,
+        shouldStartNew,
+        hasExistingLocalRecordingForLiveRide
+      );
       if (cancelled) return;
 
       if (outcome.startedNow || !liveActiveRide) {
@@ -332,10 +401,28 @@ export function useGroupRide(auth: AuthState): GroupRideController {
         !cancelled &&
         liveActiveRide &&
         outcome.isRecordingActive &&
-        !Capacitor.isNativePlatform() &&
-        typeof navigator !== 'undefined' &&
-        navigator.geolocation
+        !Capacitor.isNativePlatform()
       ) {
+        if (typeof navigator === 'undefined' || !navigator.geolocation) {
+          setTrackingStatus((prev) => ({
+            ...prev,
+            phase: 'location_disabled',
+            isLocationAvailable: false,
+            locationServicesEnabled: false,
+            lastError: 'Location services are unavailable in this browser.',
+          }));
+          return;
+        }
+        setTrackingStatus((prev) =>
+          prev.phase === 'active'
+            ? prev
+            : {
+                ...prev,
+                phase: 'acquiring',
+                locationServicesEnabled: true,
+                lastError: null,
+              }
+        );
         watchId = navigator.geolocation.watchPosition(
           (pos) => {
             if (
@@ -344,11 +431,12 @@ export function useGroupRide(auth: AuthState): GroupRideController {
             ) {
               return;
             }
+            const fixTs = pos.timestamp || Date.now();
             void groupRideLocalHistoryStore
               .appendTrackPoint(liveActiveRide.id, {
                 latitude: pos.coords.latitude,
                 longitude: pos.coords.longitude,
-                timestampMs: pos.timestamp || Date.now(),
+                timestampMs: fixTs,
                 accuracyMeters: Number.isFinite(pos.coords.accuracy)
                   ? pos.coords.accuracy
                   : null,
@@ -361,12 +449,40 @@ export function useGroupRide(auth: AuthState): GroupRideController {
                     ? pos.coords.heading
                     : null,
               })
-              .then(() => {
-                if (!cancelled) void refreshLocalHistory();
+              .then(async () => {
+                if (cancelled) return;
+                const updated = await groupRideLocalHistoryStore.getRecord(liveActiveRide.id);
+                if (!cancelled) {
+                  setTrackingStatus({
+                    phase: 'active',
+                    sampleCount: updated?.sampleCount ?? 0,
+                    lastSampleTimestampMs: fixTs,
+                    isLocationAvailable: true,
+                    locationServicesEnabled: true,
+                    lastError: null,
+                  });
+                  void refreshLocalHistory();
+                }
               })
-              .catch(() => undefined);
+              .catch(() => {
+                if (!cancelled) {
+                  setTrackingStatus((prev) => ({
+                    ...prev,
+                    lastError: 'Could not save the latest GPS point locally.',
+                  }));
+                }
+              });
           },
-          () => undefined,
+          (geoErr) => {
+            if (cancelled) return;
+            const classified = classifyGeolocationError(geoErr);
+            setTrackingStatus((prev) => ({
+              ...prev,
+              phase: classified.phase,
+              isLocationAvailable: classified.isLocationAvailable,
+              lastError: classified.message,
+            }));
+          },
           { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
         );
       }
@@ -385,6 +501,7 @@ export function useGroupRide(auth: AuthState): GroupRideController {
       }
     };
   }, [
+    localHistoryLoaded,
     liveActiveRide?.id,
     liveActiveRide?.name,
     liveActiveRide?.groupUsername,
@@ -393,22 +510,110 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     liveActiveRide?.leaderUserId,
     liveActiveRide?.sweepUserId,
     liveActiveRide?.participants.length,
+    trackingExperienceRideId,
+    hasExistingLocalRecordingForLiveRide,
+    geoRetryNonce,
     userId,
     runRecordingSync,
     refreshLocalHistory,
   ]);
 
+  // On Android native, poll lightweight recording status for honest UI display only.
+  // Background GPS recording itself runs exclusively in Kotlin WaylineLocationForegroundService.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return;
+    if (!trackingExperienceRideId && !localRecordingRideId) return;
+
+    let cancelled = false;
+    const poll = async () => {
+      const snapshot = await groupRideLocalHistoryStore.getRecordingStatus();
+      if (cancelled || !snapshot) return;
+      const matchingRideId = trackingExperienceRideId ?? localRecordingRideId;
+      if (snapshot.activeRideId && matchingRideId && snapshot.activeRideId !== matchingRideId) {
+        return;
+      }
+      setTrackingStatus({
+        phase: snapshot.phase,
+        sampleCount: snapshot.sampleCount,
+        lastSampleTimestampMs: snapshot.lastSampleTimestampMs,
+        isLocationAvailable: snapshot.isLocationAvailable,
+        locationServicesEnabled: snapshot.locationServicesEnabled,
+        lastError: snapshot.lastError,
+      });
+      if (snapshot.lastError && snapshot.phase !== 'active' && snapshot.phase !== 'acquiring') {
+        setRecordingError(snapshot.lastError);
+      } else if (snapshot.phase === 'active' || snapshot.phase === 'acquiring') {
+        setRecordingError(null);
+      }
+    };
+
+    void poll();
+    const timer = window.setInterval(() => void poll(), 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [trackingExperienceRideId, localRecordingRideId]);
+
   const retryLocalRecording = useCallback(async () => {
     setBusyActionKey('retry-recording');
     try {
-      const outcome = await runRecordingSync(liveActiveRide, true);
+      const outcome = await runRecordingSync(
+        liveActiveRide,
+        true,
+        true,
+        hasExistingLocalRecordingForLiveRide
+      );
       if (outcome.isRecordingActive) {
+        setGeoRetryNonce((n) => n + 1);
         await refreshLocalHistory();
       }
     } finally {
       setBusyActionKey(null);
     }
-  }, [liveActiveRide, runRecordingSync, refreshLocalHistory]);
+  }, [liveActiveRide, hasExistingLocalRecordingForLiveRide, runRecordingSync, refreshLocalHistory]);
+
+  const requestLocationPermissionAndRetry = useCallback(async () => {
+    setBusyActionKey('request-location-permission');
+    try {
+      if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+        const permStatus = await WaylineTracking.requestPermissions({
+          permissions: ['location', 'notifications'],
+        });
+        const granted =
+          permStatus.fineLocation === 'granted' || permStatus.coarseLocation === 'granted';
+        if (!granted) {
+          const msg = 'Location permission was denied. Enable Location for ChaTrack in Android Settings to record this ride.';
+          setRecordingError(msg);
+          setTrackingStatus((prev) => ({
+            ...prev,
+            phase: 'permission_missing',
+            isLocationAvailable: false,
+            lastError: msg,
+          }));
+          return;
+        }
+      }
+      const outcome = await runRecordingSync(
+        liveActiveRide,
+        true,
+        true,
+        hasExistingLocalRecordingForLiveRide
+      );
+      if (outcome.isRecordingActive) {
+        setGeoRetryNonce((n) => n + 1);
+        await refreshLocalHistory();
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message.trim()
+          : 'Could not request location permission right now.';
+      setRecordingError(msg);
+    } finally {
+      setBusyActionKey(null);
+    }
+  }, [liveActiveRide, hasExistingLocalRecordingForLiveRide, runRecordingSync, refreshLocalHistory]);
 
   const clearRecordingError = useCallback(() => {
     recordingSyncRef.current.clearError();
@@ -985,12 +1190,15 @@ export function useGroupRide(auth: AuthState): GroupRideController {
     localRideRecords,
     localRecordingRideId,
     recordingError,
+    trackingStatus,
     isLoadingRides,
     isLoadingLobbyDetails,
     isSubmitting: busyActionKey !== null,
     busyActionKey,
     error,
     selectRide,
+    enterTrackingExperience,
+    requestLocationPermissionAndRetry,
     reconcile,
     refreshLocalHistory,
     retryLocalRecording,

@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import {
   WaylineTracking,
+  type WaylineGroupRideRecordingStatusSnapshot,
   type WaylinePersistedGroupRideRecord,
 } from '../gps/WaylineTrackingPlugin';
 import type {
@@ -48,6 +49,8 @@ export interface GroupRideLocalRecord {
   maxSpeedMps: number | null;
   sampleCount: number;
   previewCoordinates: [number, number][];
+  participantUserId?: string | null;
+  trackingSessionId?: string | null;
 }
 
 export interface GroupRideLocalSample {
@@ -78,7 +81,36 @@ export interface StartLocalGroupRideInput {
   participantCount: number;
   participantNames: string[];
   startedAtMs?: number;
+  participantUserId?: string | null;
+  trackingSessionId?: string | null;
   auth?: GroupRideNativeAuthCredentials | null;
+}
+
+export function isValidGroupRideTrackPoint(point: GroupRideLocalTrackPoint): boolean {
+  return (
+    Number.isFinite(point.latitude) &&
+    point.latitude >= -90 &&
+    point.latitude <= 90 &&
+    Number.isFinite(point.longitude) &&
+    point.longitude >= -180 &&
+    point.longitude <= 180 &&
+    Number.isFinite(point.timestampMs) &&
+    point.timestampMs > 0
+  );
+}
+
+export function isDuplicateGroupRideTrackPoint(
+  existingSamples: readonly Pick<GroupRideLocalSample, 'timestampMs' | 'latitude' | 'longitude'>[],
+  candidate: Pick<GroupRideLocalTrackPoint, 'timestampMs' | 'latitude' | 'longitude'>
+): boolean {
+  const cLat = Math.round(candidate.latitude * 1_000_000);
+  const cLng = Math.round(candidate.longitude * 1_000_000);
+  return existingSamples.some(
+    (s) =>
+      s.timestampMs === candidate.timestampMs &&
+      Math.round(s.latitude * 1_000_000) === cLat &&
+      Math.round(s.longitude * 1_000_000) === cLng
+  );
 }
 
 function isAndroidNativeGroupRideBridgeAvailable(): boolean {
@@ -477,6 +509,9 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
     }
 
     const existing = await this.webBackend.getRecord(input.rideId);
+    if (existing && existing.status === 'completed') {
+      throw new Error('This Group Ride has already ended and cannot be resumed.');
+    }
     const next: GroupRideLocalRecord = {
       rideId: input.rideId,
       name: input.name.trim(),
@@ -500,6 +535,8 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
       maxSpeedMps: existing?.maxSpeedMps ?? null,
       sampleCount: existing?.sampleCount ?? 0,
       previewCoordinates: existing?.previewCoordinates ?? [],
+      participantUserId: input.participantUserId ?? existing?.participantUserId ?? null,
+      trackingSessionId: existing?.trackingSessionId ?? input.trackingSessionId ?? null,
     };
     await this.webBackend.putRecord(next);
     return { started: true };
@@ -569,9 +606,13 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
   async appendTrackPoint(rideId: string, point: GroupRideLocalTrackPoint): Promise<void> {
     // On Android native, samples are persisted directly by FusedLocationEngine in Room v2.
     if (isAndroidNativeGroupRideBridgeAvailable()) return;
+    if (!isValidGroupRideTrackPoint(point)) return;
 
     const existing = await this.webBackend.getRecord(rideId);
-    if (!existing) return;
+    if (!existing || existing.status !== 'recording') return;
+    const priorSamples = await this.webBackend.getSamples(rideId);
+    if (isDuplicateGroupRideTrackPoint(priorSamples, point)) return;
+
     await this.webBackend.addSample({
       rideId,
       latitude: point.latitude,
@@ -600,7 +641,9 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
     endedAtIso = new Date().toISOString()
   ): Promise<CompletedGroupRideSummary | null> {
     if (isAndroidNativeGroupRideBridgeAvailable()) {
-      await WaylineTracking.stopGroupRideRecording!({ rideId });
+      const parsedEnd = Date.parse(endedAtIso);
+      const endedAtMs = Number.isFinite(parsedEnd) && parsedEnd > 0 ? parsedEnd : undefined;
+      await WaylineTracking.stopGroupRideRecording!({ rideId, endedAtMs });
       const record = await this.getRecord(rideId);
       return record ? toCompletedGroupRideSummary(record) : null;
     }
@@ -638,6 +681,20 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
       return res.records.map(mapNativeRecord);
     }
     return this.webBackend.getAllRecords();
+  }
+
+  async getRecordingStatus(): Promise<WaylineGroupRideRecordingStatusSnapshot | null> {
+    if (
+      !isAndroidNativeGroupRideBridgeAvailable() ||
+      typeof WaylineTracking.getGroupRideRecordingStatus !== 'function'
+    ) {
+      return null;
+    }
+    try {
+      return await WaylineTracking.getGroupRideRecordingStatus();
+    } catch {
+      return null;
+    }
   }
 
   async getRecord(rideId: string): Promise<GroupRideLocalRecord | null> {

@@ -356,6 +356,26 @@ export interface WaylineGetGroupRideSamplesResult {
   samples: Array<Omit<WaylinePersistedSample, 'sessionId'> & { rideId: string }>;
 }
 
+export type WaylineGroupRideRecordingPhase =
+  | 'idle'
+  | 'acquiring'
+  | 'active'
+  | 'signal_unavailable'
+  | 'permission_missing'
+  | 'location_disabled'
+  | 'stopped'
+  | 'error';
+
+export interface WaylineGroupRideRecordingStatusSnapshot {
+  activeRideId: string | null;
+  phase: WaylineGroupRideRecordingPhase;
+  sampleCount: number;
+  lastSampleTimestampMs: number | null;
+  isLocationAvailable: boolean;
+  locationServicesEnabled: boolean;
+  lastError: string | null;
+}
+
 export interface WaylineTrackingPluginInterface {
   checkPermissions(): Promise<WaylinePermissionStatus>;
   startGroupRideRecording?(
@@ -364,7 +384,11 @@ export interface WaylineTrackingPluginInterface {
   updateGroupRideRecordingMetadata?(
     options: WaylineUpdateGroupRideRecordingMetadataOptions
   ): Promise<{ updated: boolean }>;
-  stopGroupRideRecording?(options?: { rideId?: string }): Promise<{ stopped: boolean }>;
+  stopGroupRideRecording?(options?: {
+    rideId?: string;
+    endedAtMs?: number;
+  }): Promise<{ stopped: boolean }>;
+  getGroupRideRecordingStatus?(): Promise<WaylineGroupRideRecordingStatusSnapshot>;
   reconcileGroupRideRecording?(
     options?: WaylineReconcileGroupRideRecordingOptions
   ): Promise<WaylineReconcileGroupRideRecordingResult>;

@@ -2,10 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { GroupRideSession } from './groupRideTypes';
 import {
+  classifyGeolocationError,
   createGroupRideRecordingSyncController,
   type GroupRideRecordingSyncPort,
 } from './groupRideRecordingSync';
-import { GroupRideLocalHistoryStore } from '../../services/groupRide/groupRideLocalHistoryStore';
+import {
+  GroupRideLocalHistoryStore,
+  isDuplicateGroupRideTrackPoint,
+  isValidGroupRideTrackPoint,
+} from '../../services/groupRide/groupRideLocalHistoryStore';
 
 function buildActiveRide(overrides: Partial<GroupRideSession> = {}): GroupRideSession {
   return {
@@ -275,4 +280,260 @@ test('GroupRideLocalHistoryStore finalization is idempotent and preserves sample
   assert.equal(summary2.endedAtIso, firstEndIso);
   assert.equal(summary2.routeCoordinates.length, 2);
   assert.equal(summary2.distanceMeters, summary1.distanceMeters);
+
+  // Attempting to reopen a completed ride must fail and preserve completed state/samples
+  await assert.rejects(
+    () =>
+      store.startRecording({
+        rideId: 'ride-local-1',
+        name: 'Ridge Ride',
+        transportCategory: 'bicycle',
+        role: 'rider',
+        participantCount: 4,
+        participantNames: ['Alex', 'Sam'],
+      }),
+    /already ended/i
+  );
+  const afterRejectedReopen = await store.getRecord('ride-local-1');
+  assert.equal(afterRejectedReopen?.status, 'completed');
+  assert.equal(afterRejectedReopen?.sampleCount, 2);
+});
+
+test('passive browsing does not auto-start a brand-new recording, while explicit entry and active recovery do', async () => {
+  const startedInputs: Array<{ rideId: string; userId?: string | null; sessionId?: string | null }> = [];
+  const controller = createGroupRideRecordingSyncController({
+    async startRecording(input) {
+      startedInputs.push({
+        rideId: input.rideId,
+        userId: input.participantUserId,
+        sessionId: input.trackingSessionId,
+      });
+      return { started: true };
+    },
+    async updateMetadata() {},
+    async finalizeRideRecording() {
+      return null;
+    },
+  });
+
+  const ride = buildActiveRide();
+
+  // Passive dashboard load without existing local recording -> must NOT start
+  const passive = await controller.sync({
+    liveActiveRide: ride,
+    userId: 'user-1',
+    shouldStartNew: false,
+    hasExistingLocalRecording: false,
+  });
+  assert.equal(passive.startedNow, false);
+  assert.equal(passive.isRecordingActive, false);
+  assert.equal(startedInputs.length, 0);
+
+  // Explicit entry into tracking experience -> starts with distinct trackingSessionId
+  const explicit = await controller.sync({
+    liveActiveRide: ride,
+    userId: 'user-1',
+    shouldStartNew: true,
+    hasExistingLocalRecording: false,
+  });
+  assert.equal(explicit.startedNow, true);
+  assert.equal(explicit.isRecordingActive, true);
+  assert.equal(startedInputs.length, 1);
+  assert.equal(startedInputs[0].userId, 'user-1');
+  assert.ok(startedInputs[0].sessionId?.startsWith('grs-ride-101-'));
+
+  // Returning to dashboard (shouldStartNew: false) keeps recording active without duplicate start
+  const navigatedBack = await controller.sync({
+    liveActiveRide: ride,
+    userId: 'user-1',
+    shouldStartNew: false,
+    hasExistingLocalRecording: true,
+  });
+  assert.equal(navigatedBack.startedNow, false);
+  assert.equal(navigatedBack.isRecordingActive, true);
+  assert.equal(startedInputs.length, 1);
+
+  // Fresh controller recovering an already-active local recording for a still-active remote ride
+  const recoveredController = createGroupRideRecordingSyncController({
+    async startRecording(input) {
+      startedInputs.push({
+        rideId: input.rideId,
+        userId: input.participantUserId,
+        sessionId: input.trackingSessionId,
+      });
+      return { started: true };
+    },
+    async updateMetadata() {},
+    async finalizeRideRecording() {
+      return null;
+    },
+  });
+  const recovered = await recoveredController.sync({
+    liveActiveRide: ride,
+    userId: 'user-1',
+    shouldStartNew: false,
+    hasExistingLocalRecording: true,
+  });
+  assert.equal(recovered.startedNow, true);
+  assert.equal(recovered.isRecordingActive, true);
+  assert.equal(startedInputs.length, 2);
+});
+
+test('account switch isolates recording ownership and avoids carrying previous user active state', async () => {
+  const startedUsers: Array<string | null | undefined> = [];
+  const controller = createGroupRideRecordingSyncController({
+    async startRecording(input) {
+      startedUsers.push(input.participantUserId);
+      return { started: true };
+    },
+    async updateMetadata() {},
+    async finalizeRideRecording() {
+      return null;
+    },
+  });
+
+  await controller.sync({ liveActiveRide: buildActiveRide(), userId: 'user-a', shouldStartNew: true });
+  assert.equal(controller.getState().activeRecordingUserId, 'user-a');
+
+  // Switching to user-b passively does NOT inherit user-a's active recording state
+  const afterSwitchPassive = await controller.sync({
+    liveActiveRide: buildActiveRide({ id: 'ride-202' }),
+    userId: 'user-b',
+    shouldStartNew: false,
+    hasExistingLocalRecording: false,
+  });
+  assert.equal(afterSwitchPassive.isRecordingActive, false);
+  assert.equal(controller.getState().activeRecordingId, null);
+  assert.equal(controller.getState().activeRecordingUserId, null);
+  assert.deepEqual(startedUsers, ['user-a']);
+});
+
+test('web track point validation rejects invalid coordinates and suppresses duplicates and post-end points', async () => {
+  const records = new Map<string, any>();
+  const samples = new Map<string, any[]>();
+  let nextId = 1;
+
+  const store = new GroupRideLocalHistoryStore({
+    async putRecord(record) {
+      records.set(record.rideId, { ...record });
+    },
+    async getRecord(rideId) {
+      const r = records.get(rideId);
+      return r ? { ...r } : null;
+    },
+    async getAllRecords() {
+      return [...records.values()];
+    },
+    async deleteRecord(rideId) {
+      samples.delete(rideId);
+      return records.delete(rideId);
+    },
+    async addSample(sample) {
+      const list = samples.get(sample.rideId) ?? [];
+      const row = { ...sample, id: nextId++ };
+      list.push(row);
+      samples.set(sample.rideId, list);
+      return row;
+    },
+    async getSamples(rideId) {
+      return [...(samples.get(rideId) ?? [])];
+    },
+  });
+
+  assert.equal(
+    isValidGroupRideTrackPoint({
+      latitude: 95,
+      longitude: -122.4,
+      timestampMs: 1000,
+      accuracyMeters: 5,
+      speedMps: null,
+      headingDegrees: null,
+    }),
+    false
+  );
+  assert.equal(
+    isValidGroupRideTrackPoint({
+      latitude: 37.7,
+      longitude: Number.NaN,
+      timestampMs: 1000,
+      accuracyMeters: 5,
+      speedMps: null,
+      headingDegrees: null,
+    }),
+    false
+  );
+  assert.equal(
+    isValidGroupRideTrackPoint({
+      latitude: 37.7,
+      longitude: -122.4,
+      timestampMs: 0,
+      accuracyMeters: 5,
+      speedMps: null,
+      headingDegrees: null,
+    }),
+    false
+  );
+  assert.equal(
+    isDuplicateGroupRideTrackPoint(
+      [{ timestampMs: 1000, latitude: 37.7749, longitude: -122.4194 }],
+      { timestampMs: 1000, latitude: 37.7749001, longitude: -122.4194001 }
+    ),
+    true
+  );
+
+  await store.startRecording({
+    rideId: 'ride-val-1',
+    name: 'City Loop',
+    transportCategory: 'car',
+    role: 'leader',
+    participantCount: 2,
+    participantNames: ['Alex'],
+    startedAtMs: 1_760_000_000_000,
+    participantUserId: 'user-1',
+    trackingSessionId: 'grs-ride-val-1-test',
+  });
+
+  const basePoint = {
+    latitude: 37.7749,
+    longitude: -122.4194,
+    timestampMs: 1_760_000_005_000,
+    accuracyMeters: 6,
+    speedMps: 8,
+    headingDegrees: 180,
+  };
+  await store.appendTrackPoint('ride-val-1', basePoint);
+  // Duplicate point -> suppressed
+  await store.appendTrackPoint('ride-val-1', basePoint);
+  // Invalid out-of-range coordinates -> ignored
+  await store.appendTrackPoint('ride-val-1', { ...basePoint, latitude: -120, timestampMs: 1_760_000_010_000 });
+  await store.appendTrackPoint('ride-val-1', { ...basePoint, longitude: 200, timestampMs: 1_760_000_011_000 });
+
+  assert.equal((await store.getSamples('ride-val-1')).length, 1);
+
+  await store.finalizeRideRecording('ride-val-1', new Date(1_760_000_020_000).toISOString());
+  // Late point after finalization -> ignored
+  await store.appendTrackPoint('ride-val-1', {
+    ...basePoint,
+    latitude: 37.7800,
+    timestampMs: 1_760_000_025_000,
+  });
+  assert.equal((await store.getSamples('ride-val-1')).length, 1);
+  const rec = await store.getRecord('ride-val-1');
+  assert.equal(rec?.trackingSessionId, 'grs-ride-val-1-test');
+  assert.equal(rec?.participantUserId, 'user-1');
+});
+
+test('classifyGeolocationError maps browser error codes to honest Phase 3 states', () => {
+  const denied = classifyGeolocationError({ code: 1 });
+  assert.equal(denied.phase, 'permission_missing');
+  assert.equal(denied.isLocationAvailable, false);
+  assert.match(denied.message, /permission/i);
+
+  const unavailable = classifyGeolocationError({ code: 2 });
+  assert.equal(unavailable.phase, 'signal_unavailable');
+  assert.equal(unavailable.isLocationAvailable, false);
+
+  const timeout = classifyGeolocationError({ code: 3 });
+  assert.equal(timeout.phase, 'signal_unavailable');
+  assert.equal(timeout.isLocationAvailable, false);
 });

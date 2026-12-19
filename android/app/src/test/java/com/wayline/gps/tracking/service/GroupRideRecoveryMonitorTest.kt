@@ -16,6 +16,7 @@ import com.wayline.gps.tracking.db.GroupRideSampleRecord
 import com.wayline.gps.tracking.db.NewGpsSample
 import com.wayline.gps.tracking.db.NewGroupRideRecord
 import com.wayline.gps.tracking.db.NewTrackingSession
+import com.wayline.gps.tracking.db.SessionConflictException
 import com.wayline.gps.tracking.db.SessionNotFoundException
 import com.wayline.gps.tracking.db.TrackingLocalStore
 import com.wayline.gps.tracking.db.TrackingRepository
@@ -528,6 +529,97 @@ class GroupRideRecoveryMonitorTest {
         assertNull(switchedUser.credentials)
     }
 
+    @Test
+    fun deterministicGroupRideSampleKeySuppressesDuplicatesAndSeparatesDistinctFixes() {
+        val m1 = NativeLocationMeasurement(
+            latitude = 37.7749001,
+            longitude = -122.4194001,
+            timestampMs = 1_760_000_005_000L,
+            capturedAtMs = 1_760_000_005_000L,
+            elapsedRealtimeNanos = 99_000_000_000L,
+            accuracyMeters = 5.0,
+            altitudeMeters = null,
+            verticalAccuracyMeters = null,
+            speedMps = null,
+            speedAccuracyMps = null,
+            bearingDegrees = null,
+            bearingAccuracyDegrees = null,
+            provider = "gps",
+            isMock = false
+        )
+        val duplicate = m1.copy(latitude = 37.7749002, longitude = -122.4194002)
+        val distinctTime = m1.copy(timestampMs = 1_760_000_009_000L)
+        val distinctLocation = m1.copy(latitude = 37.7755, longitude = -122.4194)
+
+        val k1 = TrackingServiceController.buildGroupRideSampleKey("ride-1", m1)
+        assertEquals(k1, TrackingServiceController.buildGroupRideSampleKey("ride-1", duplicate))
+        assertTrue(k1 != TrackingServiceController.buildGroupRideSampleKey("ride-1", distinctTime))
+        assertTrue(k1 != TrackingServiceController.buildGroupRideSampleKey("ride-1", distinctLocation))
+        assertTrue(k1 != TrackingServiceController.buildGroupRideSampleKey("ride-2", m1))
+    }
+
+    @Test
+    fun completedGroupRideCannotBeResumedAndStateRegistryTracksLifecycle() = runTest {
+        var now = 1_760_000_000_000L
+        val soloStore = InMemorySoloStore()
+        val groupStore = InMemoryGroupRideLocalStore()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val soloRepo = TrackingRepository(soloStore, dispatcher) { now }
+        val groupRepo = GroupRideRepository(groupStore, dispatcher) { now }
+        val gateway = FakeLocationGateway()
+        val engine = FusedLocationEngine(
+            clientGateway = gateway,
+            permissionChecker = FixedPermissions(true),
+            settingsInspector = FixedSettings(true),
+            clockMs = { now }
+        )
+        val registry = GroupRideRecordingStateRegistry()
+        val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val controller = TrackingServiceController(
+            repository = soloRepo,
+            locationEngine = engine,
+            permissionChecker = FixedPermissions(true),
+            serviceScope = controllerScope,
+            clockMs = { now },
+            groupRideRepository = groupRepo,
+            groupRideStateRegistry = registry
+        )
+
+        val started = controller.startGroupRideRecording(
+            NewGroupRideRecord(rideId = "ride-phase3", name = "Coastal Ride", createdAt = now)
+        )
+        assertTrue(started is LocationEngineStartResult.Started)
+        assertEquals(GroupRideRecordingStatusSnapshot.PHASE_ACQUIRING, registry.current().phase)
+        assertEquals("ride-phase3", registry.current().activeRideId)
+
+        now += 4_000L
+        gateway.emit(37.8000, -122.4000, now)
+        advanceUntilIdle()
+        assertEquals(GroupRideRecordingStatusSnapshot.PHASE_ACTIVE, registry.current().phase)
+        assertEquals(1, registry.current().sampleCount)
+
+        // Stop ride cleanly with explicit authoritative endedAtMs
+        val authoritativeEnd = now + 60_000L
+        val finalized = controller.stopGroupRideRecording(
+            rideId = "ride-phase3",
+            targetStatus = GroupRideLocalStatus.COMPLETED,
+            endedAtMs = authoritativeEnd
+        )
+        assertNotNull(finalized)
+        assertEquals(authoritativeEnd, finalized?.endedAt)
+        assertEquals(GroupRideRecordingStatusSnapshot.PHASE_STOPPED, registry.current().phase)
+        assertNull(registry.current().activeRideId)
+
+        // Attempting to restart the COMPLETED ride must be rejected without mutating endedAt
+        val restartAttempt = controller.startGroupRideRecording(
+            NewGroupRideRecord(rideId = "ride-phase3", name = "Coastal Ride", createdAt = now + 120_000L)
+        )
+        assertTrue(restartAttempt is LocationEngineStartResult.Rejected)
+        assertTrue((restartAttempt as LocationEngineStartResult.Rejected).error is LocationEngineError.AlreadyRunning)
+        assertEquals(GroupRideLocalStatus.COMPLETED, groupRepo.getRecord("ride-phase3")?.status)
+        assertEquals(authoritativeEnd, groupRepo.getRecord("ride-phase3")?.endedAt)
+    }
+
     private fun fakeJwt(sub: String, expSeconds: Long): String {
         val enc = Base64.getUrlEncoder().withoutPadding()
         val header = enc.encodeToString("""{"alg":"HS256","typ":"JWT"}""".toByteArray())
@@ -703,6 +795,11 @@ class GroupRideRecoveryMonitorTest {
 
         override suspend fun startOrResumeRecord(input: NewGroupRideRecord): GroupRideRecord {
             val existing = records[input.rideId]
+            if (existing != null && existing.status == GroupRideLocalStatus.COMPLETED.wireValue) {
+                throw SessionConflictException(
+                    "Group Ride '${input.rideId}' has already completed and cannot be resumed."
+                )
+            }
             val entity = if (existing == null) {
                 input.toEntity()
             } else {
