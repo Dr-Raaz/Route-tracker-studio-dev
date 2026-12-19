@@ -464,7 +464,7 @@ internal object GroupRideRouteStatsCalculator {
             val persistedEndLatitude = existingRecord.endLatitude
             val persistedEndLongitude = existingRecord.endLongitude
             if (persistedEndLatitude != null && persistedEndLongitude != null) {
-                val anchorIndex = priorTailChronological.indexOfLast { sample ->
+                val anchorIndex = priorTailChronological.indexOfFirst { sample ->
                     sample.latitude == persistedEndLatitude &&
                         sample.longitude == persistedEndLongitude
                 }
