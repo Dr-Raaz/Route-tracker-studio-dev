@@ -458,14 +458,31 @@ internal object GroupRideRouteStatsCalculator {
 
         var lastAccepted: GroupRideSampleRecord? = null
         if (priorTailChronological.isNotEmpty()) {
-            for (tailSample in priorTailChronological) {
-                if (!isValidCoordinate(tailSample.latitude, tailSample.longitude)) continue
-                val currentAnchor = lastAccepted
-                if (currentAnchor == null || evaluateSegmentDistanceMeters(currentAnchor, tailSample) != null) {
-                    lastAccepted = tailSample
+            // The persisted end coordinate is the last accepted route anchor. A bounded
+            // raw-sample tail may start after that anchor (for example, after >16 rejected
+            // GPS spikes), so never assume its first valid sample is an accepted anchor.
+            val persistedEndLatitude = existingRecord.endLatitude
+            val persistedEndLongitude = existingRecord.endLongitude
+            if (persistedEndLatitude != null && persistedEndLongitude != null) {
+                val anchorIndex = priorTailChronological.indexOfLast { sample ->
+                    sample.latitude == persistedEndLatitude &&
+                        sample.longitude == persistedEndLongitude
                 }
+                if (anchorIndex < 0) return null
+                lastAccepted = priorTailChronological[anchorIndex]
+                for (index in anchorIndex + 1 until priorTailChronological.size) {
+                    val tailSample = priorTailChronological[index]
+                    if (!isValidCoordinate(tailSample.latitude, tailSample.longitude)) continue
+                    val currentAnchor = lastAccepted ?: continue
+                    if (evaluateSegmentDistanceMeters(currentAnchor, tailSample) != null) {
+                        lastAccepted = tailSample
+                    }
+                }
+            } else if (existingRecord.sampleCount > 0) {
+                // Existing raw samples without a persisted accepted endpoint cannot be
+                // safely reconstructed from a truncated tail.
+                return null
             }
-            if (lastAccepted == null) return null
         }
 
         var totalDistance = existingRecord.distanceMeters
