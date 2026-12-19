@@ -267,7 +267,6 @@ class GroupRideRecordingTest {
     }
 
     @Test
-    @Test
     fun incrementalStatsFallsBackWhenLastAcceptedAnchorFallsOutsideSixteenSampleTail() {
         val baseTime = 1_760_000_000_000L
         val anchor = GroupRideSampleRecord(
