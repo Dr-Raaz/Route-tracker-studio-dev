@@ -4,6 +4,12 @@ set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
+create temporary table grj_tap_output (
+  seq bigint generated always as identity primary key,
+  result text not null
+);
+grant insert, select on pg_temp.grj_tap_output to public;
+
 select plan(61);
 
 -- Seed 22 verified users with profiles (71000000-...-0001..0022), plus unverified and profileless users.
@@ -49,16 +55,16 @@ insert into public.profiles (user_id, username, display_name)
 values ('71000000-0000-4000-8000-000000000092', 'grj_unverified', 'Unverified Rider');
 
 -- 1-7: RLS & table privilege lockdown on joining tables (and zero QR secret table)
-select ok((select to_regclass('public.group_ride_qr_secrets') is null), '1: group_ride_qr_secrets table does not exist');
-select ok((select relrowsecurity from pg_class where oid = 'public.group_ride_join_attempt_logs'::regclass), '2: RLS enabled on group_ride_join_attempt_logs');
-select ok((select relrowsecurity from pg_class where oid = 'public.group_ride_join_requests'::regclass), '3: RLS enabled on group_ride_join_requests');
-select ok((select relrowsecurity from pg_class where oid = 'public.group_ride_friend_invitations'::regclass), '4: RLS enabled on group_ride_friend_invitations');
+insert into pg_temp.grj_tap_output(result) select ok((select to_regclass('public.group_ride_qr_secrets') is null), '1: group_ride_qr_secrets table does not exist');
+insert into pg_temp.grj_tap_output(result) select ok((select relrowsecurity from pg_class where oid = 'public.group_ride_join_attempt_logs'::regclass), '2: RLS enabled on group_ride_join_attempt_logs');
+insert into pg_temp.grj_tap_output(result) select ok((select relrowsecurity from pg_class where oid = 'public.group_ride_join_requests'::regclass), '3: RLS enabled on group_ride_join_requests');
+insert into pg_temp.grj_tap_output(result) select ok((select relrowsecurity from pg_class where oid = 'public.group_ride_friend_invitations'::regclass), '4: RLS enabled on group_ride_friend_invitations');
 
 set local role authenticated;
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
-select throws_ok($$select * from public.group_ride_join_attempt_logs$$, '42501', null, '5: authenticated cannot query group_ride_join_attempt_logs');
-select throws_ok($$select * from public.group_ride_join_requests$$, '42501', null, '6: authenticated cannot select group_ride_join_requests directly');
-select throws_ok($$select * from public.group_ride_friend_invitations$$, '42501', null, '7: authenticated cannot select group_ride_friend_invitations directly');
+insert into pg_temp.grj_tap_output(result) select throws_ok($$select * from public.group_ride_join_attempt_logs$$, '42501', null, '5: authenticated cannot query group_ride_join_attempt_logs');
+insert into pg_temp.grj_tap_output(result) select throws_ok($$select * from public.group_ride_join_requests$$, '42501', null, '6: authenticated cannot select group_ride_join_requests directly');
+insert into pg_temp.grj_tap_output(result) select throws_ok($$select * from public.group_ride_friend_invitations$$, '42501', null, '7: authenticated cannot select group_ride_friend_invitations directly');
 
 -- Temp context table
 set local role postgres;
@@ -73,37 +79,37 @@ grant select, insert, update on table grj_ctx to authenticated;
 insert into grj_ctx (ride_id) values (null);
 
 -- 8-14: Password hashing safeguards (normal, >72 UTF-8 bytes, suffix distinction, wrong/null/bounds, bcrypt salt uniqueness)
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   public._group_ride_verify_password('NormalPass!23', public._group_ride_hash_password('NormalPass!23')),
   true,
   '8: normal password hashes and verifies cleanly'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   public._group_ride_verify_password(repeat('A', 72) || '_suffix_one!', public._group_ride_hash_password(repeat('A', 72) || '_suffix_one!')),
   true,
   '9: ASCII password longer than 72 bytes hashes and verifies cleanly'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   public._group_ride_verify_password(repeat(chr(128690), 25) || '_tail', public._group_ride_hash_password(repeat(chr(128690), 25) || '_tail')),
   true,
   '10: multi-byte UTF-8 password longer than 72 bytes (within 128 chars) verifies cleanly'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   public._group_ride_verify_password(repeat('A', 72) || '_suffix_two!', public._group_ride_hash_password(repeat('A', 72) || '_suffix_one!')),
   false,
   '11: two passwords sharing first 72 bytes but differing afterward are NOT equivalent'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   public._group_ride_verify_password('WrongPass!99', public._group_ride_hash_password('NormalPass!23')),
   false,
   '12: wrong password is rejected by verifier'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (
     select
       public._group_ride_verify_password(null, h) = false
@@ -116,7 +122,7 @@ select is(
   '13: null, empty, too-short, and too-long passwords fail verification'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (
     select h1 like '$2%' and h2 like '$2%' and h1 <> h2 and position('SamePass!23' in h1) = 0
     from (
@@ -129,7 +135,7 @@ select is(
   '14: stored hashes are unique salted bcrypt $2* digests without plaintext'
 );
 
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select public._group_ride_hash_password(repeat('z', 129))$$,
   '23514', null,
   '15: password longer than 128 characters is rejected during hashing'
@@ -139,9 +145,9 @@ select throws_ok(
 set local role authenticated;
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
 
-select is(public.check_group_username_availability('Coast_Run_01'), true, '16: unused group_username is available');
+insert into pg_temp.grj_tap_output(result) select is(public.check_group_username_availability('Coast_Run_01'), true, '16: unused group_username is available');
 
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.create_group_ride('Bad Pass Run', 'motorcycle', null, null, 'bad_pw_run', '123', true, true)$$,
   '23514', null,
   '17: password shorter than 6 characters is rejected'
@@ -162,23 +168,23 @@ set ride_id = (
   )
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select group_username || ':' || has_password::text || ':' || allow_credential_joining::text || ':' || allow_friend_invitations::text from public.get_group_ride_details((select ride_id from grj_ctx))),
   'coast_run_01:true:true:true',
   '18: create_group_ride normalizes group_username and sets credential & friend flags'
 );
 
-select is(public.check_group_username_availability('COAST_RUN_01'), false, '19: active group_username is unavailable');
+insert into pg_temp.grj_tap_output(result) select is(public.check_group_username_availability('COAST_RUN_01'), false, '19: active group_username is unavailable');
 
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000021';
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.create_group_ride('Duplicate Username Run', 'car', null, null, 'COAST_RUN_01', 'AnotherPass!1', true, true)$$,
   '23505', null,
   '20: duplicate active group_username is strictly rejected'
 );
 
 set local role postgres;
-select ok(
+insert into pg_temp.grj_tap_output(result) select ok(
   (select group_password_hash is not null and group_password_hash <> 'RidePass!234' and group_password_hash like '$2%' from public.group_rides where id = (select ride_id from grj_ctx)),
   '21: group password is stored only as a bcrypt hash'
 );
@@ -186,13 +192,13 @@ select ok(
 -- 22-27: Safe Credential Preview, Non-Auto-Join, Explicit Request, Non-Leader Rejection & Leader Reject
 set local role authenticated;
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000021';
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select ride_id::text || ':' || group_username || ':' || participant_count::text from public.preview_group_ride_by_credentials('coast_run_01', 'RidePass!234')),
   (select ride_id::text || ':coast_run_01:1' from grj_ctx),
   '22: verifying credentials shows safe preview metadata before joining'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   public._group_ride_rls_is_active_participant((select ride_id from grj_ctx)),
   false,
   '23: credential preview alone does NOT auto-join user into group_ride_participants'
@@ -204,26 +210,26 @@ set req_stranger = (
   from public.request_join_group_ride((select ride_id from grj_ctx), 'credentials', 'RidePass!234')
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select status || ':' || join_method from public.list_my_group_ride_requests() where request_id = (select req_stranger from grj_ctx)),
   'pending:credentials',
   '24: request_join_group_ride creates pending credentials request for leader approval'
 );
 
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.respond_group_ride_join_request((select req_stranger from grj_ctx), 'approve')$$,
   '42501', null,
   '25: non-leader requester cannot approve join request'
 );
 
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.request_join_group_ride((select ride_id from grj_ctx), 'qr', 'grq_disallowed')$$,
   '23514', null,
   '26: legacy qr join method is strictly rejected'
 );
 
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select status from public.respond_group_ride_join_request((select req_stranger from grj_ctx), 'reject')),
   'rejected',
   '27: leader rejects pending credential join request cleanly'
@@ -231,13 +237,13 @@ select is(
 
 -- 28-36: Credential Rate Limit, Password Rotation & Approval
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000022';
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select name from public.preview_group_ride_by_credentials('coast_run_01', 'RidePass!234')),
   'Coastal Credentials Run',
   '28: valid group_username and group_password return safe ride preview'
 );
 
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.preview_group_ride_by_credentials('coast_run_01', 'WrongPass!99')$$,
   '42501', null,
   '29: incorrect group password fails cleanly'
@@ -258,7 +264,7 @@ begin
   end loop;
 end;
 $$;
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.preview_group_ride_by_credentials('coast_run_01', 'RidePass!234')$$,
   'P0429', null,
   '30: excessive failed credential attempts trigger rate limit protection (P0429)'
@@ -273,7 +279,7 @@ set req_cred = (
 );
 
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (
     select
       group_username || ':' ||
@@ -288,7 +294,7 @@ select is(
 );
 
 set local role postgres;
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (
     select
       status || ':' ||
@@ -303,7 +309,7 @@ select is(
 
 set local role authenticated;
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000022';
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.preview_group_ride_by_credentials('coast_run_01', 'RidePass!234')$$,
   '42501', null,
   '33: old password fails after credential update'
@@ -317,20 +323,20 @@ set req_cred = (
 );
 
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select count(*)::integer from public.list_group_ride_join_requests((select ride_id from grj_ctx))),
   1,
   '34: leader sees pending join request in queue'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select status from public.respond_group_ride_join_request((select req_cred from grj_ctx), 'approve')),
   'approved',
   '35: leader approves credential join request'
 );
 
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000022';
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   public._group_ride_rls_is_active_participant((select ride_id from grj_ctx)),
   true,
   '36: approved requester becomes an active participant'
@@ -338,13 +344,13 @@ select is(
 
 -- 37-44: Leader Friend Invitations & Explicit Friend Consent
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.invite_friends_to_group_ride((select ride_id from grj_ctx), array['71000000-0000-4000-8000-000000000021'::uuid])$$,
   '42501', null,
   '37: leader cannot invite non-friend user via friend invitations'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (
     select count(*)::integer
     from public.invite_friends_to_group_ride(
@@ -357,7 +363,7 @@ select is(
 );
 
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000002';
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   public._group_ride_rls_is_active_participant((select ride_id from grj_ctx)),
   false,
   '39: invited friend is NOT auto-added before explicit consent'
@@ -369,32 +375,32 @@ set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000003';
 update grj_ctx
 set inv_3 = (select invitation_id from public.list_my_group_ride_invitations() where ride_id = (select ride_id from grj_ctx) limit 1);
 
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.respond_group_ride_friend_invitation((select inv_2 from grj_ctx), 'accept')$$,
   '42501', null,
   '40: another user cannot accept someone else''s friend invitation'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select status from public.respond_group_ride_friend_invitation((select inv_3 from grj_ctx), 'decline')),
   'declined',
   '41: invited friend can decline Group Ride invitation'
 );
 
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000002';
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select status from public.respond_group_ride_friend_invitation((select inv_2 from grj_ctx), 'accept')),
   'accepted',
   '42: invited friend explicitly accepts invitation and joins ride'
 );
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   public._group_ride_rls_is_active_participant((select ride_id from grj_ctx)),
   true,
   '43: accepting friend invitation activates participation'
 );
 
 -- Non-leader cannot invite friends
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.invite_friends_to_group_ride((select ride_id from grj_ctx), array['71000000-0000-4000-8000-000000000004'::uuid])$$,
   '42501', null,
   '44: non-leader rider cannot send Group Ride friend invitations'
@@ -402,13 +408,13 @@ select throws_ok(
 
 -- 45-50: Joining settings while active, Start ride, remove Rider 2, confirm location privacy revoked
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select allow_credential_joining from public.update_group_ride_joining_settings((select ride_id from grj_ctx), true, true)),
   true,
   '45: authenticated leader updates joining settings while ride is active'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select status from public.start_group_ride((select ride_id from grj_ctx))),
   'active',
   '46: leader starts group ride cleanly'
@@ -422,26 +428,26 @@ values
 
 set local role authenticated;
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select removed_user_id from public.remove_group_ride_participant((select ride_id from grj_ctx), '71000000-0000-4000-8000-000000000002')),
   '71000000-0000-4000-8000-000000000002'::uuid,
   '47: leader removes participant cleanly'
 );
 
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000002';
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   public._group_ride_rls_can_read_locations((select ride_id from grj_ctx)),
   false,
   '48: removed participant loses live location access immediately'
 );
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.request_join_group_ride((select ride_id from grj_ctx), 'credentials', 'RotatedPass!567')$$,
   '42501', null,
   '49: removed participant cannot rejoin via credentials'
 );
 
 set local role postgres;
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select count(*)::integer from public.group_ride_location_latest where ride_id = (select ride_id from grj_ctx) and user_id = '71000000-0000-4000-8000-000000000002'),
   0,
   '50: removed participant location row is deleted'
@@ -466,7 +472,7 @@ $$;
 
 set local role authenticated;
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000003';
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.request_join_group_ride((select ride_id from grj_ctx), 'credentials', 'RotatedPass!567')$$,
   'P0001', null,
   '51: join request rejected when ride already reached 20 active participants'
@@ -502,7 +508,7 @@ where ride_id = (select ride_id from grj_ctx)
 
 set local role authenticated;
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000003';
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.respond_group_ride_friend_invitation((select inv_3 from grj_ctx), 'accept')$$,
   'P0001', null,
   '52: accepting friend invite fails once ride reaches 20 active participants'
@@ -510,26 +516,26 @@ select throws_ok(
 
 -- 53-58: End Ride Releases group_username While Preserving Historical Record & Rejecting Settings Edits
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000001';
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select status from public.end_group_ride((select ride_id from grj_ctx))),
   'completed',
   '53: leader ends ride cleanly'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   public.check_group_username_availability('coast_run_01'),
   true,
   '54: ending ride automatically frees group_username for reuse'
 );
 
-select throws_ok(
+insert into pg_temp.grj_tap_output(result) select throws_ok(
   $$select * from public.update_group_ride_joining_settings((select ride_id from grj_ctx), true, true)$$,
   'P0001', null,
   '55: joining settings cannot be changed after ride ends'
 );
 
 set local role postgres;
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select group_username from public.group_rides where id = (select ride_id from grj_ctx)),
   'coast_run_01',
   '56: historical group_rides record retains original group_username after release'
@@ -537,13 +543,13 @@ select is(
 
 set local role authenticated;
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000021';
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select group_username from public.create_group_ride('Reused Username Ride', 'bicycle', null, null, 'coast_run_01', 'NewRidePass!1', true, true)),
   'coast_run_01',
   '57: new ride successfully reclaims released group_username'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (select name from public.preview_group_ride_by_credentials('coast_run_01', 'NewRidePass!1')),
   'Reused Username Ride',
   '58: reclaimed username authenticates strictly against the new ride credentials'
@@ -551,7 +557,7 @@ select is(
 
 -- 59-61: Function & Schema Security Hygiene Invariants
 set local role postgres;
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (
     select count(*)::integer
     from pg_proc p
@@ -565,7 +571,7 @@ select is(
   '59: every Group Ride SECURITY DEFINER function pins search_path=""'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (
     select count(*)::integer
     from information_schema.columns c
@@ -583,7 +589,7 @@ select is(
   '60: zero QR columns or RPCs remain in Group Ride schema'
 );
 
-select is(
+insert into pg_temp.grj_tap_output(result) select is(
   (
     select count(*)::integer
     from pg_proc p
@@ -603,4 +609,9 @@ select is(
 );
 
 select * from finish();
+
+-- Return every assertion result in one SQL Editor result grid for diagnosis.
+select string_agg(result, E'\\n' order by seq) as all_61_assertion_results
+from pg_temp.grj_tap_output;
+
 rollback;
