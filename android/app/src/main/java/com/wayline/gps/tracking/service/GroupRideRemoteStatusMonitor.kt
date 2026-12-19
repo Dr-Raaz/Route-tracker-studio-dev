@@ -3,7 +3,6 @@ package com.wayline.gps.tracking.service
 import com.wayline.gps.tracking.db.GroupRideLocalStatus
 import com.wayline.gps.tracking.db.GroupRideRecord
 import com.wayline.gps.tracking.db.GroupRideRepository
-import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Calendar
@@ -16,7 +15,8 @@ internal sealed class GroupRideRemoteStatusOutcome {
         val name: String? = null,
         val participantCount: Int = 1,
         val rotatedAccessToken: String? = null,
-        val rotatedRefreshToken: String? = null
+        val rotatedRefreshToken: String? = null,
+        val rotatedVerifiedSession: NativeGroupRideCredentialStore.VerifiedAuthSession? = null
     ) : GroupRideRemoteStatusOutcome()
 
     data class EndedOrRemoved(
@@ -24,7 +24,8 @@ internal sealed class GroupRideRemoteStatusOutcome {
         val reason: String,
         val endedAtMs: Long? = null,
         val rotatedAccessToken: String? = null,
-        val rotatedRefreshToken: String? = null
+        val rotatedRefreshToken: String? = null,
+        val rotatedVerifiedSession: NativeGroupRideCredentialStore.VerifiedAuthSession? = null
     ) : GroupRideRemoteStatusOutcome()
 
     data class TransientFailure(
@@ -47,7 +48,8 @@ internal object GroupRideRemoteStatusParser {
         responseBody: String,
         callerUserId: String?,
         rotatedAccessToken: String? = null,
-        rotatedRefreshToken: String? = null
+        rotatedRefreshToken: String? = null,
+        rotatedVerifiedSession: NativeGroupRideCredentialStore.VerifiedAuthSession? = null
     ): GroupRideRemoteStatusOutcome {
         if (httpStatus in 200..299) {
             val trimmed = responseBody.trim()
@@ -56,7 +58,8 @@ internal object GroupRideRemoteStatusParser {
                     rideId = rideId,
                     reason = "Group Ride no longer exists or caller is no longer active.",
                     rotatedAccessToken = rotatedAccessToken,
-                    rotatedRefreshToken = rotatedRefreshToken
+                    rotatedRefreshToken = rotatedRefreshToken,
+                    rotatedVerifiedSession = rotatedVerifiedSession
                 )
             }
             val parsedRow = extractFirstRowMap(trimmed)
@@ -78,7 +81,8 @@ internal object GroupRideRemoteStatusParser {
                     reason = "Group Ride remote status is '$status'.",
                     endedAtMs = endedAtMs,
                     rotatedAccessToken = rotatedAccessToken,
-                    rotatedRefreshToken = rotatedRefreshToken
+                    rotatedRefreshToken = rotatedRefreshToken,
+                    rotatedVerifiedSession = rotatedVerifiedSession
                 )
             }
 
@@ -93,7 +97,8 @@ internal object GroupRideRemoteStatusParser {
                         rideId = rideId,
                         reason = "Caller is no longer an active participant in this Group Ride.",
                         rotatedAccessToken = rotatedAccessToken,
-                        rotatedRefreshToken = rotatedRefreshToken
+                        rotatedRefreshToken = rotatedRefreshToken,
+                        rotatedVerifiedSession = rotatedVerifiedSession
                     )
                 }
             }
@@ -108,7 +113,8 @@ internal object GroupRideRemoteStatusParser {
                 name = name,
                 participantCount = activeCount,
                 rotatedAccessToken = rotatedAccessToken,
-                rotatedRefreshToken = rotatedRefreshToken
+                rotatedRefreshToken = rotatedRefreshToken,
+                rotatedVerifiedSession = rotatedVerifiedSession
             )
         }
 
@@ -121,7 +127,8 @@ internal object GroupRideRemoteStatusParser {
                 rideId = rideId,
                 reason = errorMessage ?: "Caller is no longer an active participant in Group Ride '$rideId'.",
                 rotatedAccessToken = rotatedAccessToken,
-                rotatedRefreshToken = rotatedRefreshToken
+                rotatedRefreshToken = rotatedRefreshToken,
+                rotatedVerifiedSession = rotatedVerifiedSession
             )
         }
 
@@ -204,27 +211,50 @@ internal object GroupRideRemoteStatusParser {
 }
 
 internal class HttpUrlConnectionGroupRideStatusTransport(
-    private val refreshTransport: LiveLocationTransport = HttpUrlConnectionLiveLocationTransport()
+    private val refreshTransport: LiveLocationTransport = HttpUrlConnectionLiveLocationTransport(),
+    private val sessionVerifier: SupabaseSessionVerifier = HttpUrlConnectionSupabaseSessionVerifier(refreshTransport),
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) : GroupRideRemoteStatusTransport {
 
     override fun checkRideStatus(
         credentials: NativeGroupRideCredentialStore.GroupRideCredentials
     ): GroupRideRemoteStatusOutcome {
-        val url = credentials.supabaseUrl.trimEnd('/')
-        if (url.isBlank() || credentials.publishableKey.isBlank() || credentials.accessToken.isBlank()) {
+        return executeCheck(
+            credentials = credentials,
+            preVerifiedSession = null
+        )
+    }
+
+    internal fun checkPreVerifiedRideStatus(
+        credentials: NativeGroupRideCredentialStore.GroupRideCredentials,
+        preVerifiedSession: NativeGroupRideCredentialStore.VerifiedAuthSession
+    ): GroupRideRemoteStatusOutcome {
+        return executeCheck(
+            credentials = credentials,
+            preVerifiedSession = preVerifiedSession
+        )
+    }
+
+    private fun executeCheck(
+        credentials: NativeGroupRideCredentialStore.GroupRideCredentials,
+        preVerifiedSession: NativeGroupRideCredentialStore.VerifiedAuthSession?
+    ): GroupRideRemoteStatusOutcome {
+        val endpointCheck = SupabaseEndpointValidator.validate(credentials.supabaseUrl, credentials.publishableKey)
+        if (endpointCheck is SupabaseEndpointValidator.EndpointValidationResult.Invalid) {
             return GroupRideRemoteStatusOutcome.TransientFailure(
-                reason = "Missing credentials to verify Group Ride status.",
+                reason = endpointCheck.reason,
                 retryable = false
             )
         }
+        val validEndpoint = endpointCheck as SupabaseEndpointValidator.EndpointValidationResult.Valid
 
-        val originalSub = GroupRideIdentityVerifier.extractVerifiedSubject(
-            accessToken = credentials.accessToken,
-            allowExpired = credentials.refreshToken.isNotBlank()
-        ) ?: return GroupRideRemoteStatusOutcome.TransientFailure(
-            reason = "Missing or malformed JWT subject for Group Ride verification.",
-            retryable = false
-        )
+        // Untrusted structural pre-check only before verifying against Supabase Auth.
+        val preCheckClaims = GroupRideIdentityVerifier.parseUntrustedJwtClaims(credentials.accessToken)
+            ?: return GroupRideRemoteStatusOutcome.TransientFailure(
+                reason = "Missing or malformed JWT subject for Group Ride verification.",
+                retryable = false
+            )
+        val originalSub = preCheckClaims.subject!!
         if (credentials.participantUserId != null && credentials.participantUserId != originalSub) {
             return GroupRideRemoteStatusOutcome.TransientFailure(
                 reason = "Group Ride credential identity mismatch.",
@@ -233,64 +263,138 @@ internal class HttpUrlConnectionGroupRideStatusTransport(
         }
 
         var accessToken = credentials.accessToken
-        var rotatedAccess: String? = null
-        var rotatedRefresh: String? = null
+        var rotatedVerifiedSession: NativeGroupRideCredentialStore.VerifiedAuthSession? = null
+        var verifiedCallerUserId: String? = preVerifiedSession
+            ?.takeIf {
+                it.verifiedUserId == originalSub &&
+                    it.accessToken == credentials.accessToken &&
+                    SupabaseEndpointValidator.sameOrigin(it.supabaseUrl, validEndpoint.normalizedUrl)
+            }
+            ?.verifiedUserId
 
-        var response = postGetGroupRideDetails(
-            supabaseUrl = url,
-            publishableKey = credentials.publishableKey,
-            accessToken = accessToken,
-            rideId = credentials.activeRideId
-        )
-
-        if (response.httpStatus == 401 && credentials.refreshToken.isNotBlank()) {
-            when (val refresh = refreshTransport.refreshSessionTokens(url, credentials.publishableKey, credentials.refreshToken)) {
-                is TokenRefreshOutcome.Success -> {
-                    val refreshedSub = GroupRideIdentityVerifier.extractVerifiedSubject(
-                        accessToken = refresh.accessToken,
-                        allowExpired = false
+        if (verifiedCallerUserId == null) {
+            val isTokenExpired = GroupRideIdentityVerifier.isExpired(preCheckClaims, clockMs())
+            val verificationOutcome = if (isTokenExpired) {
+                if (credentials.refreshToken.isBlank()) {
+                    SessionVerificationOutcome.Rejected("Session expired before Group Ride status verification.")
+                } else {
+                    sessionVerifier.refreshAndVerifySession(
+                        supabaseUrl = validEndpoint.normalizedUrl,
+                        publishableKey = validEndpoint.publishableKey,
+                        refreshToken = credentials.refreshToken,
+                        expectedUserId = originalSub
                     )
-                    if (refreshedSub == null || refreshedSub != originalSub) {
+                }
+            } else {
+                when (
+                    val initialVerify = sessionVerifier.verifyAccessToken(
+                        supabaseUrl = validEndpoint.normalizedUrl,
+                        publishableKey = validEndpoint.publishableKey,
+                        accessToken = accessToken,
+                        refreshToken = credentials.refreshToken
+                    )
+                ) {
+                    is SessionVerificationOutcome.Rejected -> {
+                        if (credentials.refreshToken.isNotBlank()) {
+                            sessionVerifier.refreshAndVerifySession(
+                                supabaseUrl = validEndpoint.normalizedUrl,
+                                publishableKey = validEndpoint.publishableKey,
+                                refreshToken = credentials.refreshToken,
+                                expectedUserId = originalSub
+                            )
+                        } else {
+                            initialVerify
+                        }
+                    }
+                    else -> initialVerify
+                }
+            }
+
+            when (verificationOutcome) {
+                is SessionVerificationOutcome.Verified -> {
+                    if (verificationOutcome.session.verifiedUserId != originalSub) {
                         return GroupRideRemoteStatusOutcome.TransientFailure(
-                            reason = "Refreshed token identity did not match Group Ride account.",
+                            reason = "Verified Supabase account identity did not match Group Ride owner.",
                             retryable = false
                         )
                     }
-                    accessToken = refresh.accessToken
-                    rotatedAccess = refresh.accessToken
-                    rotatedRefresh = refresh.refreshToken
-                    response = postGetGroupRideDetails(
-                        supabaseUrl = url,
-                        publishableKey = credentials.publishableKey,
-                        accessToken = accessToken,
-                        rideId = credentials.activeRideId
-                    )
+                    verifiedCallerUserId = verificationOutcome.session.verifiedUserId
+                    if (verificationOutcome.session.accessToken != accessToken) {
+                        accessToken = verificationOutcome.session.accessToken
+                        rotatedVerifiedSession = verificationOutcome.session
+                    }
                 }
-                is TokenRefreshOutcome.InvalidGrant -> {
+                is SessionVerificationOutcome.Rejected -> {
                     return GroupRideRemoteStatusOutcome.TransientFailure(
-                        reason = refresh.errorMessage ?: "Session expired before Group Ride status verification.",
+                        reason = verificationOutcome.reason,
                         retryable = false
                     )
                 }
-                is TokenRefreshOutcome.TransientError -> {
+                is SessionVerificationOutcome.TransientFailure -> {
                     return GroupRideRemoteStatusOutcome.TransientFailure(
-                        reason = refresh.errorMessage ?: "Offline or temporary error refreshing session.",
+                        reason = verificationOutcome.reason,
                         retryable = true
                     )
                 }
             }
         }
 
-        val callerUserId = GroupRideIdentityVerifier.extractVerifiedSubject(
+        var response = postGetGroupRideDetails(
+            supabaseUrl = validEndpoint.normalizedUrl,
+            publishableKey = validEndpoint.publishableKey,
             accessToken = accessToken,
-            allowExpired = false
-        ) ?: return GroupRideRemoteStatusOutcome.TransientFailure(
-            reason = "Unable to verify caller identity from access token.",
-            retryable = false
+            rideId = credentials.activeRideId
         )
+
+        if (response.httpStatus == 401 && rotatedVerifiedSession == null && credentials.refreshToken.isNotBlank()) {
+            when (
+                val refreshOutcome = sessionVerifier.refreshAndVerifySession(
+                    supabaseUrl = validEndpoint.normalizedUrl,
+                    publishableKey = validEndpoint.publishableKey,
+                    refreshToken = credentials.refreshToken,
+                    expectedUserId = originalSub
+                )
+            ) {
+                is SessionVerificationOutcome.Verified -> {
+                    if (refreshOutcome.session.verifiedUserId != originalSub) {
+                        return GroupRideRemoteStatusOutcome.TransientFailure(
+                            reason = "Refreshed token identity did not match Group Ride account.",
+                            retryable = false
+                        )
+                    }
+                    verifiedCallerUserId = refreshOutcome.session.verifiedUserId
+                    accessToken = refreshOutcome.session.accessToken
+                    rotatedVerifiedSession = refreshOutcome.session
+                    response = postGetGroupRideDetails(
+                        supabaseUrl = validEndpoint.normalizedUrl,
+                        publishableKey = validEndpoint.publishableKey,
+                        accessToken = accessToken,
+                        rideId = credentials.activeRideId
+                    )
+                }
+                is SessionVerificationOutcome.Rejected -> {
+                    return GroupRideRemoteStatusOutcome.TransientFailure(
+                        reason = refreshOutcome.reason,
+                        retryable = false
+                    )
+                }
+                is SessionVerificationOutcome.TransientFailure -> {
+                    return GroupRideRemoteStatusOutcome.TransientFailure(
+                        reason = refreshOutcome.reason,
+                        retryable = true
+                    )
+                }
+            }
+        }
+
+        val callerUserId = verifiedCallerUserId
+            ?: return GroupRideRemoteStatusOutcome.TransientFailure(
+                reason = "Unable to verify caller identity from Supabase session.",
+                retryable = false
+            )
         if (callerUserId != originalSub) {
             return GroupRideRemoteStatusOutcome.TransientFailure(
-                reason = "Access token identity does not match Group Ride owner.",
+                reason = "Verified Supabase user identity does not match Group Ride owner.",
                 retryable = false
             )
         }
@@ -299,8 +403,9 @@ internal class HttpUrlConnectionGroupRideStatusTransport(
             httpStatus = response.httpStatus,
             responseBody = response.body,
             callerUserId = callerUserId,
-            rotatedAccessToken = rotatedAccess,
-            rotatedRefreshToken = rotatedRefresh
+            rotatedAccessToken = rotatedVerifiedSession?.accessToken,
+            rotatedRefreshToken = rotatedVerifiedSession?.refreshToken,
+            rotatedVerifiedSession = rotatedVerifiedSession
         )
     }
 
@@ -316,7 +421,7 @@ internal class HttpUrlConnectionGroupRideStatusTransport(
         rideId: String
     ): HttpResponse {
         val endpoint = "$supabaseUrl/rest/v1/rpc/get_group_ride_details"
-        val bodyJson = JSONObject().put("p_ride_id", rideId).toString()
+        val bodyJson = "{\"p_ride_id\":${GroupRideCredentialCodec.quoteJsonString(rideId)}}"
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -336,9 +441,7 @@ internal class HttpUrlConnectionGroupRideStatusTransport(
                 .orEmpty()
             HttpResponse(status, responseText)
         } catch (failure: Exception) {
-            val wrapped = JSONObject()
-                .put("message", failure.message ?: "Network unreachable.")
-                .toString()
+            val wrapped = "{\"message\":${GroupRideCredentialCodec.quoteJsonString(failure.message ?: "Network unreachable.")}}"
             HttpResponse(0, wrapped)
         } finally {
             connection?.disconnect()
@@ -368,12 +471,14 @@ internal data class GroupRideReconciliationSummary(
 internal class GroupRideRecoveryCoordinator(
     private val repository: GroupRideRepository,
     private val transport: GroupRideRemoteStatusTransport,
-    private val clockMs: () -> Long = { System.currentTimeMillis() }
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val sessionVerifier: SupabaseSessionVerifier? = null
 ) {
     suspend fun reconcileUnfinishedRecords(
         participantUserId: String,
         loadCredentials: (rideId: String, expectedParticipantUserId: String) -> NativeGroupRideCredentialStore.GroupRideCredentials?,
         onTokensRotated: (String, String) -> Unit = { _, _ -> },
+        onVerifiedSessionRotated: (NativeGroupRideCredentialStore.VerifiedAuthSession) -> Unit = {},
         onResumeRide: suspend (GroupRideRecord, GroupRideRemoteStatusOutcome.StillActive) -> Boolean,
         onRideFinalized: (rideId: String, localRecordId: String) -> Unit = { _, _ -> },
         onlyRideId: String? = null
@@ -400,22 +505,98 @@ internal class GroupRideRecoveryCoordinator(
                 pendingRetry.add(record.rideId)
                 continue
             }
-            val tokenSub = GroupRideIdentityVerifier.extractVerifiedSubject(
-                accessToken = credentials.accessToken,
-                nowMs = clockMs(),
-                allowExpired = credentials.refreshToken.isNotBlank()
-            )
-            if (tokenSub == null ||
+            val nowMs = clockMs()
+            val claims = GroupRideIdentityVerifier.parseUntrustedJwtClaims(credentials.accessToken)
+            val tokenSub = claims?.subject
+            if (claims == null ||
+                tokenSub == null ||
                 tokenSub != ownerUserId ||
                 (credentials.participantUserId != null && credentials.participantUserId != ownerUserId)
             ) {
-                // Never verify or finalize a user's ride record without an exact verified JWT subject match.
+                // Never verify or finalize a user's ride record without a matching participant identity.
+                pendingRetry.add(record.rideId)
+                continue
+            }
+            val isTokenExpired = GroupRideIdentityVerifier.isExpired(claims, nowMs)
+            if (isTokenExpired && credentials.refreshToken.isBlank()) {
                 pendingRetry.add(record.rideId)
                 continue
             }
 
-            when (val outcome = transport.checkRideStatus(credentials)) {
+            var credentialsToUse = credentials
+            var preVerifiedSession: NativeGroupRideCredentialStore.VerifiedAuthSession? = null
+            if (sessionVerifier != null) {
+                val endpointCheck = SupabaseEndpointValidator.validate(
+                    credentials.supabaseUrl,
+                    credentials.publishableKey
+                )
+                if (endpointCheck !is SupabaseEndpointValidator.EndpointValidationResult.Valid) {
+                    pendingRetry.add(record.rideId)
+                    continue
+                }
+                val verifiedOutcome = if (isTokenExpired) {
+                    sessionVerifier.refreshAndVerifySession(
+                        supabaseUrl = endpointCheck.normalizedUrl,
+                        publishableKey = endpointCheck.publishableKey,
+                        refreshToken = credentials.refreshToken,
+                        expectedUserId = ownerUserId
+                    )
+                } else {
+                    when (
+                        val initial = sessionVerifier.verifyAccessToken(
+                            supabaseUrl = endpointCheck.normalizedUrl,
+                            publishableKey = endpointCheck.publishableKey,
+                            accessToken = credentials.accessToken,
+                            refreshToken = credentials.refreshToken
+                        )
+                    ) {
+                        is SessionVerificationOutcome.Rejected -> {
+                            if (credentials.refreshToken.isNotBlank()) {
+                                sessionVerifier.refreshAndVerifySession(
+                                    supabaseUrl = endpointCheck.normalizedUrl,
+                                    publishableKey = endpointCheck.publishableKey,
+                                    refreshToken = credentials.refreshToken,
+                                    expectedUserId = ownerUserId
+                                )
+                            } else {
+                                initial
+                            }
+                        }
+                        else -> initial
+                    }
+                }
+
+                if (verifiedOutcome !is SessionVerificationOutcome.Verified ||
+                    verifiedOutcome.session.verifiedUserId != ownerUserId
+                ) {
+                    // Server rejected or could not verify credentials: fail closed and keep record intact.
+                    pendingRetry.add(record.rideId)
+                    continue
+                }
+                preVerifiedSession = verifiedOutcome.session
+                if (verifiedOutcome.session.accessToken != credentials.accessToken) {
+                    val rotatedRefresh = verifiedOutcome.session.refreshToken.ifBlank { credentials.refreshToken }
+                    onTokensRotated(verifiedOutcome.session.accessToken, rotatedRefresh)
+                    onVerifiedSessionRotated(verifiedOutcome.session.copy(refreshToken = rotatedRefresh))
+                    credentialsToUse = credentials.copy(
+                        accessToken = verifiedOutcome.session.accessToken,
+                        refreshToken = rotatedRefresh,
+                        participantUserId = ownerUserId
+                    )
+                }
+            }
+
+            val outcome = if (preVerifiedSession != null && transport is HttpUrlConnectionGroupRideStatusTransport) {
+                transport.checkPreVerifiedRideStatus(credentialsToUse, preVerifiedSession)
+            } else {
+                transport.checkRideStatus(credentialsToUse)
+            }
+
+            when (outcome) {
                 is GroupRideRemoteStatusOutcome.StillActive -> {
+                    outcome.rotatedVerifiedSession?.let { rotated ->
+                        onVerifiedSessionRotated(rotated)
+                    }
                     if (outcome.rotatedAccessToken != null && outcome.rotatedRefreshToken != null) {
                         onTokensRotated(outcome.rotatedAccessToken, outcome.rotatedRefreshToken)
                     }
@@ -427,6 +608,9 @@ internal class GroupRideRecoveryCoordinator(
                 }
 
                 is GroupRideRemoteStatusOutcome.EndedOrRemoved -> {
+                    outcome.rotatedVerifiedSession?.let { rotated ->
+                        onVerifiedSessionRotated(rotated)
+                    }
                     if (outcome.rotatedAccessToken != null && outcome.rotatedRefreshToken != null) {
                         onTokensRotated(outcome.rotatedAccessToken, outcome.rotatedRefreshToken)
                     }

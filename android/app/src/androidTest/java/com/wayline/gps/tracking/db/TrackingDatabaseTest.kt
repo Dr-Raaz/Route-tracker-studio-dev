@@ -65,6 +65,79 @@ class TrackingDatabaseTest {
         assertTrue(tables.contains("gps_samples"))
         assertTrue(tables.contains("group_ride_records"))
         assertTrue(tables.contains("group_ride_samples"))
+
+        val recordCols = HashMap<String, Int>()
+        db.query("PRAGMA table_info('group_ride_records')").use { cursor ->
+            val nameIdx = cursor.getColumnIndexOrThrow("name")
+            val pkIdx = cursor.getColumnIndexOrThrow("pk")
+            while (cursor.moveToNext()) {
+                recordCols[cursor.getString(nameIdx)] = cursor.getInt(pkIdx)
+            }
+        }
+        assertEquals(27, recordCols.size)
+        assertEquals(1, recordCols["local_record_id"])
+        assertEquals(0, recordCols["ride_id"])
+        assertTrue(recordCols.containsKey("participant_user_id"))
+        assertTrue(recordCols.containsKey("tracking_session_id"))
+
+        val recordIndexes = HashSet<String>()
+        db.query("PRAGMA index_list('group_ride_records')").use { cursor ->
+            val nameIdx = cursor.getColumnIndexOrThrow("name")
+            while (cursor.moveToNext()) {
+                recordIndexes.add(cursor.getString(nameIdx))
+            }
+        }
+        assertTrue(recordIndexes.contains("index_group_ride_records_status"))
+        assertTrue(recordIndexes.contains("index_group_ride_records_started_at"))
+        assertTrue(recordIndexes.contains("index_group_ride_records_updated_at"))
+        assertTrue(recordIndexes.contains("index_group_ride_records_ride_id"))
+        assertTrue(recordIndexes.contains("index_group_ride_records_participant_user_id"))
+        assertTrue(recordIndexes.contains("index_group_ride_records_ride_id_participant_user_id"))
+        assertTrue(recordIndexes.contains("index_group_ride_records_tracking_session_id"))
+
+        val sampleCols = HashSet<String>()
+        db.query("PRAGMA table_info('group_ride_samples')").use { cursor ->
+            val nameIdx = cursor.getColumnIndexOrThrow("name")
+            while (cursor.moveToNext()) {
+                sampleCols.add(cursor.getString(nameIdx))
+            }
+        }
+        assertEquals(21, sampleCols.size)
+        assertTrue(sampleCols.contains("local_record_id"))
+        assertTrue(sampleCols.contains("ride_id"))
+        assertTrue(sampleCols.contains("tracking_session_id"))
+
+        val sampleIndexes = HashSet<String>()
+        db.query("PRAGMA index_list('group_ride_samples')").use { cursor ->
+            val nameIdx = cursor.getColumnIndexOrThrow("name")
+            while (cursor.moveToNext()) {
+                sampleIndexes.add(cursor.getString(nameIdx))
+            }
+        }
+        assertTrue(sampleIndexes.contains("index_group_ride_samples_local_record_id"))
+        assertTrue(sampleIndexes.contains("index_group_ride_samples_ride_id"))
+        assertTrue(sampleIndexes.contains("index_group_ride_samples_tracking_session_id"))
+        assertTrue(sampleIndexes.contains("index_group_ride_samples_timestamp"))
+        assertTrue(sampleIndexes.contains("index_group_ride_samples_local_record_id_timestamp"))
+        assertTrue(sampleIndexes.contains("index_group_ride_samples_ride_id_timestamp"))
+        assertTrue(sampleIndexes.contains("index_group_ride_samples_sample_key"))
+
+        var foundV3Fk = false
+        db.query("PRAGMA foreign_key_list('group_ride_samples')").use { cursor ->
+            val tableIdx = cursor.getColumnIndexOrThrow("table")
+            val fromIdx = cursor.getColumnIndexOrThrow("from")
+            val toIdx = cursor.getColumnIndexOrThrow("to")
+            while (cursor.moveToNext()) {
+                if (
+                    cursor.getString(tableIdx) == "group_ride_records" &&
+                    cursor.getString(fromIdx) == "local_record_id" &&
+                    cursor.getString(toIdx) == "local_record_id"
+                ) {
+                    foundV3Fk = true
+                }
+            }
+        }
+        assertTrue(foundV3Fk)
         db.close()
     }
 
@@ -834,6 +907,123 @@ class TrackingDatabaseTest {
             assertEquals(3, cursor.getInt(0))
         }
         migratedDb.close()
+    }
+
+    @Test
+    fun migration1To2To3ChainedUpgradePreservesSoloAndLegacyGroupRideData() {
+        val dbName = "migration-1-to-2-to-3-validation.db"
+        migrationTestHelper.createDatabase(dbName, 1).apply {
+            execSQL(
+                """
+                INSERT INTO tracking_sessions (
+                    id, name, status, source, provider_kind,
+                    created_at, started_at, ended_at, updated_at, duration_ms,
+                    distance_meters, average_speed_mps, max_speed_mps, sample_count, filtered_point_count,
+                    start_latitude, start_longitude, end_latitude, end_longitude,
+                    preview_coordinates_json, sample_revision, statistics_version, checkpoint_capture_at
+                ) VALUES (
+                    'solo-chain-1', 'Solo Chain Run', 'completed', 'gps', 'android-fused-service',
+                    1760000000000, 1760000000000, 1760000100000, 1760000100000, 100000,
+                    900.0, 9.0, 12.0, 1, 1,
+                    37.7000, -122.4000, 37.7000, -122.4000,
+                    '[[37.7,-122.4]]', 1, 1, 1760000050000
+                )
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO gps_samples (
+                    session_id, ordinal, sample_key, latitude, longitude, timestamp, captured_at,
+                    elapsed_realtime_nanos, accuracy_meters, altitude_meters, vertical_accuracy_meters,
+                    speed_mps, speed_accuracy_mps, bearing_degrees, bearing_accuracy_degrees,
+                    provider, source, is_mock
+                ) VALUES (
+                    'solo-chain-1', 0, 'solo-chain-1:0', 37.7000, -122.4000, 1760000050000, 1760000050100,
+                    1500000000, 4.0, 12.0, 2.5, 9.0, 0.3, 90.0, 4.0,
+                    'fused', 'gps', 0
+                )
+                """.trimIndent()
+            )
+            close()
+        }
+
+        val v2Db = migrationTestHelper.runMigrationsAndValidate(
+            dbName,
+            2,
+            true,
+            TrackingDatabaseMigrations.MIGRATION_1_2
+        )
+        v2Db.execSQL(
+            """
+            INSERT INTO group_ride_records (
+                ride_id, name, group_username, destination, transport_category, role, status,
+                participant_count, participant_names_json, created_at, started_at, ended_at, updated_at,
+                duration_ms, distance_meters, average_speed_mps, max_speed_mps, sample_count,
+                start_latitude, start_longitude, end_latitude, end_longitude,
+                preview_coordinates_json, checkpoint_capture_at
+            ) VALUES (
+                'chain-ride-1', 'Chained Legacy Ride', 'chain_ride', 'Marin Headlands', 'car', 'leader', 'recording',
+                4, '["Sam","Lee"]', 1760000200000, 1760000200000, NULL, 1760000220000,
+                20000, 420.0, 14.0, 18.0, 1,
+                37.8300, -122.4800, 37.8310, -122.4810,
+                '[[37.83,-122.48]]', 1760000220000
+            )
+            """.trimIndent()
+        )
+        v2Db.execSQL(
+            """
+            INSERT INTO group_ride_samples (
+                ride_id, ordinal, sample_key, latitude, longitude, timestamp, captured_at,
+                elapsed_realtime_nanos, accuracy_meters, altitude_meters, vertical_accuracy_meters,
+                speed_mps, speed_accuracy_mps, bearing_degrees, bearing_accuracy_degrees,
+                provider, source, is_mock
+            ) VALUES (
+                'chain-ride-1', 0, 'chain-ride-1:0', 37.8300, -122.4800, 1760000210000, 1760000210100,
+                2500000000, 5.0, 20.0, 3.0, 14.0, 0.4, 270.0, 5.0,
+                'fused', 'gps', 0
+            )
+            """.trimIndent()
+        )
+        v2Db.close()
+
+        val v3Db = migrationTestHelper.runMigrationsAndValidate(
+            dbName,
+            3,
+            true,
+            TrackingDatabaseMigrations.MIGRATION_2_3
+        )
+        v3Db.execSQL("PRAGMA foreign_keys=ON")
+
+        v3Db.query("PRAGMA foreign_key_check('group_ride_samples')").use { cursor ->
+            assertFalse(cursor.moveToFirst())
+        }
+        v3Db.query("SELECT id, name, distance_meters FROM tracking_sessions WHERE id = 'solo-chain-1'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("Solo Chain Run", cursor.getString(1))
+            assertEquals(900.0, cursor.getDouble(2), 0.01)
+        }
+        v3Db.query("SELECT COUNT(*) FROM gps_samples WHERE session_id = 'solo-chain-1'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(0))
+        }
+        v3Db.query(
+            "SELECT local_record_id, ride_id, participant_user_id, tracking_session_id FROM group_ride_records WHERE ride_id = 'chain-ride-1'"
+        ).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("legacy:chain-ride-1", cursor.getString(0))
+            assertEquals("chain-ride-1", cursor.getString(1))
+            assertTrue(cursor.isNull(2))
+            assertEquals("legacy-session:chain-ride-1", cursor.getString(3))
+        }
+        v3Db.query(
+            "SELECT local_record_id, ride_id, tracking_session_id FROM group_ride_samples WHERE ride_id = 'chain-ride-1'"
+        ).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("legacy:chain-ride-1", cursor.getString(0))
+            assertEquals("chain-ride-1", cursor.getString(1))
+            assertEquals("legacy-session:chain-ride-1", cursor.getString(2))
+        }
+        v3Db.close()
     }
 
     @Test

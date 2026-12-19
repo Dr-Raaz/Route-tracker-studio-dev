@@ -131,12 +131,14 @@ class WaylineLocationForegroundService : Service() {
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
     private var groupRideMonitorJob: Job? = null
     private val groupRideReconcileQueued = AtomicBoolean(false)
+    private val sessionVerifier: SupabaseSessionVerifier = HttpUrlConnectionSupabaseSessionVerifier()
     private val groupRideStatusTransport: GroupRideRemoteStatusTransport =
-        HttpUrlConnectionGroupRideStatusTransport()
+        HttpUrlConnectionGroupRideStatusTransport(sessionVerifier = sessionVerifier)
     private val groupRideRecoveryCoordinator by lazy {
         GroupRideRecoveryCoordinator(
             repository = groupRideRepository,
-            transport = groupRideStatusTransport
+            transport = groupRideStatusTransport,
+            sessionVerifier = sessionVerifier
         )
     }
 
@@ -1003,7 +1005,7 @@ class WaylineLocationForegroundService : Service() {
     }
 
     private suspend fun reconcileGroupRideRecordsRemotely(allowResume: Boolean) {
-        val currentUserId = NativeGroupRideCredentialStore.resolveAuthenticatedUserId(applicationContext)
+        val currentUserId = NativeGroupRideCredentialStore.resolveRecoverableUserId(applicationContext)
             ?.takeIf { it.isNotBlank() }
             ?: run {
                 pendingGroupRideRecovery = false
@@ -1015,19 +1017,17 @@ class WaylineLocationForegroundService : Service() {
                 loadCredentials = { rideId, expectedUserId ->
                     NativeGroupRideCredentialStore.resolveForRide(applicationContext, rideId, expectedUserId)
                 },
-                onTokensRotated = { rotatedAccess, rotatedRefresh ->
-                    NativeGroupRideCredentialStore.syncAuthEnvelope(
-                        applicationContext,
-                        supabaseUrl = null,
-                        publishableKey = null,
-                        accessToken = rotatedAccess,
-                        refreshToken = rotatedRefresh
-                    )
-                    NativeLiveShareCredentialStore.updateTokens(
-                        applicationContext,
-                        rotatedAccess,
-                        rotatedRefresh
-                    )
+                onVerifiedSessionRotated = { rotated ->
+                    if (rotated.verifiedUserId == currentUserId) {
+                        NativeGroupRideCredentialStore.syncVerifiedAuthSession(applicationContext, rotated)
+                        if (rotated.refreshToken.isNotBlank()) {
+                            NativeLiveShareCredentialStore.updateTokens(
+                                applicationContext,
+                                rotated.accessToken,
+                                rotated.refreshToken
+                            )
+                        }
+                    }
                 },
                 onResumeRide = { record, outcome ->
                     val ownerId = record.participantUserId
@@ -1092,24 +1092,19 @@ class WaylineLocationForegroundService : Service() {
                 ) ?: continue
                 when (val outcome = groupRideStatusTransport.checkRideStatus(creds)) {
                     is GroupRideRemoteStatusOutcome.StillActive -> {
-                        if (outcome.rotatedAccessToken != null && outcome.rotatedRefreshToken != null) {
-                            val rotatedSub = GroupRideIdentityVerifier.extractVerifiedSubject(
-                                accessToken = outcome.rotatedAccessToken,
-                                allowExpired = false
-                            )
-                            if (rotatedSub == activeUserId) {
-                                NativeGroupRideCredentialStore.syncAuthEnvelope(
+                        outcome.rotatedVerifiedSession?.let { rotated ->
+                            if (rotated.verifiedUserId == activeUserId) {
+                                NativeGroupRideCredentialStore.syncVerifiedAuthSession(
                                     applicationContext,
-                                    supabaseUrl = null,
-                                    publishableKey = null,
-                                    accessToken = outcome.rotatedAccessToken,
-                                    refreshToken = outcome.rotatedRefreshToken
+                                    rotated
                                 )
-                                NativeLiveShareCredentialStore.updateTokens(
-                                    applicationContext,
-                                    outcome.rotatedAccessToken,
-                                    outcome.rotatedRefreshToken
-                                )
+                                if (rotated.refreshToken.isNotBlank()) {
+                                    NativeLiveShareCredentialStore.updateTokens(
+                                        applicationContext,
+                                        rotated.accessToken,
+                                        rotated.refreshToken
+                                    )
+                                }
                             }
                         }
                         if (outcome.name != null || outcome.participantCount > 0) {
@@ -1124,24 +1119,19 @@ class WaylineLocationForegroundService : Service() {
                         }
                     }
                     is GroupRideRemoteStatusOutcome.EndedOrRemoved -> {
-                        if (outcome.rotatedAccessToken != null && outcome.rotatedRefreshToken != null) {
-                            val rotatedSub = GroupRideIdentityVerifier.extractVerifiedSubject(
-                                accessToken = outcome.rotatedAccessToken,
-                                allowExpired = false
-                            )
-                            if (rotatedSub == activeUserId) {
-                                NativeGroupRideCredentialStore.syncAuthEnvelope(
+                        outcome.rotatedVerifiedSession?.let { rotated ->
+                            if (rotated.verifiedUserId == activeUserId) {
+                                NativeGroupRideCredentialStore.syncVerifiedAuthSession(
                                     applicationContext,
-                                    supabaseUrl = null,
-                                    publishableKey = null,
-                                    accessToken = outcome.rotatedAccessToken,
-                                    refreshToken = outcome.rotatedRefreshToken
+                                    rotated
                                 )
-                                NativeLiveShareCredentialStore.updateTokens(
-                                    applicationContext,
-                                    outcome.rotatedAccessToken,
-                                    outcome.rotatedRefreshToken
-                                )
+                                if (rotated.refreshToken.isNotBlank()) {
+                                    NativeLiveShareCredentialStore.updateTokens(
+                                        applicationContext,
+                                        rotated.accessToken,
+                                        rotated.refreshToken
+                                    )
+                                }
                             }
                         }
                         controller.stopGroupRideRecording(
@@ -1272,13 +1262,26 @@ class WaylineLocationForegroundService : Service() {
                     rotatedAccess,
                     rotatedRefresh
                 )
-                NativeGroupRideCredentialStore.syncAuthEnvelope(
-                    applicationContext,
-                    supabaseUrl = null,
-                    publishableKey = null,
-                    accessToken = rotatedAccess,
-                    refreshToken = rotatedRefresh
-                )
+                val activeAuthSession = NativeGroupRideCredentialStore.loadAuthSession(applicationContext)
+                if (activeAuthSession != null && !isDestroyed) {
+                    serviceScope.launch(Dispatchers.IO) {
+                        val verification = sessionVerifier.verifyAccessToken(
+                            supabaseUrl = activeAuthSession.supabaseUrl,
+                            publishableKey = activeAuthSession.publishableKey,
+                            accessToken = rotatedAccess,
+                            refreshToken = rotatedRefresh
+                        )
+                        if (!isDestroyed &&
+                            verification is SessionVerificationOutcome.Verified &&
+                            verification.session.verifiedUserId == activeAuthSession.verifiedUserId
+                        ) {
+                            NativeGroupRideCredentialStore.syncVerifiedAuthSession(
+                                applicationContext,
+                                verification.session
+                            )
+                        }
+                    }
+                }
             },
             onChatSessionRevoked = { revokedSessionId ->
                 NativeLiveShareCredentialStore.removeChatSessionId(applicationContext, revokedSessionId)

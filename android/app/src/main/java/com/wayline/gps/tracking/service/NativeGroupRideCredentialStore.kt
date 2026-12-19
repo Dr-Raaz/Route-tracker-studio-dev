@@ -4,6 +4,9 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -11,25 +14,25 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Pure JVM JSON codec and identity-isolation state machine for Group Ride verification credentials.
+ * Pure JVM JSON codec for Group Ride active-ride credentials and server-verified auth sessions.
  */
 internal object GroupRideCredentialCodec {
     fun encode(credentials: NativeGroupRideCredentialStore.GroupRideCredentials): String {
         val sb = StringBuilder()
         sb.append('{')
-        sb.append("\"url\":").append(quoteString(credentials.supabaseUrl)).append(',')
-        sb.append("\"key\":").append(quoteString(credentials.publishableKey)).append(',')
-        sb.append("\"access\":").append(quoteString(credentials.accessToken)).append(',')
-        sb.append("\"refresh\":").append(quoteString(credentials.refreshToken)).append(',')
-        sb.append("\"activeRideId\":").append(quoteString(credentials.activeRideId))
+        sb.append("\"url\":").append(quoteJsonString(credentials.supabaseUrl)).append(',')
+        sb.append("\"key\":").append(quoteJsonString(credentials.publishableKey)).append(',')
+        sb.append("\"access\":").append(quoteJsonString(credentials.accessToken)).append(',')
+        sb.append("\"refresh\":").append(quoteJsonString(credentials.refreshToken)).append(',')
+        sb.append("\"activeRideId\":").append(quoteJsonString(credentials.activeRideId))
         credentials.participantUserId?.takeIf { it.isNotBlank() }?.let {
-            sb.append(",\"participantUserId\":").append(quoteString(it))
+            sb.append(",\"participantUserId\":").append(quoteJsonString(it))
         }
         credentials.trackingSessionId?.takeIf { it.isNotBlank() }?.let {
-            sb.append(",\"trackingSessionId\":").append(quoteString(it))
+            sb.append(",\"trackingSessionId\":").append(quoteJsonString(it))
         }
         credentials.localRecordId?.takeIf { it.isNotBlank() }?.let {
-            sb.append(",\"localRecordId\":").append(quoteString(it))
+            sb.append(",\"localRecordId\":").append(quoteJsonString(it))
         }
         sb.append('}')
         return sb.toString()
@@ -62,7 +65,43 @@ internal object GroupRideCredentialCodec {
         }.getOrNull()
     }
 
-    private fun quoteString(value: String): String {
+    fun encodeAuthSession(session: NativeGroupRideCredentialStore.VerifiedAuthSession): String {
+        val sb = StringBuilder()
+        sb.append('{')
+        sb.append("\"url\":").append(quoteJsonString(session.supabaseUrl)).append(',')
+        sb.append("\"key\":").append(quoteJsonString(session.publishableKey)).append(',')
+        sb.append("\"userId\":").append(quoteJsonString(session.verifiedUserId)).append(',')
+        sb.append("\"access\":").append(quoteJsonString(session.accessToken)).append(',')
+        sb.append("\"refresh\":").append(quoteJsonString(session.refreshToken)).append(',')
+        sb.append("\"verifiedAtMs\":").append(session.verifiedAtMs)
+        sb.append('}')
+        return sb.toString()
+    }
+
+    fun decodeAuthSession(rawJson: String): NativeGroupRideCredentialStore.VerifiedAuthSession? {
+        return runCatching {
+            val map = LiveShareCredentialCodec.parseJsonObject(rawJson) ?: return null
+            val url = (map["url"] as? String)?.trim().orEmpty()
+            val key = (map["key"] as? String)?.trim().orEmpty()
+            val userId = (map["userId"] as? String)?.trim().orEmpty()
+            val access = (map["access"] as? String)?.trim().orEmpty()
+            val refresh = (map["refresh"] as? String)?.trim().orEmpty()
+            val verifiedAtMs = (map["verifiedAtMs"] as? Number)?.toLong() ?: 0L
+            if (url.isBlank() || key.isBlank() || userId.isBlank() || access.isBlank()) {
+                return null
+            }
+            NativeGroupRideCredentialStore.VerifiedAuthSession(
+                supabaseUrl = url,
+                publishableKey = key,
+                verifiedUserId = userId,
+                accessToken = access,
+                refreshToken = refresh,
+                verifiedAtMs = verifiedAtMs
+            )
+        }.getOrNull()
+    }
+
+    internal fun quoteJsonString(value: String): String {
         val sb = StringBuilder(value.length + 2)
         sb.append('"')
         for (ch in value) {
@@ -87,18 +126,389 @@ internal object GroupRideCredentialCodec {
     }
 }
 
+/**
+ * Pure JVM validator for Supabase Auth endpoint URLs and publishable API keys.
+ * Prevents insecure transport, credential injection into URLs, secret/service-role key misuse,
+ * and cross-origin verification redirects away from an active verified backend origin.
+ */
+internal object SupabaseEndpointValidator {
+    sealed class EndpointValidationResult {
+        data class Valid(
+            val normalizedUrl: String,
+            val publishableKey: String
+        ) : EndpointValidationResult()
+
+        data class Invalid(val reason: String) : EndpointValidationResult()
+    }
+
+    fun validate(
+        supabaseUrl: String?,
+        publishableKey: String?,
+        expectedOriginUrl: String? = null
+    ): EndpointValidationResult {
+        val rawUrl = supabaseUrl?.trim()?.trimEnd('/').orEmpty()
+        val rawKey = publishableKey?.trim().orEmpty()
+        if (rawUrl.isEmpty() || rawKey.isEmpty()) {
+            return EndpointValidationResult.Invalid("Supabase URL and publishable key are required.")
+        }
+        if (rawKey.any { it.isWhitespace() || it.code < 0x20 }) {
+            return EndpointValidationResult.Invalid("Supabase publishable key contains invalid characters.")
+        }
+        if (rawKey.startsWith("sb_secret_", ignoreCase = true) || isServiceRoleJwt(rawKey)) {
+            return EndpointValidationResult.Invalid("Secret or service-role keys must never be used on mobile clients.")
+        }
+
+        val parsed = parseNormalizedUri(rawUrl)
+            ?: return EndpointValidationResult.Invalid("Supabase URL is malformed.")
+        val scheme = parsed.scheme.lowercase()
+        val host = parsed.host.lowercase()
+        if (parsed.rawUserInfo != null || parsed.rawQuery != null || parsed.rawFragment != null) {
+            return EndpointValidationResult.Invalid("Supabase URL must not contain userinfo, query parameters, or fragments.")
+        }
+        val isLoopback = host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2"
+        if (scheme != "https" && !(scheme == "http" && isLoopback)) {
+            return EndpointValidationResult.Invalid("Supabase endpoint must use HTTPS.")
+        }
+
+        val expected = expectedOriginUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (expected != null && !sameOrigin(rawUrl, expected)) {
+            return EndpointValidationResult.Invalid("Supabase endpoint origin does not match the active verified session.")
+        }
+
+        return EndpointValidationResult.Valid(
+            normalizedUrl = rawUrl,
+            publishableKey = rawKey
+        )
+    }
+
+    fun sameOrigin(urlA: String?, urlB: String?): Boolean {
+        val uriA = parseNormalizedUri(urlA) ?: return false
+        val uriB = parseNormalizedUri(urlB) ?: return false
+        return uriA.scheme.equals(uriB.scheme, ignoreCase = true) &&
+            uriA.host.equals(uriB.host, ignoreCase = true) &&
+            effectivePort(uriA) == effectivePort(uriB)
+    }
+
+    private fun parseNormalizedUri(raw: String?): URI? {
+        val trimmed = raw?.trim()?.trimEnd('/').orEmpty()
+        if (trimmed.isEmpty()) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        if (uri.scheme.isNullOrBlank() || uri.host.isNullOrBlank()) return null
+        return uri
+    }
+
+    private fun effectivePort(uri: URI): Int {
+        if (uri.port != -1) return uri.port
+        return if (uri.scheme.equals("http", ignoreCase = true)) 80 else 443
+    }
+
+    private fun isServiceRoleJwt(key: String): Boolean {
+        val parts = key.split('.')
+        if (parts.size != 3 || parts[1].isBlank()) return false
+        val payloadBytes = decodeBase64UrlBytes(parts[1]) ?: return false
+        val map = LiveShareCredentialCodec.parseJsonObject(payloadBytes.toString(Charsets.UTF_8)) ?: return false
+        val role = (map["role"] as? String)?.trim()?.lowercase()
+        return role == "service_role"
+    }
+
+    internal fun decodeBase64UrlBytes(input: String): ByteArray? {
+        if (input.isEmpty()) return null
+        var acc = 0
+        var bits = 0
+        val out = ArrayList<Byte>((input.length * 3) / 4)
+        for (ch in input) {
+            if (ch == '=') break
+            val value = when (ch) {
+                in 'A'..'Z' -> ch.code - 'A'.code
+                in 'a'..'z' -> ch.code - 'a'.code + 26
+                in '0'..'9' -> ch.code - '0'.code + 52
+                '+', '-' -> 62
+                '/', '_' -> 63
+                else -> return null
+            }
+            acc = (acc shl 6) or value
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out.add(((acc ushr bits) and 0xFF).toByte())
+            }
+        }
+        return out.toByteArray()
+    }
+}
+
+internal sealed class SessionVerificationOutcome {
+    data class Verified(
+        val session: NativeGroupRideCredentialStore.VerifiedAuthSession
+    ) : SessionVerificationOutcome()
+
+    data class Rejected(val reason: String) : SessionVerificationOutcome()
+
+    data class TransientFailure(val reason: String) : SessionVerificationOutcome()
+}
+
+internal interface SupabaseSessionVerifier {
+    fun verifyAccessToken(
+        supabaseUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        refreshToken: String = ""
+    ): SessionVerificationOutcome
+
+    fun refreshAndVerifySession(
+        supabaseUrl: String,
+        publishableKey: String,
+        refreshToken: String,
+        expectedUserId: String
+    ): SessionVerificationOutcome
+}
+
+/**
+ * Verifies Supabase user sessions against the backend Auth service (`GET /auth/v1/user`
+ * and `POST /auth/v1/token?grant_type=refresh_token`) rather than trusting client-decoded JWT payloads.
+ * Pure JVM implementation (`HttpURLConnection` + [LiveShareCredentialCodec]) with zero Android framework calls.
+ */
+internal class HttpUrlConnectionSupabaseSessionVerifier(
+    private val refreshTransport: LiveLocationTransport? = null,
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
+) : SupabaseSessionVerifier {
+
+    override fun verifyAccessToken(
+        supabaseUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        refreshToken: String
+    ): SessionVerificationOutcome {
+        val endpointCheck = SupabaseEndpointValidator.validate(supabaseUrl, publishableKey)
+        if (endpointCheck is SupabaseEndpointValidator.EndpointValidationResult.Invalid) {
+            return SessionVerificationOutcome.Rejected(endpointCheck.reason)
+        }
+        val validEndpoint = endpointCheck as SupabaseEndpointValidator.EndpointValidationResult.Valid
+
+        val trimmedAccess = accessToken.trim()
+        val nowMs = clockMs()
+        // Untrusted structural pre-check only; never treated as signature proof.
+        val preCheckClaims = GroupRideIdentityVerifier.parseUntrustedJwtClaims(trimmedAccess)
+            ?: return SessionVerificationOutcome.Rejected("Access token is malformed or missing a subject claim.")
+        if (GroupRideIdentityVerifier.isExpired(preCheckClaims, nowMs)) {
+            return SessionVerificationOutcome.Rejected("Access token is expired.")
+        }
+
+        val response = getAuthUser(
+            supabaseUrl = validEndpoint.normalizedUrl,
+            publishableKey = validEndpoint.publishableKey,
+            accessToken = trimmedAccess
+        )
+
+        if (response.httpStatus in 200..299) {
+            val map = LiveShareCredentialCodec.parseJsonObject(response.body)
+            val verifiedUserId = (map?.get("id") as? String)?.trim().orEmpty()
+            if (verifiedUserId.isEmpty()) {
+                return SessionVerificationOutcome.Rejected("Supabase Auth response is missing user identity.")
+            }
+            if (verifiedUserId != preCheckClaims.subject) {
+                return SessionVerificationOutcome.Rejected("Supabase Auth user does not match access token subject.")
+            }
+            return SessionVerificationOutcome.Verified(
+                NativeGroupRideCredentialStore.VerifiedAuthSession(
+                    supabaseUrl = validEndpoint.normalizedUrl,
+                    publishableKey = validEndpoint.publishableKey,
+                    verifiedUserId = verifiedUserId,
+                    accessToken = trimmedAccess,
+                    refreshToken = refreshToken.trim(),
+                    verifiedAtMs = nowMs
+                )
+            )
+        }
+
+        val errorMsg = extractErrorMessage(response.body)
+        if (response.httpStatus == 400 ||
+            response.httpStatus == 401 ||
+            response.httpStatus == 403 ||
+            response.httpStatus == 404 ||
+            response.httpStatus == 422
+        ) {
+            return SessionVerificationOutcome.Rejected(
+                errorMsg ?: "Supabase Auth rejected access token (HTTP ${response.httpStatus})."
+            )
+        }
+
+        return SessionVerificationOutcome.TransientFailure(
+            errorMsg ?: "Unable to verify Supabase session (HTTP ${response.httpStatus})."
+        )
+    }
+
+    override fun refreshAndVerifySession(
+        supabaseUrl: String,
+        publishableKey: String,
+        refreshToken: String,
+        expectedUserId: String
+    ): SessionVerificationOutcome {
+        val endpointCheck = SupabaseEndpointValidator.validate(supabaseUrl, publishableKey)
+        if (endpointCheck is SupabaseEndpointValidator.EndpointValidationResult.Invalid) {
+            return SessionVerificationOutcome.Rejected(endpointCheck.reason)
+        }
+        val validEndpoint = endpointCheck as SupabaseEndpointValidator.EndpointValidationResult.Valid
+
+        val trimmedRefresh = refreshToken.trim()
+        val cleanExpectedUser = expectedUserId.trim()
+        if (trimmedRefresh.isEmpty() || cleanExpectedUser.isEmpty()) {
+            return SessionVerificationOutcome.Rejected("Refresh token and expected participant identity are required.")
+        }
+
+        val refreshOutcome = if (refreshTransport != null) {
+            refreshTransport.refreshSessionTokens(
+                validEndpoint.normalizedUrl,
+                validEndpoint.publishableKey,
+                trimmedRefresh
+            )
+        } else {
+            postRefreshToken(
+                validEndpoint.normalizedUrl,
+                validEndpoint.publishableKey,
+                trimmedRefresh
+            )
+        }
+
+        return when (refreshOutcome) {
+            is TokenRefreshOutcome.Success -> {
+                when (
+                    val verified = verifyAccessToken(
+                        supabaseUrl = validEndpoint.normalizedUrl,
+                        publishableKey = validEndpoint.publishableKey,
+                        accessToken = refreshOutcome.accessToken,
+                        refreshToken = refreshOutcome.refreshToken
+                    )
+                ) {
+                    is SessionVerificationOutcome.Verified -> {
+                        if (verified.session.verifiedUserId != cleanExpectedUser) {
+                            SessionVerificationOutcome.Rejected("Refreshed Supabase session belongs to a different user.")
+                        } else {
+                            verified
+                        }
+                    }
+                    is SessionVerificationOutcome.Rejected -> verified
+                    is SessionVerificationOutcome.TransientFailure -> verified
+                }
+            }
+            is TokenRefreshOutcome.InvalidGrant -> {
+                SessionVerificationOutcome.Rejected(
+                    refreshOutcome.errorMessage ?: "Session expired and refresh token was rejected."
+                )
+            }
+            is TokenRefreshOutcome.TransientError -> {
+                SessionVerificationOutcome.TransientFailure(
+                    refreshOutcome.errorMessage ?: "Temporary error refreshing Supabase session."
+                )
+            }
+        }
+    }
+
+    private data class HttpResult(val httpStatus: Int, val body: String)
+
+    private fun getAuthUser(
+        supabaseUrl: String,
+        publishableKey: String,
+        accessToken: String
+    ): HttpResult {
+        val endpoint = "$supabaseUrl/auth/v1/user"
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                setRequestProperty("apikey", publishableKey)
+                setRequestProperty("Authorization", "Bearer $accessToken")
+            }
+            val status = connection.responseCode
+            val body = (if (status in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader()
+                ?.use { it.readText() }
+                .orEmpty()
+            HttpResult(status, body)
+        } catch (failure: Exception) {
+            HttpResult(0, failure.message ?: "Network unreachable.")
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun postRefreshToken(
+        supabaseUrl: String,
+        publishableKey: String,
+        refreshToken: String
+    ): TokenRefreshOutcome {
+        val endpoint = "$supabaseUrl/auth/v1/token?grant_type=refresh_token"
+        val bodyJson = "{\"refresh_token\":${GroupRideCredentialCodec.quoteJsonString(refreshToken)}}"
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("apikey", publishableKey)
+            }
+            connection.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val responseText = (if (status in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader()
+                ?.use { it.readText() }
+                .orEmpty()
+            if (status in 200..299) {
+                val map = LiveShareCredentialCodec.parseJsonObject(responseText)
+                val newAccess = (map?.get("access_token") as? String)?.trim().orEmpty()
+                val newRefresh = (map?.get("refresh_token") as? String)?.trim().orEmpty()
+                if (newAccess.isBlank() || newRefresh.isBlank()) {
+                    TokenRefreshOutcome.TransientError(status, "Token refresh returned blank credentials.")
+                } else {
+                    TokenRefreshOutcome.Success(newAccess, newRefresh)
+                }
+            } else {
+                val message = extractErrorMessage(responseText)
+                if (status in 400..499 && status != 408 && status != 429) {
+                    TokenRefreshOutcome.InvalidGrant(status, message)
+                } else {
+                    TokenRefreshOutcome.TransientError(status, message)
+                }
+            }
+        } catch (failure: Exception) {
+            TokenRefreshOutcome.TransientError(0, failure.message)
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun extractErrorMessage(responseText: String): String? {
+        if (responseText.isBlank()) return null
+        val map = LiveShareCredentialCodec.parseJsonObject(responseText) ?: return null
+        return listOf("msg", "message", "error_description", "error")
+            .firstNotNullOfOrNull { key -> (map[key] as? String)?.trim()?.takeIf { it.isNotEmpty() } }
+    }
+}
+
 internal object GroupRideIdentityVerifier {
 
     sealed class IdentityVerificationResult {
         data class Verified(
             val subject: String,
-            val accessToken: String
+            val accessToken: String,
+            val session: NativeGroupRideCredentialStore.VerifiedAuthSession
         ) : IdentityVerificationResult()
 
-        data class Rejected(val reason: String) : IdentityVerificationResult()
+        data class Rejected(
+            val reason: String,
+            val isTransient: Boolean = false
+        ) : IdentityVerificationResult()
     }
 
-    fun extractVerifiedClaims(accessToken: String?): LiveLocationSampleValidator.JwtClaims? {
+    /**
+     * Untrusted structural pre-check ONLY. Base64URL-decoding JWT payload claims NEVER proves
+     * cryptographic signature authenticity and MUST NEVER be accepted as standalone authentication.
+     */
+    fun parseUntrustedJwtClaims(accessToken: String?): LiveLocationSampleValidator.JwtClaims? {
         val trimmed = accessToken?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
         val parts = trimmed.split('.')
@@ -113,148 +523,271 @@ internal object GroupRideIdentityVerifier {
         return expMs <= nowMs
     }
 
-    fun extractVerifiedSubject(
+    /**
+     * Untrusted claim extraction for structural pre-checks and freshness ordering only.
+     * Caller identity MUST come from [VerifiedAuthSession] verified via [SupabaseSessionVerifier].
+     */
+    fun parseUntrustedSubject(
         accessToken: String?,
         nowMs: Long = System.currentTimeMillis(),
         allowExpired: Boolean = false
     ): String? {
-        val claims = extractVerifiedClaims(accessToken) ?: return null
+        val claims = parseUntrustedJwtClaims(accessToken) ?: return null
         if (!allowExpired && isExpired(claims, nowMs)) return null
         return claims.subject
     }
 
-    fun verifyCallerIdentity(
-        explicitAccessTokenProvided: Boolean,
-        explicitAccessToken: String?,
-        storedAccessToken: String?,
-        requestedParticipantUserId: String?,
+    fun verifyStoredSession(
+        storedSession: NativeGroupRideCredentialStore.VerifiedAuthSession?,
+        requestedParticipantUserId: String? = null,
         nowMs: Long = System.currentTimeMillis()
     ): IdentityVerificationResult {
-        val candidateToken = if (explicitAccessTokenProvided) {
-            explicitAccessToken?.trim().orEmpty()
-        } else {
-            storedAccessToken?.trim().orEmpty()
+        val session = storedSession
+            ?: return IdentityVerificationResult.Rejected("Authenticated Supabase session is required.")
+        if (session.verifiedUserId.isBlank()) {
+            return IdentityVerificationResult.Rejected("Stored auth session is missing verified user identity.")
         }
+        val endpointCheck = SupabaseEndpointValidator.validate(session.supabaseUrl, session.publishableKey)
+        if (endpointCheck is SupabaseEndpointValidator.EndpointValidationResult.Invalid) {
+            return IdentityVerificationResult.Rejected(endpointCheck.reason)
+        }
+        val claims = parseUntrustedJwtClaims(session.accessToken)
+            ?: return IdentityVerificationResult.Rejected("Stored access token is malformed or missing a subject claim.")
+        if (isExpired(claims, nowMs)) {
+            return IdentityVerificationResult.Rejected("Stored access token is expired.")
+        }
+        if (claims.subject != session.verifiedUserId) {
+            return IdentityVerificationResult.Rejected("Stored auth session user does not match token subject.")
+        }
+        val requestedUser = requestedParticipantUserId?.trim()?.takeIf { it.isNotEmpty() }
+        if (requestedUser != null && requestedUser != session.verifiedUserId) {
+            return IdentityVerificationResult.Rejected("Requested participant identity does not match the signed-in account.")
+        }
+        return IdentityVerificationResult.Verified(
+            subject = session.verifiedUserId,
+            accessToken = session.accessToken,
+            session = session
+        )
+    }
+
+    fun verifyCallerSession(
+        explicitAccessTokenProvided: Boolean,
+        explicitAccessToken: String?,
+        explicitRefreshToken: String? = null,
+        explicitSupabaseUrl: String? = null,
+        explicitPublishableKey: String? = null,
+        storedSession: NativeGroupRideCredentialStore.VerifiedAuthSession?,
+        requestedParticipantUserId: String?,
+        verifier: SupabaseSessionVerifier,
+        nowMs: Long = System.currentTimeMillis()
+    ): IdentityVerificationResult {
+        if (!explicitAccessTokenProvided) {
+            return verifyStoredSession(
+                storedSession = storedSession,
+                requestedParticipantUserId = requestedParticipantUserId,
+                nowMs = nowMs
+            )
+        }
+
+        val candidateToken = explicitAccessToken?.trim().orEmpty()
         if (candidateToken.isEmpty()) {
             return IdentityVerificationResult.Rejected("Authenticated access token is required.")
         }
-        val claims = extractVerifiedClaims(candidateToken)
+        val claims = parseUntrustedJwtClaims(candidateToken)
             ?: return IdentityVerificationResult.Rejected("Access token is malformed or missing a valid subject claim.")
         if (isExpired(claims, nowMs)) {
             return IdentityVerificationResult.Rejected("Access token is expired.")
         }
-        val verifiedSubject = claims.subject
-            ?: return IdentityVerificationResult.Rejected("Access token is missing a valid subject claim.")
         val requestedUser = requestedParticipantUserId?.trim()?.takeIf { it.isNotEmpty() }
-        if (requestedUser != null && requestedUser != verifiedSubject) {
-            return IdentityVerificationResult.Rejected("Requested participant identity does not match the signed-in account.")
+        if (requestedUser != null && requestedUser != claims.subject) {
+            return IdentityVerificationResult.Rejected("Requested participant identity does not match the token subject.")
         }
-        return IdentityVerificationResult.Verified(
-            subject = verifiedSubject,
-            accessToken = candidateToken
+
+        // Fast path: exact token already server-verified & stored for the same user & backend origin.
+        if (storedSession != null &&
+            storedSession.accessToken == candidateToken &&
+            storedSession.verifiedUserId == claims.subject &&
+            SupabaseEndpointValidator.validate(storedSession.supabaseUrl, storedSession.publishableKey) is SupabaseEndpointValidator.EndpointValidationResult.Valid &&
+            (explicitSupabaseUrl.isNullOrBlank() || SupabaseEndpointValidator.sameOrigin(explicitSupabaseUrl, storedSession.supabaseUrl))
+        ) {
+            val resolvedSession = explicitRefreshToken?.trim()?.takeIf { it.isNotEmpty() && storedSession.refreshToken.isBlank() }
+                ?.let { storedSession.copy(refreshToken = it) }
+                ?: storedSession
+            return IdentityVerificationResult.Verified(
+                subject = resolvedSession.verifiedUserId,
+                accessToken = candidateToken,
+                session = resolvedSession
+            )
+        }
+
+        val candidateUrl = explicitSupabaseUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: storedSession?.supabaseUrl.orEmpty()
+        val candidateKey = explicitPublishableKey?.trim()?.takeIf { it.isNotEmpty() }
+            ?: storedSession?.publishableKey.orEmpty()
+        val endpointCheck = SupabaseEndpointValidator.validate(
+            supabaseUrl = candidateUrl,
+            publishableKey = candidateKey,
+            expectedOriginUrl = storedSession?.supabaseUrl
         )
+        if (endpointCheck is SupabaseEndpointValidator.EndpointValidationResult.Invalid) {
+            return IdentityVerificationResult.Rejected(endpointCheck.reason)
+        }
+        val validEndpoint = endpointCheck as SupabaseEndpointValidator.EndpointValidationResult.Valid
+
+        val refresh = explicitRefreshToken?.trim()?.takeIf { it.isNotEmpty() }
+            ?: storedSession?.takeIf { it.verifiedUserId == claims.subject }?.refreshToken.orEmpty()
+
+        return when (
+            val outcome = verifier.verifyAccessToken(
+                supabaseUrl = validEndpoint.normalizedUrl,
+                publishableKey = validEndpoint.publishableKey,
+                accessToken = candidateToken,
+                refreshToken = refresh
+            )
+        ) {
+            is SessionVerificationOutcome.Verified -> {
+                if (requestedUser != null && outcome.session.verifiedUserId != requestedUser) {
+                    IdentityVerificationResult.Rejected("Requested participant identity does not match the signed-in account.")
+                } else {
+                    IdentityVerificationResult.Verified(
+                        subject = outcome.session.verifiedUserId,
+                        accessToken = outcome.session.accessToken,
+                        session = outcome.session
+                    )
+                }
+            }
+            is SessionVerificationOutcome.Rejected -> {
+                IdentityVerificationResult.Rejected(outcome.reason, isTransient = false)
+            }
+            is SessionVerificationOutcome.TransientFailure -> {
+                // Fail closed when offline/unreachable if this token has not been server-verified.
+                IdentityVerificationResult.Rejected(outcome.reason, isTransient = true)
+            }
+        }
     }
 
-    fun resolveStoredAccessToken(
-        authSessionAccessToken: String?,
-        liveShareAccessToken: String?,
-        activeRideCreds: NativeGroupRideCredentialStore.GroupRideCredentials?,
-        nowMs: Long = System.currentTimeMillis()
-    ): String? {
-        if (authSessionAccessToken != null) {
-            return authSessionAccessToken.takeIf {
-                extractVerifiedSubject(it, nowMs = nowMs, allowExpired = false) != null
-            }
-        }
-        if (liveShareAccessToken != null) {
-            return liveShareAccessToken.takeIf {
-                extractVerifiedSubject(it, nowMs = nowMs, allowExpired = false) != null
-            }
-        }
-        if (activeRideCreds != null) {
-            val tokenSub = extractVerifiedSubject(
-                activeRideCreds.accessToken,
-                nowMs = nowMs,
-                allowExpired = false
-            ) ?: return null
-            if (activeRideCreds.participantUserId != null && activeRideCreds.participantUserId != tokenSub) {
-                return null
-            }
-            return activeRideCreds.accessToken
-        }
-        return null
-    }
-
+    /**
+     * Resolves the current server-verified user ID strictly from [storedSession].
+     * Never falls back to stale `activeRideCreds` or `liveShareCreds` when no active verified session exists.
+     */
     fun resolveStoredAuthenticatedUserId(
-        authSessionAccessToken: String?,
-        liveShareAccessToken: String?,
-        activeRideCreds: NativeGroupRideCredentialStore.GroupRideCredentials?,
+        storedSession: NativeGroupRideCredentialStore.VerifiedAuthSession?,
         nowMs: Long = System.currentTimeMillis()
     ): String? {
-        val token = resolveStoredAccessToken(
-            authSessionAccessToken = authSessionAccessToken,
-            liveShareAccessToken = liveShareAccessToken,
-            activeRideCreds = activeRideCreds,
-            nowMs = nowMs
-        ) ?: return null
-        return extractVerifiedSubject(token, nowMs = nowMs, allowExpired = false)
+        return (verifyStoredSession(storedSession, requestedParticipantUserId = null, nowMs = nowMs)
+            as? IdentityVerificationResult.Verified)?.subject
     }
 
+    /**
+     * Resolves a user ID eligible for background recovery ONLY from an active [storedSession].
+     * Permits an expired access token only when a non-blank refresh token is available for
+     * backend refresh verification; still fails closed whenever [storedSession] is absent/cleared.
+     */
+    fun resolveRecoverableAuthenticatedUserId(
+        storedSession: NativeGroupRideCredentialStore.VerifiedAuthSession?,
+        activeRideCreds: NativeGroupRideCredentialStore.GroupRideCredentials? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): String? {
+        val session = storedSession ?: return null
+        if (session.verifiedUserId.isBlank()) return null
+        if (SupabaseEndpointValidator.validate(session.supabaseUrl, session.publishableKey) !is SupabaseEndpointValidator.EndpointValidationResult.Valid) {
+            return null
+        }
+        val sessionClaims = parseUntrustedJwtClaims(session.accessToken) ?: return null
+        if (sessionClaims.subject != session.verifiedUserId) return null
+
+        if (!isExpired(sessionClaims, nowMs)) {
+            return session.verifiedUserId
+        }
+        val matchingActiveRideRefresh = activeRideCreds
+            ?.takeIf {
+                (it.participantUserId == null || it.participantUserId == session.verifiedUserId) &&
+                    parseUntrustedSubject(it.accessToken, nowMs = nowMs, allowExpired = true) == session.verifiedUserId
+            }
+            ?.refreshToken
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val hasRefresh = session.refreshToken.isNotBlank() || matchingActiveRideRefresh != null
+        return if (hasRefresh) session.verifiedUserId else null
+    }
+
+    /**
+     * Resolves credentials for background ride status reconciliation.
+     * Requires a matching server-verified [storedSession] for [expectedParticipantUserId] and
+     * NEVER falls back to orphaned [activeRideCreds] or live-share stores when signed out.
+     */
     fun resolveCredentialsForRide(
         rideId: String,
         expectedParticipantUserId: String? = null,
+        storedSession: NativeGroupRideCredentialStore.VerifiedAuthSession?,
         activeRideCreds: NativeGroupRideCredentialStore.GroupRideCredentials?,
-        liveShareCreds: NativeLiveShareCredentialStore.Credentials?,
         nowMs: Long = System.currentTimeMillis()
     ): NativeGroupRideCredentialStore.GroupRideCredentials? {
         val cleanedRideId = rideId.trim()
         if (cleanedRideId.isEmpty()) return null
+        val session = storedSession ?: return null
+        if (session.verifiedUserId.isBlank()) return null
+        if (SupabaseEndpointValidator.validate(session.supabaseUrl, session.publishableKey) !is SupabaseEndpointValidator.EndpointValidationResult.Valid) {
+            return null
+        }
+        val sessionClaims = parseUntrustedJwtClaims(session.accessToken) ?: return null
+        if (sessionClaims.subject != session.verifiedUserId) return null
+
         val requiredUser = expectedParticipantUserId?.trim()?.takeIf { it.isNotEmpty() }
+        if (requiredUser != null && requiredUser != session.verifiedUserId) {
+            return null
+        }
 
         if (activeRideCreds != null) {
-            val tokenSub = extractVerifiedSubject(
+            val rideTokenSub = parseUntrustedSubject(
                 accessToken = activeRideCreds.accessToken,
                 nowMs = nowMs,
-                allowExpired = activeRideCreds.refreshToken.isNotBlank()
+                allowExpired = true
             ) ?: return null
-            if (activeRideCreds.participantUserId != null && activeRideCreds.participantUserId != tokenSub) {
+            if (rideTokenSub != session.verifiedUserId) return null
+            if (activeRideCreds.participantUserId != null && activeRideCreds.participantUserId != session.verifiedUserId) {
                 return null
             }
-            if (requiredUser != null && tokenSub != requiredUser) {
+            if (!SupabaseEndpointValidator.sameOrigin(activeRideCreds.supabaseUrl, session.supabaseUrl)) {
                 return null
             }
-            if (liveShareCreds != null) {
-                val liveSub = extractVerifiedSubject(
-                    accessToken = liveShareCreds.accessToken,
-                    nowMs = nowMs,
-                    allowExpired = true
-                )
-                if (liveSub != null && liveSub != tokenSub) {
-                    return null
-                }
+
+            val useSessionToken = isTokenFreshnessAllowed(activeRideCreds.accessToken, session.accessToken, nowMs)
+            val chosenAccess = if (useSessionToken) session.accessToken else activeRideCreds.accessToken
+            val chosenRefresh = if (useSessionToken && session.refreshToken.isNotBlank()) {
+                session.refreshToken
+            } else {
+                activeRideCreds.refreshToken.takeIf { it.isNotBlank() } ?: session.refreshToken
+            }
+            val chosenClaims = parseUntrustedJwtClaims(chosenAccess) ?: return null
+            if (isExpired(chosenClaims, nowMs) && chosenRefresh.isBlank()) {
+                return null
             }
             return activeRideCreds.copy(
+                supabaseUrl = session.supabaseUrl,
+                publishableKey = session.publishableKey,
+                accessToken = chosenAccess,
+                refreshToken = chosenRefresh,
                 activeRideId = cleanedRideId,
-                participantUserId = tokenSub
+                participantUserId = session.verifiedUserId
             )
         }
 
-        val live = liveShareCreds ?: return null
-        val liveSub = extractVerifiedSubject(
-            accessToken = live.accessToken,
-            nowMs = nowMs,
-            allowExpired = live.refreshToken.isNotBlank()
-        ) ?: return null
-        if (requiredUser != null && liveSub != requiredUser) {
+        val resolvedRefresh = session.refreshToken.trim()
+        if (isExpired(sessionClaims, nowMs) && resolvedRefresh.isEmpty()) {
+            return null
+        }
+        if (resolvedRefresh.isEmpty()) {
+            // Even for a live session, refreshToken is required for GroupRideCredentials.
             return null
         }
         return NativeGroupRideCredentialStore.GroupRideCredentials(
-            supabaseUrl = live.supabaseUrl,
-            publishableKey = live.publishableKey,
-            accessToken = live.accessToken,
-            refreshToken = live.refreshToken,
+            supabaseUrl = session.supabaseUrl,
+            publishableKey = session.publishableKey,
+            accessToken = session.accessToken,
+            refreshToken = resolvedRefresh,
             activeRideId = cleanedRideId,
-            participantUserId = liveSub
+            participantUserId = session.verifiedUserId
         )
     }
 
@@ -263,9 +796,9 @@ internal object GroupRideIdentityVerifier {
         incomingAccessToken: String,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
-        val incomingClaims = extractVerifiedClaims(incomingAccessToken) ?: return false
+        val incomingClaims = parseUntrustedJwtClaims(incomingAccessToken) ?: return false
         if (isExpired(incomingClaims, nowMs)) return false
-        val currentClaims = extractVerifiedClaims(currentAccessToken) ?: return true
+        val currentClaims = parseUntrustedJwtClaims(currentAccessToken) ?: return true
         if (currentClaims.subject != incomingClaims.subject) return true
         if (currentClaims.expiresAtMs != null && incomingClaims.expiresAtMs != null) {
             if (incomingClaims.expiresAtMs < currentClaims.expiresAtMs) return false
@@ -292,6 +825,27 @@ internal object GroupRideCredentialStateMachine {
         val credentials: NativeGroupRideCredentialStore.GroupRideCredentials?
     )
 
+    fun applyVerifiedAuthUpdate(
+        current: NativeGroupRideCredentialStore.GroupRideCredentials?,
+        verifiedSession: NativeGroupRideCredentialStore.VerifiedAuthSession,
+        nowMs: Long = System.currentTimeMillis()
+    ): UpdateResult {
+        if (current == null || current.activeRideId.isBlank()) {
+            return UpdateResult(UpdateStatus.IGNORED_NONE, null)
+        }
+        if (verifiedSession.verifiedUserId.isBlank() || verifiedSession.accessToken.isBlank()) {
+            return UpdateResult(UpdateStatus.IGNORED_STALE, current)
+        }
+        return applyAuthUpdate(
+            current = current,
+            supabaseUrl = verifiedSession.supabaseUrl,
+            publishableKey = verifiedSession.publishableKey,
+            accessToken = verifiedSession.accessToken,
+            refreshToken = verifiedSession.refreshToken.ifBlank { current.refreshToken },
+            nowMs = nowMs
+        )
+    }
+
     fun applyAuthUpdate(
         current: NativeGroupRideCredentialStore.GroupRideCredentials?,
         supabaseUrl: String?,
@@ -308,13 +862,13 @@ internal object GroupRideCredentialStateMachine {
         if (nextAccess.isBlank() || nextRefresh.isBlank()) {
             return UpdateResult(UpdateStatus.IGNORED_STALE, current)
         }
-        val incomingSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+        val incomingSub = GroupRideIdentityVerifier.parseUntrustedSubject(
             accessToken = nextAccess,
             nowMs = nowMs,
             allowExpired = false
         ) ?: return UpdateResult(UpdateStatus.IGNORED_STALE, current)
 
-        val currentTokenSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+        val currentTokenSub = GroupRideIdentityVerifier.parseUntrustedSubject(
             accessToken = current.accessToken,
             nowMs = nowMs,
             allowExpired = true
@@ -344,8 +898,9 @@ internal object GroupRideCredentialStateMachine {
  * using synchronous `.commit()` so sticky process-death recovery and background ride-end checks can
  * verify remote ride status even while WebView is destroyed.
  *
- * Also stores a lightweight encrypted verified auth-session token (wiped on sign-out) so Group Ride
- * history queries continue to enforce verified JWT identity even when no ride or live share is active.
+ * Also stores an encrypted [VerifiedAuthSession] (wiped on sign-out) populated ONLY after backend
+ * verification with Supabase Auth (`GET /auth/v1/user` or refresh flow), with zero fallback to
+ * orphaned ride/live-share credential slots when signed out.
  */
 internal object NativeGroupRideCredentialStore {
     private const val PREFS = "wayline_group_ride_secure"
@@ -366,32 +921,41 @@ internal object NativeGroupRideCredentialStore {
         val localRecordId: String? = null
     )
 
+    data class VerifiedAuthSession(
+        val supabaseUrl: String,
+        val publishableKey: String,
+        val verifiedUserId: String,
+        val accessToken: String,
+        val refreshToken: String = "",
+        val verifiedAtMs: Long = 0L
+    )
+
     @Synchronized
     fun saveAuthSession(
         context: Context,
-        accessToken: String,
+        session: VerifiedAuthSession,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
-        val nextAccess = accessToken.trim()
-        val incomingSub = GroupRideIdentityVerifier.extractVerifiedSubject(
-            accessToken = nextAccess,
-            nowMs = nowMs,
-            allowExpired = false
-        ) ?: return false
-        val existingAccess = loadAuthSessionAccessToken(context)
-        val existingSub = GroupRideIdentityVerifier.extractVerifiedSubject(
-            accessToken = existingAccess,
-            nowMs = nowMs,
-            allowExpired = true
-        )
-        if (existingSub == incomingSub &&
-            !GroupRideIdentityVerifier.isTokenFreshnessAllowed(existingAccess, nextAccess, nowMs)
+        val check = GroupRideIdentityVerifier.verifyStoredSession(session, nowMs = nowMs)
+        if (check !is GroupRideIdentityVerifier.IdentityVerificationResult.Verified) {
+            return false
+        }
+        val existing = loadAuthSession(context)
+        if (existing != null &&
+            existing.verifiedUserId == session.verifiedUserId &&
+            !GroupRideIdentityVerifier.isTokenFreshnessAllowed(existing.accessToken, session.accessToken, nowMs)
         ) {
             return false
         }
+        val toStore = if (existing != null && existing.verifiedUserId == session.verifiedUserId && session.refreshToken.isBlank()) {
+            session.copy(refreshToken = existing.refreshToken)
+        } else {
+            session
+        }
+        val plaintext = GroupRideCredentialCodec.encodeAuthSession(toStore)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val encrypted = cipher.doFinal(nextAccess.toByteArray(Charsets.UTF_8))
+        val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
         val encoded = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) +
             SEP +
             Base64.encodeToString(encrypted, Base64.NO_WRAP)
@@ -403,7 +967,7 @@ internal object NativeGroupRideCredentialStore {
     }
 
     @Synchronized
-    fun loadAuthSessionAccessToken(context: Context): String? {
+    fun loadAuthSession(context: Context): VerifiedAuthSession? {
         val encoded = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(AUTH_SESSION_ENTRY, null) ?: return null
         return runCatching {
@@ -413,40 +977,33 @@ internal object NativeGroupRideCredentialStore {
             val encrypted = Base64.decode(encoded.substring(splitIdx + 1), Base64.NO_WRAP)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(encrypted), Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
+            val plaintext = String(cipher.doFinal(encrypted), Charsets.UTF_8).trim()
+            GroupRideCredentialCodec.decodeAuthSession(plaintext)
         }.getOrNull()
     }
 
     @Synchronized
     fun saveActiveRideAuth(
         context: Context,
-        supabaseUrl: String,
-        publishableKey: String,
-        accessToken: String,
+        verifiedSession: VerifiedAuthSession,
         refreshToken: String,
         activeRideId: String,
-        participantUserId: String? = null,
         trackingSessionId: String? = null,
         localRecordId: String? = null,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
-        val cleanedAccess = accessToken.trim()
-        val jwtSubject = GroupRideIdentityVerifier.extractVerifiedSubject(
-            accessToken = cleanedAccess,
-            nowMs = nowMs,
-            allowExpired = false
-        ) ?: return false
-        val requestedUser = participantUserId?.trim()?.takeIf { it.isNotEmpty() }
-        if (requestedUser != null && requestedUser != jwtSubject) {
+        val sessionCheck = GroupRideIdentityVerifier.verifyStoredSession(verifiedSession, nowMs = nowMs)
+        if (sessionCheck !is GroupRideIdentityVerifier.IdentityVerificationResult.Verified) {
             return false
         }
+        val resolvedRefresh = refreshToken.trim().ifBlank { verifiedSession.refreshToken.trim() }
         val cleaned = GroupRideCredentials(
-            supabaseUrl = supabaseUrl.trim(),
-            publishableKey = publishableKey.trim(),
-            accessToken = cleanedAccess,
-            refreshToken = refreshToken.trim(),
+            supabaseUrl = verifiedSession.supabaseUrl.trim(),
+            publishableKey = verifiedSession.publishableKey.trim(),
+            accessToken = verifiedSession.accessToken.trim(),
+            refreshToken = resolvedRefresh,
             activeRideId = activeRideId.trim(),
-            participantUserId = jwtSubject,
+            participantUserId = verifiedSession.verifiedUserId,
             trackingSessionId = trackingSessionId?.trim()?.takeIf { it.isNotEmpty() },
             localRecordId = localRecordId?.trim()?.takeIf { it.isNotEmpty() }
         )
@@ -469,7 +1026,7 @@ internal object NativeGroupRideCredentialStore {
             .edit()
             .putString(ENTRY, encoded)
             .commit()
-        saveAuthSession(context, cleaned.accessToken, nowMs = nowMs)
+        saveAuthSession(context, verifiedSession.copy(refreshToken = resolvedRefresh), nowMs = nowMs)
         return true
     }
 
@@ -490,26 +1047,23 @@ internal object NativeGroupRideCredentialStore {
     }
 
     @Synchronized
-    fun resolveVerifiedAccessToken(
-        context: Context,
-        nowMs: Long = System.currentTimeMillis()
-    ): String? {
-        return GroupRideIdentityVerifier.resolveStoredAccessToken(
-            authSessionAccessToken = loadAuthSessionAccessToken(context),
-            liveShareAccessToken = NativeLiveShareCredentialStore.load(context)?.accessToken,
-            activeRideCreds = load(context),
-            nowMs = nowMs
-        )
-    }
-
-    @Synchronized
     fun resolveAuthenticatedUserId(
         context: Context,
         nowMs: Long = System.currentTimeMillis()
     ): String? {
         return GroupRideIdentityVerifier.resolveStoredAuthenticatedUserId(
-            authSessionAccessToken = loadAuthSessionAccessToken(context),
-            liveShareAccessToken = NativeLiveShareCredentialStore.load(context)?.accessToken,
+            storedSession = loadAuthSession(context),
+            nowMs = nowMs
+        )
+    }
+
+    @Synchronized
+    fun resolveRecoverableUserId(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis()
+    ): String? {
+        return GroupRideIdentityVerifier.resolveRecoverableAuthenticatedUserId(
+            storedSession = loadAuthSession(context),
             activeRideCreds = load(context),
             nowMs = nowMs
         )
@@ -525,44 +1079,30 @@ internal object NativeGroupRideCredentialStore {
         return GroupRideIdentityVerifier.resolveCredentialsForRide(
             rideId = rideId,
             expectedParticipantUserId = expectedParticipantUserId,
+            storedSession = loadAuthSession(context),
             activeRideCreds = load(context),
-            liveShareCreds = NativeLiveShareCredentialStore.load(context),
             nowMs = nowMs
         )
     }
 
     @Synchronized
-    fun syncAuthEnvelope(
+    fun syncVerifiedAuthSession(
         context: Context,
-        supabaseUrl: String?,
-        publishableKey: String?,
-        accessToken: String,
-        refreshToken: String,
+        verifiedSession: VerifiedAuthSession,
         nowMs: Long = System.currentTimeMillis()
     ): GroupRideCredentialStateMachine.UpdateResult {
-        val incomingSub = GroupRideIdentityVerifier.extractVerifiedSubject(
-            accessToken = accessToken,
-            nowMs = nowMs,
-            allowExpired = false
-        )
-        if (incomingSub == null) {
+        val check = GroupRideIdentityVerifier.verifyStoredSession(verifiedSession, nowMs = nowMs)
+        if (check !is GroupRideIdentityVerifier.IdentityVerificationResult.Verified) {
             return GroupRideCredentialStateMachine.UpdateResult(
                 GroupRideCredentialStateMachine.UpdateStatus.IGNORED_STALE,
                 load(context)
             )
         }
         val current = load(context)
-        val priorAuthSessionSub = GroupRideIdentityVerifier.extractVerifiedSubject(
-            accessToken = loadAuthSessionAccessToken(context),
-            nowMs = nowMs,
-            allowExpired = true
-        )
-        val result = GroupRideCredentialStateMachine.applyAuthUpdate(
+        val priorAuthSession = loadAuthSession(context)
+        val result = GroupRideCredentialStateMachine.applyVerifiedAuthUpdate(
             current = current,
-            supabaseUrl = supabaseUrl,
-            publishableKey = publishableKey,
-            accessToken = accessToken,
-            refreshToken = refreshToken,
+            verifiedSession = verifiedSession,
             nowMs = nowMs
         )
         when (result.status) {
@@ -570,12 +1110,9 @@ internal object NativeGroupRideCredentialStore {
                 result.credentials?.let {
                     saveActiveRideAuth(
                         context = context,
-                        supabaseUrl = it.supabaseUrl,
-                        publishableKey = it.publishableKey,
-                        accessToken = it.accessToken,
+                        verifiedSession = verifiedSession,
                         refreshToken = it.refreshToken,
                         activeRideId = it.activeRideId,
-                        participantUserId = it.participantUserId,
                         trackingSessionId = it.trackingSessionId,
                         localRecordId = it.localRecordId,
                         nowMs = nowMs
@@ -584,12 +1121,12 @@ internal object NativeGroupRideCredentialStore {
             }
             GroupRideCredentialStateMachine.UpdateStatus.CLEARED_IDENTITY_CHANGED -> {
                 clearActiveRideCredentialsOnly(context)
-                saveAuthSession(context, accessToken, nowMs = nowMs)
+                saveAuthSession(context, verifiedSession, nowMs = nowMs)
             }
             GroupRideCredentialStateMachine.UpdateStatus.IGNORED_STALE -> Unit
             GroupRideCredentialStateMachine.UpdateStatus.IGNORED_NONE -> {
-                saveAuthSession(context, accessToken, nowMs = nowMs)
-                if (priorAuthSessionSub != null && priorAuthSessionSub != incomingSub) {
+                saveAuthSession(context, verifiedSession, nowMs = nowMs)
+                if (priorAuthSession != null && priorAuthSession.verifiedUserId != verifiedSession.verifiedUserId) {
                     return GroupRideCredentialStateMachine.UpdateResult(
                         GroupRideCredentialStateMachine.UpdateStatus.CLEARED_IDENTITY_CHANGED,
                         null
@@ -609,7 +1146,7 @@ internal object NativeGroupRideCredentialStore {
             if (cleaned != null && current.activeRideId != cleaned) {
                 return
             }
-            val tokenSub = GroupRideIdentityVerifier.extractVerifiedSubject(
+            val tokenSub = GroupRideIdentityVerifier.parseUntrustedSubject(
                 current.accessToken,
                 allowExpired = true
             )
