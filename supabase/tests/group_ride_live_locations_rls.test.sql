@@ -34,7 +34,7 @@ $$;
 -- Create Ride 1 (lobby initially) and Ride 2 (separate active ride for isolation tests).
 insert into public.group_rides (
   id, name, transport_category, status, owner_user_id, leader_user_id,
-  group_username, allow_credential_joining, max_participants
+  group_username, allow_credential_joining, max_participants, started_at
 )
 values
   (
@@ -46,7 +46,8 @@ values
     '80000000-0000-4000-8000-000000000001',
     'coastal_convoy_p4',
     true,
-    20
+    20,
+    null
   ),
   (
     '90000000-0000-4000-8000-000000000002',
@@ -57,7 +58,8 @@ values
     '80000000-0000-4000-8000-000000000003',
     'mountain_loop_p4',
     true,
-    20
+    20,
+    now()
   );
 
 insert into public.group_ride_participants (ride_id, user_id, role, status, transport_category)
