@@ -242,7 +242,7 @@ class GroupRideRecoveryMonitorTest {
             }
         }
 
-        val coordinator = GroupRideRecoveryCoordinator(groupRepo, transport) { now + 30_000L }
+        val coordinator = GroupRideRecoveryCoordinator(groupRepo, transport, clockMs = { now + 30_000L })
         val summary = coordinator.reconcileUnfinishedRecords(
             participantUserId = "user-a",
             loadCredentials = { rideId, expectedUid ->
@@ -656,7 +656,7 @@ class GroupRideRecoveryMonitorTest {
             }
         }
 
-        val coordinator = GroupRideRecoveryCoordinator(groupRepo, transport) { delayedReconnectNowMs }
+        val coordinator = GroupRideRecoveryCoordinator(groupRepo, transport, clockMs = { delayedReconnectNowMs })
         val summary = coordinator.reconcileUnfinishedRecords(
             participantUserId = "user-a",
             loadCredentials = { rideId, expectedUid ->
@@ -772,7 +772,7 @@ class GroupRideRecoveryMonitorTest {
             }
         }
 
-        val coordinator = GroupRideRecoveryCoordinator(groupRepo, transport) { clockNowMs }
+        val coordinator = GroupRideRecoveryCoordinator(groupRepo, transport, clockMs = { clockNowMs })
         val summary = coordinator.reconcileUnfinishedRecords(
             participantUserId = "user-a",
             loadCredentials = { rideId, expectedUid ->
@@ -1173,12 +1173,11 @@ class GroupRideRecoveryMonitorTest {
                 endLocation = null,
                 startLabel = null,
                 endLabel = null,
-                previewCoordinates = emptyList(),
-                sampleRevision = 0L,
+                previewCoordinatesJson = "[]",
+                sampleRevision = 0,
                 statisticsVersion = 1,
                 finalizationToken = null,
                 checkpointCaptureAt = null,
-                finalizationBoundary = null
             )
             sessions[input.id] = entity
             return entity
