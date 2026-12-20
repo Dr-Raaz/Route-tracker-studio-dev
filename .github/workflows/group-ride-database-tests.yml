@@ -34,10 +34,11 @@ jobs:
       - name: Reset local database and apply every repository migration
         run: supabase db reset --local
 
-      - name: Run Group Ride core RLS & joining pgTAP suites
+      - name: Run Group Ride core RLS, joining & live locations pgTAP suites
         run: |
           supabase test db supabase/tests/group_ride_rls.test.sql
           supabase test db supabase/tests/group_ride_joining.test.sql
+          supabase test db supabase/tests/group_ride_live_locations_rls.test.sql
 
       - name: Collect Docker diagnostics on failure
         if: failure()
