@@ -8,7 +8,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -338,6 +337,6 @@ class TrackingNotificationManager(
         private const val REQUEST_CODE_OPEN_FAMILY = 24014
         private const val REQUEST_CODE_NOTIFICATION_DISMISSED = 24015
         private const val REQUEST_CODE_OPEN_GROUP_RIDE = 24016
-        private val NOTIFICATION_ACCENT_COLOR = Color.parseColor("#2563EB")
+        private val NOTIFICATION_ACCENT_COLOR: Int = 0xFF2563EB.toInt() // #2563EB
     }
 }

@@ -377,6 +377,9 @@ class LiveShareRecoveryStateTest {
             initialFamilyEnabled = true,
             scope = scope,
             ioDispatcher = dispatcher,
+            clockMs = { 1_760_000_100_000L + testScheduler.currentTime },
+            elapsedNanosClock = { 500_000_000_000L + testScheduler.currentTime * 1_000_000L },
+            transport = FakeRecoveryTransport(),
             logger = { _, _ -> },
             onStatusChanged = { snapshot ->
                 emitted.add(snapshot)
@@ -418,6 +421,9 @@ class LiveShareRecoveryStateTest {
             initialFamilyEnabled = false,
             scope = scope,
             ioDispatcher = dispatcher,
+            clockMs = { 1_760_000_100_000L + testScheduler.currentTime },
+            elapsedNanosClock = { 500_000_000_000L + testScheduler.currentTime * 1_000_000L },
+            transport = FakeRecoveryTransport(),
             logger = { _, _ -> },
             onStatusChanged = { NativeLiveShareStatusRegistry.update { it -> it } }
         )
