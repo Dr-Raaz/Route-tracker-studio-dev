@@ -797,6 +797,7 @@ class GroupRideRecoveryMonitorTest {
 
     @Test
     fun groupRideCredentialCodecAndIdentityIsolationWorkCleanly() {
+        val nowMs = 1_000_000L
         val creds = NativeGroupRideCredentialStore.GroupRideCredentials(
             supabaseUrl = "https://demo.supabase.co",
             publishableKey = "pk_test",
@@ -815,17 +816,41 @@ class GroupRideRecoveryMonitorTest {
             supabaseUrl = null,
             publishableKey = null,
             accessToken = fakeJwt("user-a", 3000L),
-            refreshToken = "refresh-a2"
+            refreshToken = "refresh-a2",
+            nowMs = nowMs
         )
         assertEquals(GroupRideCredentialStateMachine.UpdateStatus.UPDATED, sameUser.status)
         assertEquals("refresh-a2", sameUser.credentials?.refreshToken)
+
+        val olderSameUser = GroupRideCredentialStateMachine.applyAuthUpdate(
+            current = creds,
+            supabaseUrl = null,
+            publishableKey = null,
+            accessToken = fakeJwt("user-a", 1500L),
+            refreshToken = "refresh-older",
+            nowMs = nowMs
+        )
+        assertEquals(GroupRideCredentialStateMachine.UpdateStatus.IGNORED_STALE, olderSameUser.status)
+        assertEquals("refresh-a", olderSameUser.credentials?.refreshToken)
+
+        val expiredSameUser = GroupRideCredentialStateMachine.applyAuthUpdate(
+            current = creds,
+            supabaseUrl = null,
+            publishableKey = null,
+            accessToken = fakeJwt("user-a", 900L),
+            refreshToken = "refresh-expired",
+            nowMs = nowMs
+        )
+        assertEquals(GroupRideCredentialStateMachine.UpdateStatus.IGNORED_STALE, expiredSameUser.status)
+        assertEquals("refresh-a", expiredSameUser.credentials?.refreshToken)
 
         val switchedUser = GroupRideCredentialStateMachine.applyAuthUpdate(
             current = creds,
             supabaseUrl = null,
             publishableKey = null,
             accessToken = fakeJwt("user-b", 3000L),
-            refreshToken = "refresh-b"
+            refreshToken = "refresh-b",
+            nowMs = nowMs
         )
         assertEquals(GroupRideCredentialStateMachine.UpdateStatus.CLEARED_IDENTITY_CHANGED, switchedUser.status)
         assertNull(switchedUser.credentials)

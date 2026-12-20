@@ -1891,7 +1891,10 @@ class TrackingServiceController(
                     GroupRideRecordingStatusSnapshot.PHASE_ERROR
                 }
                 val routeTargets = synchronized(stateLock) {
-                    if (phase == TrackingServicePhase.RECORDING || phase == TrackingServicePhase.STARTING) {
+                    // During STARTING, startSession() owns the Rejected result (recovery finalization,
+                    // ERROR state, and config retention on storage errors); interrupting here would
+                    // set stopRequestedBeforeStartFinished and misreport the failure as Cancelled.
+                    if (phase == TrackingServicePhase.RECORDING) {
                         liveShareConsumers.values.distinctBy { System.identityHashCode(it) }
                     } else {
                         null

@@ -565,7 +565,7 @@ class GroupRideIdentityVerificationTest {
         assertEquals(listOf(recB.localRecordId), repo.getRecordsForParticipant("user-b").map { it.localRecordId })
         assertTrue(repo.getRecordsForParticipant("user-c").isEmpty())
 
-        // Cross-account sample read against User A's localRecordId as User B is rejected.
+        // Cross-account sample read against User A's localRecordId as User B is hidden as SessionNotFoundException.
         var crossSampleRejected = false
         try {
             repo.getSamplesPageForParticipant(
@@ -573,10 +573,18 @@ class GroupRideIdentityVerificationTest {
                 participantUserId = "user-b",
                 localRecordId = recA.localRecordId
             )
-        } catch (_: SessionConflictException) {
+        } catch (_: SessionNotFoundException) {
             crossSampleRejected = true
         }
         assertTrue(crossSampleRejected)
+        assertEquals(
+            1,
+            repo.getSamplesPageForParticipant(
+                rideId = "shared-ride-id",
+                participantUserId = "user-a",
+                localRecordId = recA.localRecordId
+            ).samples.size
+        )
 
         // Cross-account delete / finalize on User A's localRecordId as User B cannot affect User A.
         assertFalse(repo.deleteRecordForParticipant("shared-ride-id", "user-b", recA.localRecordId))
