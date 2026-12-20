@@ -1178,6 +1178,7 @@ class GroupRideRecoveryMonitorTest {
                 statisticsVersion = 1,
                 finalizationToken = null,
                 checkpointCaptureAt = null,
+                finalizationBoundary = null,
             )
             sessions[input.id] = entity
             return entity
