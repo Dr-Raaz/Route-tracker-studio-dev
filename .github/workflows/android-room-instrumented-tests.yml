@@ -55,6 +55,12 @@ jobs:
           ./gradlew :capacitor-cordova-android-plugins:dependencyInsight --configuration debugAndroidTestRuntimeClasspath --dependency kotlin-stdlib-jdk7 --console=plain
           ./gradlew :capacitor-cordova-android-plugins:dependencyInsight --configuration debugAndroidTestRuntimeClasspath --dependency kotlin-stdlib-jdk8 --console=plain
 
+      - name: Export and verify Room v3 schema via KSP
+        run: |
+          cd android
+          ./gradlew :app:kspDebugKotlin --no-daemon --stacktrace
+          test -f app/schemas/com.wayline.gps.tracking.db.TrackingDatabase/3.json
+
       - name: Enable KVM hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -87,5 +93,14 @@ jobs:
         with:
           name: wayline-gps-room-instrumented-results
           path: android/app/build/outputs/androidTest-results/connected/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload exported Room schemas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wayline-gps-room-schemas
+          path: android/app/schemas/
           if-no-files-found: warn
           retention-days: 14

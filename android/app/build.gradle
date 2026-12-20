@@ -48,7 +48,12 @@ kotlin {
 }
 
 ksp {
-    arg('room.schemaLocation', "$projectDir/schemas")
+    arg('room.schemaLocation', "$projectDir/schemas".toString())
+}
+
+// Ensure Room KSP exports schemas (e.g. 3.json) before androidTest assets are merged.
+tasks.matching { it.name == 'mergeDebugAndroidTestAssets' }.configureEach {
+    dependsOn('kspDebugKotlin')
 }
 
 repositories {

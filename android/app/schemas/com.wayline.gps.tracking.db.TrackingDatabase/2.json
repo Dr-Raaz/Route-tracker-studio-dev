@@ -246,7 +246,7 @@
             "onDelete": "CASCADE",
             "onUpdate": "CASCADE",
             "columns": ["ride_id"],
-            "referencedColumns": ["id"]
+            "referencedColumns": ["ride_id"]
           }
         ]
       }
