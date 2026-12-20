@@ -6,8 +6,10 @@ import * as groupRideService from './groupRideService';
 import {
   checkGroupUsernameAvailability,
   createGroupRide,
+  getGroupRideLocations,
   inviteFriendsToGroupRide,
   previewGroupRideByCredentials,
+  publishGroupRideLocation,
   removeGroupRideParticipant,
   requestJoinGroupRide,
   respondGroupRideFriendInvitation,
@@ -345,3 +347,62 @@ test('P0429 rate-limit errors from credential RPCs surface clear wait/retry mess
     'Too many Group Ride attempts. Please wait a few minutes before trying again.'
   );
 });
+
+test('publishGroupRideLocation and getGroupRideLocations call exact Supabase RPC contracts', async () => {
+  const { client, calls } = createMockSupabaseClient((fn) => {
+    if (fn === 'publish_group_ride_location') {
+      return { data: '2026-12-20T12:00:01.000Z', error: null };
+    }
+    if (fn === 'get_group_ride_locations') {
+      return {
+        data: [
+          {
+            user_id: 'rider-1',
+            latitude: 37.7749,
+            longitude: -122.4194,
+            accuracy_m: 8.5,
+            heading: 90,
+            speed: 12,
+            captured_at: '2026-12-20T12:00:00.000Z',
+            updated_at: '2026-12-20T12:00:01.000Z',
+            server_now: '2026-12-20T12:00:02.000Z',
+          },
+        ],
+        error: null,
+      };
+    }
+    return { data: null, error: new Error(`Unexpected RPC ${fn}`) };
+  });
+
+  const publishedAt = await publishGroupRideLocation(client, {
+    rideId: 'ride-42',
+    latitude: 37.7749,
+    longitude: -122.4194,
+    accuracyMeters: 8.5,
+    headingDegrees: 90,
+    speedMps: 12,
+    capturedAtIso: '2026-12-20T12:00:00.000Z',
+  });
+  assert.equal(publishedAt, '2026-12-20T12:00:01.000Z');
+  assert.deepEqual(calls[0], {
+    fn: 'publish_group_ride_location',
+    args: {
+      p_ride_id: 'ride-42',
+      p_latitude: 37.7749,
+      p_longitude: -122.4194,
+      p_accuracy_m: 8.5,
+      p_heading: 90,
+      p_speed: 12,
+      p_captured_at: '2026-12-20T12:00:00.000Z',
+    },
+  });
+
+  const rows = await getGroupRideLocations(client, 'ride-42');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].user_id, 'rider-1');
+  assert.deepEqual(calls[1], {
+    fn: 'get_group_ride_locations',
+    args: { p_ride_id: 'ride-42' },
+  });
+});
+

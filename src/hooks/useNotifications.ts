@@ -20,6 +20,7 @@ import {
   subscribeToUserRealtimeChannel,
   type ChatInvalidationEvent,
   type FriendInvalidationEvent,
+  type GroupRideLocationUpdatedEvent,
   type LocationShareInvalidationEvent,
 } from '../services/realtime/userRealtimeChannel';
 import { supabaseClient } from '../services/supabase/client';
@@ -71,6 +72,8 @@ export interface UseNotificationsParams {
   };
   groupRide?: {
     reconcile: () => void;
+    onLocationUpdated?: (event: GroupRideLocationUpdatedEvent) => void;
+    onRealtimeSubscribed?: () => void;
   };
 }
 
@@ -142,6 +145,8 @@ export function useNotifications({
   const { reconcileLists } = friends;
   const reconcileFamily = family?.reconcile;
   const reconcileGroupRide = groupRide?.reconcile;
+  const onGroupRideLocationUpdated = groupRide?.onLocationUpdated;
+  const onGroupRideRealtimeSubscribed = groupRide?.onRealtimeSubscribed;
 
   useEffect(() => {
     const client = supabaseClient;
@@ -157,6 +162,7 @@ export function useNotifications({
     const unsubscribe = subscribeToUserRealtimeChannel(client, activeUserId, {
       onSubscribed: () => {
         reconcileAll();
+        onGroupRideRealtimeSubscribed?.();
       },
       onChatInvalidation: (event) => {
         handleChatInvalidation(event);
@@ -176,6 +182,9 @@ export function useNotifications({
       },
       onGroupRideInvalidation: () => {
         reconcileGroupRide?.();
+      },
+      onGroupRideLocationUpdated: (event) => {
+        onGroupRideLocationUpdated?.(event);
       },
     });
 
@@ -212,6 +221,8 @@ export function useNotifications({
     reconcileActiveState,
     reconcileFamily,
     reconcileGroupRide,
+    onGroupRideLocationUpdated,
+    onGroupRideRealtimeSubscribed,
     reconcileLists,
   ]);
 

@@ -628,12 +628,20 @@ class NativeLiveLocationPublisherTest {
         val payload: LiveSharePayload
     )
 
+    private data class RecordedGroupRideCall(
+        val rideId: String,
+        val accessToken: String,
+        val payload: LiveSharePayload
+    )
+
     private class FakeLiveLocationTransport : LiveLocationTransport {
         val chatCalls = mutableListOf<RecordedChatCall>()
         val familyCalls = mutableListOf<RecordedFamilyCall>()
+        val groupRideCalls = mutableListOf<RecordedGroupRideCall>()
         val refreshCalls = mutableListOf<String>()
         val chatResponses = ArrayDeque<LiveLocationPublishOutcome>()
         val familyResponses = ArrayDeque<LiveLocationPublishOutcome>()
+        val groupRideResponsesByRide = HashMap<String, ArrayDeque<LiveLocationPublishOutcome>>()
         var requireAccessToken: String? = null
         var nextRefreshOutcome: TokenRefreshOutcome = TokenRefreshOutcome.TransientError(0)
         var onChatCall: ((Int) -> Unit)? = null
@@ -675,6 +683,21 @@ class NativeLiveLocationPublisherTest {
             }
         }
 
+        override fun publishGroupRideLocation(
+            supabaseUrl: String,
+            publishableKey: String,
+            accessToken: String,
+            rideId: String,
+            payload: LiveSharePayload
+        ): LiveLocationPublishOutcome {
+            groupRideCalls.add(RecordedGroupRideCall(rideId, accessToken, payload))
+            if (requireAccessToken != null && accessToken != requireAccessToken) {
+                return LiveLocationPublishOutcome(httpStatus = 401, errorMessage = "JWT expired")
+            }
+            return groupRideResponsesByRide[rideId]?.removeFirstOrNull()
+                ?: LiveLocationPublishOutcome(httpStatus = 200)
+        }
+
         override fun refreshSessionTokens(
             supabaseUrl: String,
             publishableKey: String,
@@ -687,6 +710,54 @@ class NativeLiveLocationPublisherTest {
             }
             return outcome
         }
+    }
+
+    @Test
+    fun publishesGroupRideLocationIndependentlyAndHandlesTerminalRevocationPerRide() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val nowWallMs = 1_760_000_200_000L
+        val nowElapsedNanos = 600_000_000_000L
+        val transport = FakeLiveLocationTransport()
+        transport.groupRideResponsesByRide["ride-revoked"] = ArrayDeque(
+            listOf(LiveLocationPublishOutcome(httpStatus = 403, errorCode = "42501", errorMessage = "Removed from ride"))
+        )
+        val revokedRides = mutableListOf<String>()
+
+        val publisher = NativeLiveLocationPublisher(
+            supabaseUrl = "https://example.supabase.co",
+            publishableKey = "sb_publishable_test",
+            accessToken = "acc-gr",
+            refreshToken = "ref-gr",
+            initialGroupRideIds = setOf("ride-active", "ride-revoked"),
+            scope = scope,
+            ioDispatcher = dispatcher,
+            clockMs = { nowWallMs },
+            elapsedNanosClock = { nowElapsedNanos },
+            transport = transport,
+            logger = { _, _ -> },
+            onGroupRideRevoked = { revokedRides.add(it) }
+        )
+
+        publisher.onLocationMeasurement(
+            measurement(
+                lat = 37.7749,
+                lng = -122.4194,
+                timestampMs = nowWallMs - 1_000L,
+                capturedAtMs = nowWallMs,
+                elapsedRealtimeNanos = nowElapsedNanos
+            )
+        )
+        advanceUntilIdle()
+
+        assertEquals(2, transport.groupRideCalls.size)
+        assertEquals(listOf("ride-revoked"), revokedRides)
+        assertEquals(0, transport.chatCalls.size)
+        assertEquals(0, transport.familyCalls.size)
+        assertTrue(publisher.hasActiveGroupRideTargets())
+
+        publisher.close()
+        scope.cancel()
     }
 
     private fun measurement(

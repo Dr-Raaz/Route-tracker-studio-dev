@@ -784,3 +784,54 @@ export async function setGroupRideReadiness(
   if (error) throw error;
   return Boolean(data);
 }
+
+export interface GroupRideLocationRow {
+  user_id: string;
+  latitude: number;
+  longitude: number;
+  accuracy_m: number | null;
+  heading: number | null;
+  speed: number | null;
+  captured_at: string;
+  updated_at: string;
+  server_now: string;
+}
+
+export interface PublishGroupRideLocationParams {
+  rideId: string;
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number | null;
+  headingDegrees: number | null;
+  speedMps: number | null;
+  capturedAtIso: string;
+}
+
+export async function publishGroupRideLocation(
+  client: SupabaseClient<Database>,
+  params: PublishGroupRideLocationParams
+): Promise<string> {
+  const { data, error } = await client.rpc('publish_group_ride_location', {
+    p_ride_id: params.rideId,
+    p_latitude: params.latitude,
+    p_longitude: params.longitude,
+    p_accuracy_m: params.accuracyMeters,
+    p_heading: params.headingDegrees,
+    p_speed: params.speedMps,
+    p_captured_at: params.capturedAtIso,
+  });
+  if (error) throw error;
+  return typeof data === 'string' ? data : '';
+}
+
+export async function getGroupRideLocations(
+  client: SupabaseClient<Database>,
+  rideId: string
+): Promise<GroupRideLocationRow[]> {
+  const { data, error } = await client.rpc('get_group_ride_locations', {
+    p_ride_id: rideId,
+  });
+  if (error) throw error;
+  return Array.isArray(data) ? data : [];
+}
+

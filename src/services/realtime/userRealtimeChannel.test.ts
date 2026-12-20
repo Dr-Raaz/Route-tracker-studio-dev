@@ -7,6 +7,7 @@ import {
   parseChatInvalidationPayload,
   parseFamilyInvalidationPayload,
   parseFriendInvalidationPayload,
+  parseGroupRideLocationUpdatedPayload,
   parseLocationShareInvalidationPayload,
   subscribeToUserRealtimeChannel,
 } from './userRealtimeChannel';
@@ -451,4 +452,104 @@ test('parseChatInvalidationPayload accepts reaction_updated metadata without lea
     }
   );
 });
+
+test('parseGroupRideLocationUpdatedPayload parses valid live fixes and rejects malformed payloads', () => {
+  assert.deepEqual(
+    parseGroupRideLocationUpdatedPayload({
+      event: 'group_ride_location_updated',
+      payload: {
+        ride_id: '  ride-42  ',
+        user_id: '  rider-7 ',
+        latitude: 37.7749,
+        longitude: -122.4194,
+        accuracy_m: 9.5,
+        heading: 180,
+        speed: 12.5,
+        captured_at: '2026-12-20T12:00:00.000Z',
+        updated_at: '2026-12-20T12:00:01.000Z',
+        server_now: '2026-12-20T12:00:01.500Z',
+      },
+    }),
+    {
+      ride_id: 'ride-42',
+      user_id: 'rider-7',
+      latitude: 37.7749,
+      longitude: -122.4194,
+      accuracy_m: 9.5,
+      heading: 180,
+      speed: 12.5,
+      captured_at: '2026-12-20T12:00:00.000Z',
+      updated_at: '2026-12-20T12:00:01.000Z',
+      server_now: '2026-12-20T12:00:01.500Z',
+    }
+  );
+
+  assert.equal(parseGroupRideLocationUpdatedPayload(null), null);
+  assert.equal(
+    parseGroupRideLocationUpdatedPayload({ ride_id: '', user_id: 'r1', latitude: 0, longitude: 0, captured_at: '2026-12-20T12:00:00.000Z' }),
+    null
+  );
+  assert.equal(
+    parseGroupRideLocationUpdatedPayload({ ride_id: 'ride-1', user_id: 'r1', latitude: Number.NaN, longitude: 0, captured_at: '2026-12-20T12:00:00.000Z' }),
+    null
+  );
+  assert.equal(
+    parseGroupRideLocationUpdatedPayload({ ride_id: 'ride-1', user_id: 'r1', latitude: 10, longitude: 20, captured_at: '' }),
+    null
+  );
+});
+
+test('single user:<uid> channel dispatches group_ride_location_updated without opening extra channels', async () => {
+  let channelCalls = 0;
+  const eventHandlers = new Map<string, (payload: unknown) => void>();
+
+  const fakeChannel = {
+    on(_type: string, filter: { event?: string }, cb: (payload: unknown) => void) {
+      if (filter?.event) eventHandlers.set(filter.event, cb);
+      return fakeChannel;
+    },
+    subscribe(cb: (status: string) => void) {
+      cb('SUBSCRIBED');
+      return fakeChannel;
+    },
+  };
+
+  const fakeClient = {
+    channel() {
+      channelCalls += 1;
+      return fakeChannel;
+    },
+    removeChannel: () => Promise.resolve('ok'),
+    auth: {
+      getSession: async () => ({ data: { session: { access_token: 'jwt-gr' } } }),
+    },
+    realtime: {
+      setAuth: () => undefined,
+    },
+  } as unknown as SupabaseClient<Database>;
+
+  const received: Array<{ ride_id: string; user_id: string }> = [];
+  const cleanup = subscribeToUserRealtimeChannel(fakeClient, 'user-gr', {
+    onChatInvalidation: () => undefined,
+    onGroupRideLocationUpdated: (evt) => received.push({ ride_id: evt.ride_id, user_id: evt.user_id }),
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(channelCalls, 1);
+
+  eventHandlers.get('group_ride_location_updated')?.({
+    event: 'group_ride_location_updated',
+    payload: {
+      ride_id: 'ride-9',
+      user_id: 'rider-3',
+      latitude: 40.0,
+      longitude: -74.0,
+      captured_at: '2026-12-20T12:00:00.000Z',
+    },
+  });
+
+  assert.deepEqual(received, [{ ride_id: 'ride-9', user_id: 'rider-3' }]);
+  cleanup();
+});
+
 

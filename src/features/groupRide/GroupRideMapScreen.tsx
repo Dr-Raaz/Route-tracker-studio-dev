@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   ArrowLeft,
@@ -8,16 +8,29 @@ import {
   Crosshair,
   Fuel,
   HelpCircle,
+  Maximize2,
+  Navigation,
   Radio,
   Shield,
   UsersRound,
   WifiOff,
 } from 'lucide-react';
-import { Map as MapLibreMap, setWorkerUrl } from 'maplibre-gl';
+import {
+  LngLatBounds,
+  Map as MapLibreMap,
+  Marker,
+  setWorkerUrl,
+  type GeoJSONSource,
+} from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import type { ThemeMode } from '../../types/settings';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
+import {
+  SharedMarkerMotionCoordinator,
+  type KeyedSmoothMarkerTarget,
+  type SmoothMarkerFrame,
+} from '../../utils/markerMotion';
 import type {
   GroupRideAlertKind,
   GroupRideParticipant,
@@ -29,6 +42,12 @@ import {
   getTransportCategoryOption,
   resolveLobbyCapacitySummary,
 } from './groupRideLogic';
+import {
+  classifyGroupRideLocationFreshness,
+  formatSpeedKmh,
+  type GroupRideParticipantLocation,
+} from './groupRideLiveLocationLogic';
+import type { GroupRideLiveSyncStatus } from '../../hooks/useGroupRideLiveLocations';
 import { GroupRideTransportIcon } from './GroupRideTransportIcon';
 import {
   INITIAL_GROUP_RIDE_TRACKING_STATUS,
@@ -46,11 +65,26 @@ interface GroupRideMapScreenProps {
   localRecordingActive?: boolean;
   recordingError?: string | null;
   trackingStatus?: GroupRideTrackingStatus;
+  participantLocations?: Readonly<Record<string, GroupRideParticipantLocation>>;
+  liveSyncStatus?: GroupRideLiveSyncStatus;
+  liveSyncError?: string | null;
+  liveNowMs?: number;
+  onRefreshLiveLocations?: () => void;
   onRequestLocationPermission?: () => void;
   onRetryRecording?: () => void;
   onBack: () => void;
   onEndRide: () => Promise<void> | void;
   onLeaveRide?: () => Promise<void> | void;
+}
+
+interface ParticipantMarkerRecord {
+  marker: Marker;
+  button: HTMLButtonElement;
+  ring: HTMLDivElement;
+  dot: HTMLDivElement;
+  headingArrow: HTMLSpanElement;
+  label: HTMLSpanElement;
+  visualKey: string;
 }
 
 const ALERT_OPTIONS: Array<{
@@ -63,19 +97,19 @@ const ALERT_OPTIONS: Array<{
     kind: 'fuel',
     label: 'Fuel',
     icon: Fuel,
-    notice: 'Fuel stop alerts activate once live convoy telemetry connects in Phase 5.',
+    notice: 'Fuel stop alerts activate once live convoy alert broadcasting connects in Phase 5.',
   },
   {
     kind: 'break',
     label: 'Break',
     icon: Coffee,
-    notice: 'Rest break alerts activate once live convoy telemetry connects in Phase 5.',
+    notice: 'Rest break alerts activate once live convoy alert broadcasting connects in Phase 5.',
   },
   {
     kind: 'help',
     label: 'Help',
     icon: HelpCircle,
-    notice: 'Assistance alerts activate once live convoy telemetry connects in Phase 5.',
+    notice: 'Assistance alerts activate once live convoy alert broadcasting connects in Phase 5.',
   },
   {
     kind: 'sos',
@@ -85,6 +119,169 @@ const ALERT_OPTIONS: Array<{
   },
 ];
 
+const EMPTY_LOCATIONS: Readonly<Record<string, GroupRideParticipantLocation>> = {};
+
+function getParticipantColor(participant: GroupRideParticipant): string {
+  if (participant.isCurrentUser) return '#2563EB';
+  if (participant.role === 'leader') return '#4F46E5';
+  if (participant.role === 'sweep') return '#D97706';
+  return '#059669';
+}
+
+function getParticipantShortTag(participant: GroupRideParticipant): string {
+  if (participant.isCurrentUser) return 'You';
+  const trimmed = participant.displayName.trim();
+  if (!trimmed) return 'Rider';
+  const firstWord = trimmed.split(/\s+/)[0] ?? trimmed;
+  return firstWord.length > 14 ? `${firstWord.slice(0, 13)}…` : firstWord;
+}
+
+function getParticipantInitials(participant: GroupRideParticipant): string {
+  const parts = participant.displayName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'R';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function buildMarkerElement(onClick: () => void): Omit<ParticipantMarkerRecord, 'marker' | 'visualKey'> {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.style.display = 'flex';
+  button.style.flexDirection = 'column';
+  button.style.alignItems = 'center';
+  button.style.gap = '3px';
+  button.style.background = 'transparent';
+  button.style.border = 'none';
+  button.style.padding = '0';
+  button.style.cursor = 'pointer';
+  button.style.transform = 'translateY(-4px)';
+
+  const ring = document.createElement('div');
+  ring.style.position = 'relative';
+  ring.style.width = '34px';
+  ring.style.height = '34px';
+  ring.style.borderRadius = '9999px';
+  ring.style.display = 'flex';
+  ring.style.alignItems = 'center';
+  ring.style.justifyContent = 'center';
+  ring.style.boxShadow = '0 4px 12px rgba(15, 23, 42, 0.28)';
+  ring.style.transition = 'opacity 180ms ease, transform 180ms ease';
+
+  const headingArrow = document.createElement('span');
+  headingArrow.style.position = 'absolute';
+  headingArrow.style.top = '-7px';
+  headingArrow.style.left = '50%';
+  headingArrow.style.width = '0';
+  headingArrow.style.height = '0';
+  headingArrow.style.borderLeft = '5px solid transparent';
+  headingArrow.style.borderRight = '5px solid transparent';
+  headingArrow.style.borderBottom = '8px solid #2563EB';
+  headingArrow.style.transformOrigin = '50% 24px';
+  headingArrow.style.display = 'none';
+  ring.appendChild(headingArrow);
+
+  const dot = document.createElement('div');
+  dot.style.width = '28px';
+  dot.style.height = '28px';
+  dot.style.borderRadius = '9999px';
+  dot.style.display = 'flex';
+  dot.style.alignItems = 'center';
+  dot.style.justifyContent = 'center';
+  dot.style.color = '#FFFFFF';
+  dot.style.fontSize = '10px';
+  dot.style.fontWeight = '700';
+  dot.style.letterSpacing = '0.02em';
+  dot.style.border = '2.5px solid #FFFFFF';
+  ring.appendChild(dot);
+
+  const label = document.createElement('span');
+  label.style.padding = '1px 6px';
+  label.style.borderRadius = '6px';
+  label.style.fontSize = '10px';
+  label.style.fontWeight = '600';
+  label.style.lineHeight = '14px';
+  label.style.whiteSpace = 'nowrap';
+  label.style.boxShadow = '0 1px 4px rgba(15, 23, 42, 0.2)';
+  label.style.maxWidth = '112px';
+  label.style.overflow = 'hidden';
+  label.style.textOverflow = 'ellipsis';
+
+  button.appendChild(ring);
+  button.appendChild(label);
+  button.addEventListener('click', (evt) => {
+    evt.stopPropagation();
+    onClick();
+  });
+
+  return { button, ring, dot, headingArrow, label };
+}
+
+function updateMarkerVisuals(
+  record: ParticipantMarkerRecord,
+  participant: GroupRideParticipant,
+  freshness: 'live' | 'stale' | 'unavailable',
+  isSelected: boolean,
+  theme: ThemeMode,
+  headingDegrees: number | null,
+  hasHeading: boolean
+): void {
+  const color = getParticipantColor(participant);
+  const roleLabel =
+    participant.role === 'leader' ? 'Leader' : participant.role === 'sweep' ? 'Sweep' : 'Rider';
+  const stateLabel = freshness === 'stale' ? 'Stale' : 'Live';
+  const nextVisualKey = `${color}|${participant.displayName}|${participant.isCurrentUser}|${freshness}|${isSelected}|${theme}`;
+
+  if (record.visualKey !== nextVisualKey) {
+    record.visualKey = nextVisualKey;
+    record.button.dataset.testid = `group-ride-marker-${participant.userId}`;
+    record.button.dataset.freshness = freshness;
+    record.button.setAttribute(
+      'aria-label',
+      `${participant.displayName}, ${roleLabel}, ${stateLabel}`
+    );
+
+    record.dot.style.backgroundColor = freshness === 'stale' ? '#64748B' : color;
+    record.dot.textContent = getParticipantInitials(participant);
+    record.ring.style.opacity = freshness === 'stale' ? '0.68' : '1';
+    record.ring.style.border =
+      freshness === 'stale'
+        ? '2px dashed rgba(100, 116, 139, 0.9)'
+        : isSelected
+          ? `2.5px solid ${color}`
+          : '2px solid transparent';
+    record.ring.style.transform = isSelected ? 'scale(1.12)' : 'scale(1)';
+
+    record.headingArrow.style.borderBottomColor = freshness === 'stale' ? '#64748B' : color;
+
+    record.label.textContent =
+      freshness === 'stale'
+        ? `${getParticipantShortTag(participant)} · stale`
+        : getParticipantShortTag(participant);
+    record.label.style.backgroundColor =
+      theme === 'dark' ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.94)';
+    record.label.style.color =
+      freshness === 'stale'
+        ? theme === 'dark'
+          ? '#94A3B8'
+          : '#64748B'
+        : theme === 'dark'
+          ? '#F8FAFC'
+          : '#0F172A';
+    record.label.style.border = isSelected
+      ? `1px solid ${color}`
+      : theme === 'dark'
+        ? '1px solid rgba(148, 163, 184, 0.25)'
+        : '1px solid rgba(15, 23, 42, 0.12)';
+  }
+
+  if (hasHeading && headingDegrees !== null && Number.isFinite(headingDegrees)) {
+    record.headingArrow.style.display = 'block';
+    record.headingArrow.style.transform = `translateX(-50%) rotate(${Math.round(headingDegrees)}deg)`;
+  } else {
+    record.headingArrow.style.display = 'none';
+  }
+}
+
 export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
   ride,
   currentUserId,
@@ -92,6 +289,11 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
   localRecordingActive = false,
   recordingError = null,
   trackingStatus = INITIAL_GROUP_RIDE_TRACKING_STATUS,
+  participantLocations = EMPTY_LOCATIONS,
+  liveSyncStatus = 'idle',
+  liveSyncError = null,
+  liveNowMs,
+  onRefreshLiveLocations,
   onRequestLocationPermission,
   onRetryRecording,
   onBack,
@@ -100,22 +302,86 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
+  const mapLoadedRef = useRef(false);
+  const markersRef = useRef<Map<string, ParticipantMarkerRecord>>(new Map());
+  const coordinatorRef = useRef<SharedMarkerMotionCoordinator>(
+    new SharedMarkerMotionCoordinator()
+  );
+  const rafIdRef = useRef<number | null>(null);
+  const hasAutoCenteredRef = useRef(false);
+  const userDraggingRef = useRef(false);
+  const followEnabledRef = useRef(true);
+  const latestTargetsRef = useRef<KeyedSmoothMarkerTarget[]>([]);
+  const participantsByIdRef = useRef<Map<string, GroupRideParticipant>>(new Map());
+  const themeRef = useRef<ThemeMode>(theme);
+  themeRef.current = theme;
+  const currentUserIdRef = useRef(currentUserId);
+  currentUserIdRef.current = currentUserId;
 
   const [participantsOpen, setParticipantsOpen] = useState(false);
   const [followEnabled, setFollowEnabled] = useState(true);
+  followEnabledRef.current = followEnabled;
   const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(
-    ride.participants[0]?.userId ?? null
+    ride.participants.find((p) => p.userId === currentUserId)?.userId ??
+      ride.participants[0]?.userId ??
+      null
   );
+  const selectedParticipantIdRef = useRef<string | null>(selectedParticipantId);
+  selectedParticipantIdRef.current = selectedParticipantId;
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [sosConfirmOpen, setSosConfirmOpen] = useState(false);
   const [endConfirmOpen, setEndConfirmOpen] = useState(false);
   const [tilesUnavailable, setTilesUnavailable] = useState(false);
 
+  const effectiveNowMs = liveNowMs ?? Date.now();
   const isLeader = canManageLobby(ride, currentUserId);
-  const visibleParticipants = enforceLobbyParticipantCap(
-    ride.participants,
-    ride.maxParticipants
+  const visibleParticipants = useMemo(
+    () => enforceLobbyParticipantCap(ride.participants, ride.maxParticipants),
+    [ride.participants, ride.maxParticipants]
   );
+
+  const participantsById = useMemo(() => {
+    const map = new Map<string, GroupRideParticipant>();
+    for (const p of visibleParticipants) {
+      map.set(p.userId, p);
+    }
+    return map;
+  }, [visibleParticipants]);
+  participantsByIdRef.current = participantsById;
+
+  const freshnessByUserId = useMemo(() => {
+    const result = new Map<
+      string,
+      ReturnType<typeof classifyGroupRideLocationFreshness>
+    >();
+    for (const p of visibleParticipants) {
+      result.set(
+        p.userId,
+        classifyGroupRideLocationFreshness(participantLocations[p.userId], effectiveNowMs)
+      );
+    }
+    return result;
+  }, [visibleParticipants, participantLocations, effectiveNowMs]);
+  const freshnessByUserIdRef = useRef(freshnessByUserId);
+  freshnessByUserIdRef.current = freshnessByUserId;
+
+  const liveCounts = useMemo(() => {
+    let live = 0;
+    let stale = 0;
+    let located = 0;
+    for (const p of visibleParticipants) {
+      const f = freshnessByUserId.get(p.userId)?.freshness ?? 'unavailable';
+      if (f === 'live') {
+        live += 1;
+        located += 1;
+      } else if (f === 'stale') {
+        stale += 1;
+        located += 1;
+      }
+    }
+    return { live, stale, located, total: visibleParticipants.length };
+  }, [visibleParticipants, freshnessByUserId]);
+
   const capacity = resolveLobbyCapacitySummary(
     visibleParticipants.length,
     ride.maxParticipants
@@ -123,6 +389,13 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
   const transport = getTransportCategoryOption(ride.transportCategory);
   const selectedParticipant: GroupRideParticipant | null =
     visibleParticipants.find((p) => p.userId === selectedParticipantId) ?? null;
+  const selectedLocation: GroupRideParticipantLocation | null = selectedParticipant
+    ? participantLocations[selectedParticipant.userId] ?? null
+    : null;
+  const selectedFreshness = selectedParticipant
+    ? freshnessByUserId.get(selectedParticipant.userId) ??
+      classifyGroupRideLocationFreshness(null, effectiveNowMs)
+    : null;
 
   const effectivePhase =
     trackingStatus.phase === 'idle' && localRecordingActive
@@ -130,17 +403,33 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
       : trackingStatus.phase;
 
   const statusPresentation = (() => {
+    if (liveSyncStatus === 'offline') {
+      return {
+        badgeLabel: 'Offline',
+        badgeClass:
+          'text-amber-800 dark:text-amber-200 bg-amber-50/90 dark:bg-amber-950/60 border-amber-200/80 dark:border-amber-800/60 w3d-status-warning',
+        title: 'Live sync offline',
+        description:
+          liveSyncError ||
+          'Showing last known rider locations. Local GPS recording continues on this device.',
+      };
+    }
+
     switch (effectivePhase) {
       case 'active':
         return {
-          badgeLabel: 'GPS active',
+          badgeLabel:
+            liveCounts.live > 0 ? `${liveCounts.live}/${liveCounts.total} live` : 'GPS active',
           badgeClass:
             'text-emerald-800 dark:text-emerald-200 bg-emerald-50/90 dark:bg-emerald-950/60 border-emerald-200/80 dark:border-emerald-800/60',
-          title: 'Recording ride locally',
+          title:
+            liveCounts.located > 0
+              ? `${liveCounts.live} live · ${liveCounts.stale} stale`
+              : 'Recording ride locally',
           description:
             trackingStatus.sampleCount > 0
-              ? `${trackingStatus.sampleCount} GPS ${trackingStatus.sampleCount === 1 ? 'point' : 'points'} saved on this device, separate from solo Journeys.`
-              : 'GPS signal active. Saving points locally on this device, separate from solo Journeys.',
+              ? `${trackingStatus.sampleCount} GPS ${trackingStatus.sampleCount === 1 ? 'point' : 'points'} saved locally. ${liveCounts.located > 0 ? 'Group markers update in real time.' : 'Waiting for shared rider coordinates.'}`
+              : 'GPS signal active. Saving points locally on this device.',
         };
       case 'signal_unavailable':
         return {
@@ -160,7 +449,7 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
           title: 'Location permission required',
           description:
             trackingStatus.lastError ||
-            'Grant location permission so ChaTrack can record GPS points for this Group Ride locally.',
+            'Grant location permission so ChaTrack can record GPS points and share your position.',
         };
       case 'location_disabled':
         return {
@@ -197,17 +486,174 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
       case 'acquiring':
       case 'idle':
       default:
+        if (liveCounts.located > 0) {
+          return {
+            badgeLabel:
+              liveSyncStatus === 'reconnecting'
+                ? 'Reconnecting'
+                : `${liveCounts.live}/${liveCounts.total} live`,
+            badgeClass:
+              liveSyncStatus === 'reconnecting'
+                ? 'text-amber-800 dark:text-amber-200 bg-amber-50/90 dark:bg-amber-950/60 border-amber-200/80 dark:border-amber-800/60 w3d-status-warning'
+                : 'text-emerald-800 dark:text-emerald-200 bg-emerald-50/90 dark:bg-emerald-950/60 border-emerald-200/80 dark:border-emerald-800/60',
+            title:
+              liveCounts.stale > 0
+                ? `${liveCounts.live} live · ${liveCounts.stale} stale`
+                : `${liveCounts.live} ${liveCounts.live === 1 ? 'rider' : 'riders'} live on map`,
+            description:
+              liveSyncStatus === 'reconnecting'
+                ? 'Refreshing participant positions…'
+                : 'Live locations update automatically as riders move.',
+          };
+        }
         return {
-          badgeLabel: 'GPS waiting',
+          badgeLabel:
+            liveSyncStatus === 'reconnecting' ? 'Reconnecting' : 'GPS waiting',
           badgeClass:
             'text-amber-800 dark:text-amber-200 bg-amber-50/90 dark:bg-amber-950/60 border-amber-200/80 dark:border-amber-800/60 w3d-status-warning',
           title: 'Waiting for live GPS & group sync',
           description: localRecordingActive
             ? 'Local recording is armed and will save points as soon as a GPS fix arrives.'
-            : 'Ride membership is active. Local GPS recording starts once location tracking confirms.',
+            : 'Ride membership is active. Rider markers appear as soon as GPS fixes arrive.',
         };
     }
   })();
+
+  const stopAnimationLoop = useCallback(() => {
+    if (rafIdRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+  }, []);
+
+  const applyFramesToMap = useCallback((frames: Map<string, SmoothMarkerFrame>) => {
+    const map = mapRef.current;
+    if (!map || !mapLoadedRef.current) return;
+
+    const participants = participantsByIdRef.current;
+    const markers = markersRef.current;
+    const freshnessMap = freshnessByUserIdRef.current;
+    const activeIds = new Set<string>();
+    const geoFeatures: Array<{
+      type: 'Feature';
+      properties: { userId: string; freshness: string; role: string };
+      geometry: { type: 'Point'; coordinates: [number, number] };
+    }> = [];
+
+    for (const [userId, frame] of frames.entries()) {
+      const participant = participants.get(userId);
+      if (!participant) continue;
+      if (!Number.isFinite(frame.latitude) || !Number.isFinite(frame.longitude)) continue;
+
+      activeIds.add(userId);
+      const freshness = freshnessMap.get(userId)?.freshness ?? 'live';
+
+      geoFeatures.push({
+        type: 'Feature',
+        properties: { userId, freshness, role: participant.role },
+        geometry: { type: 'Point', coordinates: [frame.longitude, frame.latitude] },
+      });
+
+      let record = markers.get(userId);
+      if (!record) {
+        const els = buildMarkerElement(() => {
+          setSelectedParticipantId(userId);
+          setParticipantsOpen(true);
+        });
+        const marker = new Marker({ element: els.button, anchor: 'center' })
+          .setLngLat([frame.longitude, frame.latitude])
+          .addTo(map);
+        record = { marker, ...els, visualKey: '' };
+        markers.set(userId, record);
+      } else {
+        record.marker.setLngLat([frame.longitude, frame.latitude]);
+      }
+
+      updateMarkerVisuals(
+        record,
+        participant,
+        freshness,
+        selectedParticipantIdRef.current === userId,
+        themeRef.current,
+        frame.headingDegrees,
+        frame.hasHeading
+      );
+    }
+
+    // Remove markers for riders who left or were removed.
+    for (const [userId, record] of markers.entries()) {
+      if (!activeIds.has(userId)) {
+        record.marker.remove();
+        markers.delete(userId);
+      }
+    }
+
+    // Keep backing GeoJSON source synchronized as well.
+    const source = map.getSource(GROUP_RIDE_PARTICIPANTS_SOURCE_ID) as GeoJSONSource | undefined;
+    source?.setData({
+      type: 'FeatureCollection',
+      features: geoFeatures,
+    });
+
+    // Follow camera gently when enabled and user is not dragging.
+    if (!userDraggingRef.current && frames.size > 0) {
+      if (!hasAutoCenteredRef.current) {
+        hasAutoCenteredRef.current = true;
+        const ownFrame = frames.get(currentUserIdRef.current);
+        if (ownFrame) {
+          map.jumpTo({ center: [ownFrame.longitude, ownFrame.latitude], zoom: 15 });
+        } else if (frames.size === 1) {
+          const only = [...frames.values()][0];
+          map.jumpTo({ center: [only.longitude, only.latitude], zoom: 15 });
+        } else {
+          const bounds = new LngLatBounds();
+          for (const frame of frames.values()) {
+            bounds.extend([frame.longitude, frame.latitude]);
+          }
+          map.fitBounds(bounds, {
+            padding: { top: 96, right: 64, bottom: 180, left: 64 },
+            maxZoom: 16,
+            duration: 0,
+          });
+        }
+      } else if (followEnabledRef.current) {
+        const ownFrame = frames.get(currentUserIdRef.current);
+        if (ownFrame) {
+          const center = map.getCenter();
+          if (
+            Math.abs(center.lat - ownFrame.latitude) > 0.00003 ||
+            Math.abs(center.lng - ownFrame.longitude) > 0.00003
+          ) {
+            map.jumpTo({ center: [ownFrame.longitude, ownFrame.latitude] });
+          }
+        }
+      }
+    }
+  }, []);
+
+  const stepAndSchedule = useCallback(() => {
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const { frames, hasActiveAnimations } = coordinatorRef.current.stepAll(nowPerf);
+    applyFramesToMap(frames);
+
+    if (hasActiveAnimations && typeof window !== 'undefined') {
+      if (rafIdRef.current === null) {
+        const tick = () => {
+          rafIdRef.current = null;
+          if (!mapLoadedRef.current) return;
+          const t = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          const result = coordinatorRef.current.stepAll(t);
+          applyFramesToMap(result.frames);
+          if (result.hasActiveAnimations) {
+            rafIdRef.current = window.requestAnimationFrame(tick);
+          }
+        };
+        rafIdRef.current = window.requestAnimationFrame(tick);
+      }
+    } else {
+      stopAnimationLoop();
+    }
+  }, [applyFramesToMap, stopAnimationLoop]);
 
   useAndroidBackHandler(() => {
     if (participantsOpen) {
@@ -218,9 +664,13 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
     return true;
   }, true, 25);
 
+  // Initialize MapLibre once — never rebuilt on location updates.
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container) return;
+
+    const markersMap = markersRef.current;
+    const coordinator = coordinatorRef.current;
 
     const map = new MapLibreMap({
       container,
@@ -243,7 +693,7 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
             type: 'raster',
             source: 'osm',
             paint:
-              theme === 'dark'
+              themeRef.current === 'dark'
                 ? {
                     'raster-brightness-min': 0.02,
                     'raster-brightness-max': 0.34,
@@ -276,22 +726,29 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
           type: 'circle',
           source: GROUP_RIDE_PARTICIPANTS_SOURCE_ID,
           paint: {
-            'circle-radius': 8.5,
+            'circle-radius': 5,
             'circle-color': '#2563EB',
-            'circle-stroke-width': 3,
-            'circle-stroke-color': '#FFFFFF',
+            'circle-opacity': 0.15,
           },
         });
       }
     };
 
     map.once('load', () => {
+      mapLoadedRef.current = true;
       map.resize();
       installRiderLayers();
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      coordinator.reconcileOnResume(latestTargetsRef.current, nowPerf);
+      stepAndSchedule();
     });
 
     map.on('dragstart', () => {
+      userDraggingRef.current = true;
       setFollowEnabled(false);
+    });
+    map.on('dragend', () => {
+      userDraggingRef.current = false;
     });
     map.on('error', (event) => {
       if ((event as { sourceId?: string }).sourceId === 'osm') {
@@ -312,12 +769,72 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
     resizeObserver?.observe(container);
 
     return () => {
+      stopAnimationLoop();
       window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
+      for (const record of markersMap.values()) {
+        record.marker.remove();
+      }
+      markersMap.clear();
+      coordinator.resetAll();
+      mapLoadedRef.current = false;
       map.remove();
       mapRef.current = null;
     };
-  }, []);
+  }, [stepAndSchedule, stopAnimationLoop]);
+
+  // Reset auto-center and motion state when switching rides.
+  useEffect(() => {
+    hasAutoCenteredRef.current = false;
+    coordinatorRef.current.resetAll();
+    for (const record of markersRef.current.values()) {
+      record.marker.remove();
+    }
+    markersRef.current.clear();
+  }, [ride.id]);
+
+  // Push validated participant fixes into SharedMarkerMotionCoordinator.
+  useEffect(() => {
+    const targets: KeyedSmoothMarkerTarget[] = [];
+    for (const participant of visibleParticipants) {
+      const loc = participantLocations[participant.userId];
+      if (!loc) continue;
+      if (!Number.isFinite(loc.latitude) || !Number.isFinite(loc.longitude)) continue;
+      const freshness = freshnessByUserId.get(participant.userId)?.freshness ?? 'live';
+      targets.push({
+        userId: participant.userId,
+        latitude: loc.latitude,
+        longitude: loc.longitude,
+        accuracyMeters: loc.accuracyMeters,
+        headingDegrees: loc.headingDegrees,
+        speedMps: loc.speedMps,
+        timestampMs: loc.capturedAtMs,
+        isPaused: freshness === 'stale',
+      });
+    }
+    latestTargetsRef.current = targets;
+
+    if (!mapLoadedRef.current) return;
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    coordinatorRef.current.updateUsers(targets, nowPerf);
+    stepAndSchedule();
+  }, [visibleParticipants, participantLocations, freshnessByUserId, selectedParticipantId, theme, stepAndSchedule]);
+
+  // Reconcile markers cleanly when returning from background tab/webview.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleVisibility = () => {
+      if (document.visibilityState !== 'visible' || !mapLoadedRef.current) return;
+      stopAnimationLoop();
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      coordinatorRef.current.reconcileOnResume(latestTargetsRef.current, nowPerf);
+      stepAndSchedule();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [stepAndSchedule, stopAnimationLoop]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -333,11 +850,75 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
     else map.once('load', applyTheme);
   }, [theme]);
 
+  const handleFitAllRiders = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    const located = visibleParticipants
+      .map((p) => participantLocations[p.userId])
+      .filter((loc): loc is GroupRideParticipantLocation => Boolean(loc));
+
+    if (located.length === 0) {
+      setStatusFeedback('No rider coordinates received yet.');
+      return;
+    }
+
+    setFollowEnabled(false);
+    if (located.length === 1) {
+      map.easeTo({
+        center: [located[0].longitude, located[0].latitude],
+        zoom: 15,
+        duration: 450,
+      });
+      return;
+    }
+
+    const bounds = new LngLatBounds();
+    for (const loc of located) {
+      bounds.extend([loc.longitude, loc.latitude]);
+    }
+    map.fitBounds(bounds, {
+      padding: { top: 96, right: 64, bottom: 180, left: 64 },
+      maxZoom: 16,
+      duration: 450,
+    });
+    setStatusFeedback(null);
+  };
+
   const handleFollowRecenter = () => {
     setFollowEnabled(true);
-    setStatusFeedback(
-      'Follow mode armed. Waiting for native GPS coordinates in the next implementation phase.'
-    );
+    const map = mapRef.current;
+    const ownLoc = participantLocations[currentUserId];
+    if (map && ownLoc) {
+      map.easeTo({
+        center: [ownLoc.longitude, ownLoc.latitude],
+        zoom: Math.max(map.getZoom(), 15),
+        duration: 450,
+      });
+      setStatusFeedback(null);
+      return;
+    }
+    if (liveCounts.located > 0) {
+      handleFitAllRiders();
+      setFollowEnabled(true);
+      return;
+    }
+    setStatusFeedback('Follow mode enabled. Waiting for live GPS coordinates.');
+  };
+
+  const handleFocusParticipant = (participantId: string) => {
+    const loc = participantLocations[participantId];
+    const map = mapRef.current;
+    if (!loc || !map) {
+      setStatusFeedback('This rider does not have a GPS fix yet.');
+      return;
+    }
+    setFollowEnabled(participantId === currentUserId);
+    map.easeTo({
+      center: [loc.longitude, loc.latitude],
+      zoom: Math.max(map.getZoom(), 15),
+      duration: 450,
+    });
+    setParticipantsOpen(false);
   };
 
   const handleAlertAction = (kind: GroupRideAlertKind) => {
@@ -394,19 +975,33 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
           data-testid="group-ride-map-canvas"
         />
 
-        {/* Top Map Overlay Notices: Honest Waiting / Initialization State */}
+        {/* Top Map Overlay Notices */}
         <div className="absolute top-3 left-3 right-16 z-10 space-y-2 pointer-events-none">
           <div
             role="status"
             className="w3d-card pointer-events-auto max-w-md rounded-2xl border border-white/80 dark:border-white/10 bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl shadow-lg p-3 text-xs text-slate-700 dark:text-slate-200"
             data-testid="group-ride-waiting-state"
           >
-            <p className="font-semibold text-slate-900 dark:text-white">
-              {statusPresentation.title}
-            </p>
-            <p className="w3d-muted mt-0.5 leading-relaxed text-slate-600 dark:text-slate-400">
-              {statusPresentation.description}
-            </p>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="font-semibold text-slate-900 dark:text-white">
+                  {statusPresentation.title}
+                </p>
+                <p className="w3d-muted mt-0.5 leading-relaxed text-slate-600 dark:text-slate-400">
+                  {statusPresentation.description}
+                </p>
+              </div>
+              {liveSyncStatus === 'error' && onRefreshLiveLocations && (
+                <button
+                  type="button"
+                  onClick={onRefreshLiveLocations}
+                  className="shrink-0 min-h-[30px] px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-semibold"
+                  data-testid="group-ride-live-sync-retry-btn"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
             {localRecordingActive && effectivePhase !== 'active' && effectivePhase !== 'permission_missing' && effectivePhase !== 'location_disabled' && effectivePhase !== 'error' && (
               <p
                 className="mt-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
@@ -454,7 +1049,7 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
               className="w3d-status-warning max-w-md rounded-2xl border border-amber-200 dark:border-amber-800 bg-amber-50/95 dark:bg-amber-950/90 p-2.5 text-xs text-amber-900 dark:text-amber-100 flex items-center gap-2 shadow-md"
             >
               <WifiOff className="w-4 h-4 shrink-0" />
-              <span>Map tiles unavailable offline. Coordinate layers remain ready.</span>
+              <span>Map tiles unavailable offline. Live rider positions remain active.</span>
             </div>
           )}
 
@@ -469,21 +1064,35 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
           )}
         </div>
 
-        {/* Map Follow / Recenter Control */}
-        <button
-          type="button"
-          onClick={handleFollowRecenter}
-          aria-pressed={followEnabled}
-          aria-label="Follow and recenter map"
-          className={`w3d-map-btn absolute right-3 top-3 z-10 w-11 h-11 rounded-2xl border shadow-md flex items-center justify-center transition-colors ${
-            followEnabled
-              ? 'bg-blue-600 text-white border-blue-500'
-              : 'bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-          }`}
-          data-testid="group-ride-follow-btn"
-        >
-          <Crosshair className="w-5 h-5" />
-        </button>
+        {/* Map Follow / Fit Controls */}
+        <div className="absolute right-3 top-3 z-10 flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={handleFollowRecenter}
+            aria-pressed={followEnabled}
+            aria-label="Follow and recenter map"
+            className={`w3d-map-btn w-11 h-11 rounded-2xl border shadow-md flex items-center justify-center transition-colors ${
+              followEnabled
+                ? 'bg-blue-600 text-white border-blue-500'
+                : 'bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+            }`}
+            data-testid="group-ride-follow-btn"
+          >
+            <Crosshair className="w-5 h-5" />
+          </button>
+
+          {liveCounts.located >= 2 && (
+            <button
+              type="button"
+              onClick={handleFitAllRiders}
+              aria-label="Fit all riders on map"
+              className="w3d-map-btn w-11 h-11 rounded-2xl border shadow-md flex items-center justify-center bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700"
+              data-testid="group-ride-fit-all-btn"
+            >
+              <Maximize2 className="w-4 h-4" />
+            </button>
+          )}
+        </div>
 
         {/* Expandable Participant Panel + Selected Participant Information */}
         {participantsOpen && (
@@ -498,7 +1107,7 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
                   Participants ({capacity.label})
                 </h2>
                 <p className="w3d-muted text-[11px] text-slate-500 dark:text-slate-400">
-                  Leader &amp; sweep roles · Select a rider for details
+                  {liveCounts.live} live · {liveCounts.stale} stale · Select a rider for details
                 </p>
               </div>
               <button
@@ -515,6 +1124,10 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
               {visibleParticipants.map((participant) => {
                 const isSelected = participant.userId === selectedParticipant?.userId;
                 const pTransport = getTransportCategoryOption(participant.transportCategory);
+                const pFreshness =
+                  freshnessByUserId.get(participant.userId) ??
+                  classifyGroupRideLocationFreshness(null, effectiveNowMs);
+                const markerColor = getParticipantColor(participant);
                 return (
                   <button
                     key={participant.userId}
@@ -527,7 +1140,14 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
                     }`}
                     data-testid={`live-participant-row-${participant.userId}`}
                   >
-                    <div className="w3d-surface-secondary w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
+                    <div
+                      className="w-9 h-9 rounded-xl text-white flex items-center justify-center shrink-0"
+                      style={{
+                        backgroundColor:
+                          pFreshness.freshness === 'stale' ? '#64748B' : markerColor,
+                        opacity: pFreshness.freshness === 'unavailable' ? 0.55 : 1,
+                      }}
+                    >
                       <GroupRideTransportIcon category={participant.transportCategory} className="w-4 h-4" />
                     </div>
                     <div className="min-w-0 flex-1">
@@ -536,11 +1156,22 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
                         {participant.isCurrentUser && participant.displayName !== 'You' ? ' (You)' : ''}
                       </p>
                       <p className="w3d-muted text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {participant.role === 'leader' ? 'Leader' : participant.role === 'sweep' ? 'Sweep' : 'Rider'} · {pTransport.shortLabel}
+                        {participant.role === 'leader' ? 'Leader' : participant.role === 'sweep' ? 'Sweep' : 'Rider'} · {pTransport.shortLabel} ·{' '}
+                        <span
+                          className={
+                            pFreshness.freshness === 'live'
+                              ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                              : pFreshness.freshness === 'stale'
+                                ? 'text-amber-700 dark:text-amber-400 font-medium'
+                                : ''
+                          }
+                        >
+                          {pFreshness.label}
+                        </span>
                       </p>
                     </div>
                     {participant.role === 'leader' && (
-                      <Shield className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <Shield className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
                     )}
                   </button>
                 );
@@ -548,19 +1179,40 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
 
               {/* Selected Participant Information Slot */}
               <div
-                className="w3d-surface-secondary rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 p-3 text-xs space-y-1"
+                className="w3d-surface-secondary rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 p-3 text-xs space-y-1.5"
                 data-testid="group-ride-selected-participant-info"
               >
                 {selectedParticipant ? (
                   <>
-                    <p className="font-semibold text-slate-900 dark:text-white">
-                      Selected: {selectedParticipant.displayName}
-                    </p>
-                    <p className="w3d-muted text-slate-600 dark:text-slate-300">
-                      Role: {selectedParticipant.role === 'leader' ? 'Ride Leader' : selectedParticipant.role === 'sweep' ? 'Sweep' : 'Rider'} · Vehicle: {getTransportCategoryOption(selectedParticipant.transportCategory).label}
-                    </p>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-900 dark:text-white truncate">
+                          Selected: {selectedParticipant.displayName}
+                        </p>
+                        <p className="w3d-muted text-slate-600 dark:text-slate-300">
+                          Role: {selectedParticipant.role === 'leader' ? 'Ride Leader' : selectedParticipant.role === 'sweep' ? 'Sweep' : 'Rider'} · Vehicle: {getTransportCategoryOption(selectedParticipant.transportCategory).label}
+                        </p>
+                      </div>
+                      {selectedLocation && (
+                        <button
+                          type="button"
+                          onClick={() => handleFocusParticipant(selectedParticipant.userId)}
+                          className="shrink-0 min-h-[32px] px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                          data-testid="group-ride-focus-participant-btn"
+                        >
+                          <Navigation className="w-3 h-3" />
+                          <span>Locate</span>
+                        </button>
+                      )}
+                    </div>
                     <p className="w3d-muted text-slate-500 dark:text-slate-400">
-                      Telemetry: Waiting for live GPS fix
+                      Status: {selectedFreshness?.label ?? 'Waiting for GPS'}
+                      {selectedLocation && formatSpeedKmh(selectedLocation.speedMps)
+                        ? ` · ${formatSpeedKmh(selectedLocation.speedMps)}`
+                        : ''}
+                      {selectedLocation && selectedLocation.accuracyMeters !== null
+                        ? ` · ±${Math.round(selectedLocation.accuracyMeters)}m`
+                        : ''}
                     </p>
                   </>
                 ) : (
@@ -635,7 +1287,7 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
       <ConfirmDialog
         open={sosConfirmOpen}
         title="SOS Alert"
-        description="Emergency SOS alert broadcasting to group riders activates once live GPS convoy sync connects in Phase 5. No alert has been sent."
+        description="Emergency SOS alert broadcasting to group riders activates once live convoy alerts connect in Phase 5. No alert has been sent."
         confirmLabel="Understood"
         cancelLabel="Close"
         onConfirm={() => {

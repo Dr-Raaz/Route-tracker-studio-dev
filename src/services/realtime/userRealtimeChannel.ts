@@ -56,12 +56,26 @@ export interface GroupRideInvalidationEvent {
   rideId: string;
 }
 
+export interface GroupRideLocationUpdatedEvent {
+  ride_id: string;
+  user_id: string;
+  latitude: number;
+  longitude: number;
+  accuracy_m: number | null;
+  heading: number | null;
+  speed: number | null;
+  captured_at: string;
+  updated_at: string;
+  server_now: string;
+}
+
 export interface UserRealtimeCallbacks {
   onChatInvalidation: (event: ChatInvalidationEvent) => void;
   onFriendInvalidation?: (event: FriendInvalidationEvent) => void;
   onLocationShareInvalidation?: (event: LocationShareInvalidationEvent) => void;
   onFamilyInvalidation?: (event: FamilyInvalidationEvent) => void;
   onGroupRideInvalidation?: (event: GroupRideInvalidationEvent) => void;
+  onGroupRideLocationUpdated?: (event: GroupRideLocationUpdatedEvent) => void;
   onSubscribed?: () => void;
 }
 
@@ -216,6 +230,59 @@ export function parseGroupRideInvalidationPayload(
   };
 }
 
+function parseOptionalFiniteNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return value;
+}
+
+export function parseGroupRideLocationUpdatedPayload(
+  raw: unknown
+): GroupRideLocationUpdatedEvent | null {
+  const outer = asRecord(raw);
+  if (!outer) return null;
+
+  const payload = asRecord(outer.payload) ?? outer;
+  const rideId = typeof payload.ride_id === 'string' ? payload.ride_id.trim() : '';
+  const userId = typeof payload.user_id === 'string' ? payload.user_id.trim() : '';
+  const latitude = payload.latitude;
+  const longitude = payload.longitude;
+  const capturedAt = typeof payload.captured_at === 'string' ? payload.captured_at.trim() : '';
+  if (
+    !rideId ||
+    !userId ||
+    typeof latitude !== 'number' ||
+    !Number.isFinite(latitude) ||
+    typeof longitude !== 'number' ||
+    !Number.isFinite(longitude) ||
+    !capturedAt
+  ) {
+    return null;
+  }
+
+  const updatedAt =
+    typeof payload.updated_at === 'string' && payload.updated_at.trim().length > 0
+      ? payload.updated_at.trim()
+      : capturedAt;
+  const serverNow =
+    typeof payload.server_now === 'string' && payload.server_now.trim().length > 0
+      ? payload.server_now.trim()
+      : updatedAt;
+
+  return {
+    ride_id: rideId,
+    user_id: userId,
+    latitude,
+    longitude,
+    accuracy_m: parseOptionalFiniteNumber(payload.accuracy_m),
+    heading: parseOptionalFiniteNumber(payload.heading),
+    speed: parseOptionalFiniteNumber(payload.speed),
+    captured_at: capturedAt,
+    updated_at: updatedAt,
+    server_now: serverNow,
+  };
+}
+
 export function subscribeToUserRealtimeChannel(
   client: SupabaseClient<Database>,
   userId: string,
@@ -271,6 +338,16 @@ export function subscribeToUserRealtimeChannel(
       const parsed = parseGroupRideInvalidationPayload(rawPayload);
       if (parsed) {
         callbacks.onGroupRideInvalidation?.(parsed);
+      }
+    });
+  }
+
+  if (callbacks.onGroupRideLocationUpdated) {
+    channel.on('broadcast', { event: 'group_ride_location_updated' }, (rawPayload) => {
+      if (!active) return;
+      const parsed = parseGroupRideLocationUpdatedPayload(rawPayload);
+      if (parsed) {
+        callbacks.onGroupRideLocationUpdated?.(parsed);
       }
     });
   }

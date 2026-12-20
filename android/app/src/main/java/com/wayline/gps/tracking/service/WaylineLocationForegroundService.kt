@@ -128,6 +128,8 @@ class WaylineLocationForegroundService : Service() {
 
     private var commandWorkerJob: Job? = null
     private var liveLocationPublisher: NativeLiveLocationPublisher? = null
+    @Volatile
+    private var activeGroupRideLivePublishId: String? = null
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
     private var groupRideMonitorJob: Job? = null
     private val groupRideReconcileQueued = AtomicBoolean(false)
@@ -764,6 +766,7 @@ class WaylineLocationForegroundService : Service() {
                     TrackingLifecycleCoordinator.shared.completePendingGroupRideStart(cmd.startToken, result)
                     resolved = true
                     commandCoordinator.markStartCommandFinished(cmd.seq)
+                    syncGroupRideLivePublisher(cmd.input.rideId, cmd.input.participantUserId)
                     ensureGroupRideMonitorRunning()
                     registerConnectivityCallbackIfNeeded()
                     updateUnifiedNotification()
@@ -805,6 +808,7 @@ class WaylineLocationForegroundService : Service() {
                 endedAtMs = cmd.endedAtMs
             )
             NativeGroupRideCredentialStore.clearRide(applicationContext, cmd.rideId, cmd.participantUserId)
+            clearGroupRideLivePublisher(cmd.rideId)
             currentGroupRideName = null
             currentGroupRideSampleCount = 0
             currentGroupRideLocationAvailable = true
@@ -921,6 +925,8 @@ class WaylineLocationForegroundService : Service() {
                 null
             }
             unregisterConnectivityCallback()
+            controller.setGroupRideLivePublisherObserver(null)
+            activeGroupRideLivePublishId = null
             liveLocationPublisher?.close(preservePermissionDenied = false)
             liveLocationPublisher = null
             controller.stopLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
@@ -1064,6 +1070,7 @@ class WaylineLocationForegroundService : Service() {
                             is LocationEngineStartResult.Started -> {
                                 currentGroupRideName = resumeInput.name
                                 currentGroupRideSampleCount = record.sampleCount
+                                syncGroupRideLivePublisher(record.rideId, ownerId)
                                 ensureGroupRideMonitorRunning()
                                 true
                             }
@@ -1073,6 +1080,7 @@ class WaylineLocationForegroundService : Service() {
                 },
                 onRideFinalized = { rideId, _ ->
                     NativeGroupRideCredentialStore.clearRide(applicationContext, rideId, currentUserId)
+                    clearGroupRideLivePublisher(rideId)
                 }
             )
         }.getOrNull() ?: return
@@ -1154,6 +1162,7 @@ class WaylineLocationForegroundService : Service() {
                             endedAtMs = outcome.endedAtMs
                         )
                         NativeGroupRideCredentialStore.clearRide(applicationContext, activeRideId, activeUserId)
+                        clearGroupRideLivePublisher(activeRideId)
                         pendingGroupRideRecovery = false
                         currentGroupRideName = null
                         currentGroupRideSampleCount = 0
@@ -1195,8 +1204,16 @@ class WaylineLocationForegroundService : Service() {
         val settingsEnabled = settingsInspector.isLocationEnabled()
         val precision = locationEngine.currentLocationPrecision()
 
+        val hasActiveGroupRidePublish = activeGroupRideLivePublishId != null && controller.isGroupRideRecordingActive()
         if (saved == null || (!desiredChatIds.isNotEmpty() && !desiredFamily)) {
+            if (hasActiveGroupRidePublish) {
+                liveLocationPublisher?.updateTargets(emptySet(), false)
+                controller.stopLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
+                controller.stopLiveShareConsumer(TrackingConsumerId.FAMILY_LIVE_SHARE)
+                return
+            }
             maybeUnregisterConnectivityCallback()
+            controller.setGroupRideLivePublisherObserver(null)
             liveLocationPublisher?.close(preservePermissionDenied = !hasPerm)
             liveLocationPublisher = null
             controller.stopLiveShareConsumer(TrackingConsumerId.CHAT_LIVE_SHARE)
@@ -1307,6 +1324,9 @@ class WaylineLocationForegroundService : Service() {
                 NativeLiveShareCredentialStore.clearFamilySharing(applicationContext)
                 enqueueStopReconcileFromRevocation("revoked_family_share")
             },
+            onGroupRideRevoked = { revokedRideId ->
+                clearGroupRideLivePublisher(revokedRideId)
+            },
             onSessionAuthRevoked = {
                 NativeLiveShareCredentialStore.clearAll(applicationContext)
                 enqueueClearAllFromRevocation()
@@ -1366,6 +1386,112 @@ class WaylineLocationForegroundService : Service() {
 
         if (!isDestroyed && hasPerm) {
             controller.reconcileLocationPermissionPrecision()
+        }
+    }
+
+    private fun syncGroupRideLivePublisher(rideId: String, participantUserId: String?) {
+        if (isDestroyed || rideId.isBlank()) return
+        val creds = NativeGroupRideCredentialStore.resolveForRide(
+            applicationContext,
+            rideId,
+            participantUserId
+        ) ?: return
+        if (creds.supabaseUrl.isBlank() || creds.publishableKey.isBlank() || creds.accessToken.isBlank()) {
+            return
+        }
+        activeGroupRideLivePublishId = rideId
+        val existingPublisher = liveLocationPublisher
+        if (existingPublisher != null &&
+            LiveLocationSampleValidator.evaluateTokenUpdate(
+                existingPublisher.currentAccessToken(),
+                creds.accessToken
+            ) == LiveLocationSampleValidator.TokenUpdateDecision.ACCEPT_IDENTITY_CHANGED
+        ) {
+            controller.setGroupRideLivePublisherObserver(null)
+            existingPublisher.close(preservePermissionDenied = false)
+            liveLocationPublisher = null
+        }
+
+        val publisher = liveLocationPublisher ?: NativeLiveLocationPublisher(
+            supabaseUrl = creds.supabaseUrl,
+            publishableKey = creds.publishableKey,
+            accessToken = creds.accessToken,
+            refreshToken = creds.refreshToken,
+            initialGroupRideIds = setOf(rideId),
+            scope = serviceScope,
+            onStatusChanged = { snapshot ->
+                NativeLiveShareStatusRegistry.update { snapshot }
+            },
+            onTokensRotated = { rotatedAccess, rotatedRefresh ->
+                NativeLiveShareCredentialStore.updateTokens(
+                    applicationContext,
+                    rotatedAccess,
+                    rotatedRefresh
+                )
+                val activeAuthSession = NativeGroupRideCredentialStore.loadAuthSession(applicationContext)
+                if (activeAuthSession != null && !isDestroyed) {
+                    serviceScope.launch(Dispatchers.IO) {
+                        val verification = sessionVerifier.verifyAccessToken(
+                            supabaseUrl = activeAuthSession.supabaseUrl,
+                            publishableKey = activeAuthSession.publishableKey,
+                            accessToken = rotatedAccess,
+                            refreshToken = rotatedRefresh
+                        )
+                        if (!isDestroyed &&
+                            verification is SessionVerificationOutcome.Verified &&
+                            verification.session.verifiedUserId == activeAuthSession.verifiedUserId
+                        ) {
+                            NativeGroupRideCredentialStore.syncVerifiedAuthSession(
+                                applicationContext,
+                                verification.session
+                            )
+                        }
+                    }
+                }
+            },
+            onChatSessionRevoked = { revokedSessionId ->
+                NativeLiveShareCredentialStore.removeChatSessionId(applicationContext, revokedSessionId)
+                enqueueStopReconcileFromRevocation("revoked_chat_share")
+            },
+            onFamilyAuthorizationRevoked = {
+                NativeLiveShareCredentialStore.clearFamilySharing(applicationContext)
+                enqueueStopReconcileFromRevocation("revoked_family_share")
+            },
+            onGroupRideRevoked = { revokedRideId ->
+                clearGroupRideLivePublisher(revokedRideId)
+            },
+            onSessionAuthRevoked = {
+                NativeLiveShareCredentialStore.clearAll(applicationContext)
+                enqueueClearAllFromRevocation()
+            },
+            settingsInspector = { settingsInspector.isLocationEnabled() },
+            permissionChecker = { permissionChecker.hasLocationPermission() },
+            precisionProvider = { locationEngine.currentLocationPrecision() }
+        ).also {
+            liveLocationPublisher = it
+        }
+
+        publisher.updateAuth(
+            supabaseUrl = creds.supabaseUrl,
+            publishableKey = creds.publishableKey,
+            accessToken = creds.accessToken,
+            refreshToken = creds.refreshToken
+        )
+        publisher.updateGroupRideTargets(setOf(rideId))
+        controller.setGroupRideLivePublisherObserver(publisher)
+    }
+
+    private fun clearGroupRideLivePublisher(rideId: String?) {
+        if (rideId != null && activeGroupRideLivePublishId != rideId) return
+        activeGroupRideLivePublishId = null
+        controller.setGroupRideLivePublisherObserver(null)
+        liveLocationPublisher?.updateGroupRideTargets(emptySet())
+        val savedLiveShare = NativeLiveShareCredentialStore.load(applicationContext)
+        val hasChatOrFamily = savedLiveShare != null &&
+            (savedLiveShare.sessionIds.isNotEmpty() || savedLiveShare.familyEnabled)
+        if (!hasChatOrFamily) {
+            liveLocationPublisher?.close(preservePermissionDenied = false)
+            liveLocationPublisher = null
         }
     }
 
@@ -1629,6 +1755,8 @@ class WaylineLocationForegroundService : Service() {
         commandWorkerJob = null
         commandChannel.close()
         unregisterConnectivityCallback()
+        controller.setGroupRideLivePublisherObserver(null)
+        activeGroupRideLivePublishId = null
         liveLocationPublisher?.close()
         liveLocationPublisher = null
         TrackingLifecycleCoordinator.shared.failAllPendingGroupRideStarts(

@@ -31,7 +31,9 @@ import { useNotifications } from './hooks/useNotifications';
 import { useSettings } from './hooks/useSettings';
 import { useTracking } from './hooks/useTracking';
 import { useSharedLocation } from './hooks/useSharedLocation';
-import { useGroupRide } from './hooks/useGroupRide';
+import { useGroupRide, type GroupRideLocalFixPayload } from './hooks/useGroupRide';
+import { useGroupRideLiveLocations } from './hooks/useGroupRideLiveLocations';
+import type { GroupRideLocationUpdatedEvent } from './services/realtime/userRealtimeChannel';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { addAndroidPushNotificationTapListener, consumeAndroidPushLaunchNotification } from './services/notifications/androidPushRegistration';
@@ -92,7 +94,29 @@ export default function App() {
   const groupRideLiveOriginRef = useRef<'group-ride-lobby' | 'group-ride'>(groupRideLiveOrigin);
   groupRideLiveOriginRef.current = groupRideLiveOrigin;
   const family = useFamily(auth.state);
-  const groupRide = useGroupRide(auth.state);
+  const [groupRideRealtimeVersion, setGroupRideRealtimeVersion] = useState(0);
+  const groupRideLocalFixHandlerRef = useRef<((fix: GroupRideLocalFixPayload) => void) | null>(null);
+  const handleGroupRideLocalFix = useCallback((fix: GroupRideLocalFixPayload) => {
+    groupRideLocalFixHandlerRef.current?.(fix);
+  }, []);
+  const groupRide = useGroupRide(auth.state, { onLocalFix: handleGroupRideLocalFix });
+  const groupRideLive = useGroupRideLiveLocations({
+    ride: groupRide.selectedRide,
+    currentUserId: auth.state.phase === 'authenticated' ? auth.state.userId : null,
+    isAuthenticated: auth.state.phase === 'authenticated',
+    isMapVisible: activeRoute === 'group-ride-live',
+    realtimeReconnectVersion: groupRideRealtimeVersion,
+  });
+  groupRideLocalFixHandlerRef.current = groupRideLive.upsertLocalFix;
+  const handleGroupRideRealtimeSubscribed = useCallback(() => {
+    setGroupRideRealtimeVersion((v) => v + 1);
+  }, []);
+  const handleGroupRideLocationUpdated = useCallback(
+    (event: GroupRideLocationUpdatedEvent) => {
+      groupRideLive.handleLocationBroadcast(event);
+    },
+    [groupRideLive.handleLocationBroadcast]
+  );
   const chat = useChat(auth.state, friends.friends, activeRoute, family.familyPeerIds);
   const isSharedMapVisible =
     isSharedMapOpen &&
@@ -120,6 +144,8 @@ export default function App() {
     },
     groupRide: {
       reconcile: groupRide.reconcile,
+      onLocationUpdated: handleGroupRideLocationUpdated,
+      onRealtimeSubscribed: handleGroupRideRealtimeSubscribed,
     },
   });
 
@@ -648,6 +674,13 @@ export default function App() {
             localRecordingActive={groupRide.localRecordingRideId === groupRide.selectedRide.id}
             recordingError={groupRide.recordingError}
             trackingStatus={groupRide.trackingStatus}
+            participantLocations={groupRideLive.locationsByUserId}
+            liveSyncStatus={groupRideLive.syncStatus}
+            liveSyncError={groupRideLive.syncError}
+            liveNowMs={groupRideLive.nowMs}
+            onRefreshLiveLocations={() => {
+              void groupRideLive.refreshNow();
+            }}
             onRequestLocationPermission={() => {
               void groupRide.requestLocationPermissionAndRetry();
             }}

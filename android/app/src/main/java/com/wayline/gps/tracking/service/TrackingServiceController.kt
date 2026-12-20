@@ -133,6 +133,13 @@ class TrackingServiceController(
     @GuardedBy("stateLock")
     private var groupRideWriteGeneration: Long = 0L
 
+    @Volatile
+    private var groupRideLivePublisherObserver: LocationEngineListener? = null
+
+    fun setGroupRideLivePublisherObserver(observer: LocationEngineListener?) {
+        groupRideLivePublisherObserver = observer
+    }
+
     @GuardedBy("stateLock")
     private val pendingGroupRideWrites = LinkedHashSet<CompletableDeferred<Unit>>()
 
@@ -1603,6 +1610,10 @@ class TrackingServiceController(
     }
 
     private fun handleGroupRideMeasurement(measurement: NativeLocationMeasurement) {
+        // Decoupled remote live Group Ride publishing — errors never interrupt Room recording.
+        runCatching {
+            groupRideLivePublisherObserver?.onLocationMeasurement(measurement)
+        }
         val repo = groupRideRepository ?: return
         val targetLocalRecordId: String
         val targetRideId: String?

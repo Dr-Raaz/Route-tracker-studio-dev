@@ -21,6 +21,10 @@ import {
   INITIAL_GROUP_RIDE_TRACKING_STATUS,
   type GroupRideTrackingStatus,
 } from '../features/groupRide/groupRideRecordingSync';
+import {
+  evaluateGroupRidePublishSample,
+  type GroupRidePublishState,
+} from '../features/groupRide/groupRideLiveLocationLogic';
 import { WaylineTracking } from '../services/gps/WaylineTrackingPlugin';
 import {
   checkGroupUsernameAvailability as checkGroupUsernameAvailabilityRpc,
@@ -35,6 +39,7 @@ import {
   listMyGroupRideRequests as listMyGroupRideRequestsRpc,
   listMyGroupRides as listMyGroupRidesRpc,
   previewGroupRideByCredentials as previewGroupRideByCredentialsRpc,
+  publishGroupRideLocation as publishGroupRideLocationRpc,
   removeGroupRideParticipant as removeGroupRideParticipantRpc,
   requestJoinGroupRide as requestJoinGroupRideRpc,
   respondGroupRideFriendInvitation as respondGroupRideFriendInvitationRpc,
@@ -133,7 +138,25 @@ export interface GroupRideController {
   clearError: () => void;
 }
 
-export function useGroupRide(auth: AuthState): GroupRideController {
+export interface GroupRideLocalFixPayload {
+  rideId: string;
+  userId: string;
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number | null;
+  headingDegrees: number | null;
+  speedMps: number | null;
+  timestampMs: number;
+}
+
+export interface UseGroupRideOptions {
+  onLocalFix?: (fix: GroupRideLocalFixPayload) => void;
+}
+
+export function useGroupRide(
+  auth: AuthState,
+  options?: UseGroupRideOptions
+): GroupRideController {
   const userId = auth.phase === 'authenticated' ? auth.userId : null;
   const isAuthenticated = Boolean(userId && supabaseClient);
 
@@ -165,6 +188,10 @@ export function useGroupRide(auth: AuthState): GroupRideController {
   const recordingSyncRef = useRef(
     createGroupRideRecordingSyncController(groupRideLocalHistoryStore)
   );
+  const onLocalFixRef = useRef(options?.onLocalFix);
+  onLocalFixRef.current = options?.onLocalFix;
+  const livePublishStateByRideRef = useRef<Record<string, GroupRidePublishState>>({});
+  const publishInFlightByRideRef = useRef<Set<string>>(new Set());
 
   const refreshLocalHistory = useCallback(async () => {
     const uid = activeUserIdRef.current;
@@ -461,7 +488,88 @@ export function useGroupRide(auth: AuthState): GroupRideController {
               return;
             }
             const fixTs = pos.timestamp || Date.now();
+            const accuracyMeters = Number.isFinite(pos.coords.accuracy)
+              ? pos.coords.accuracy
+              : null;
+            const speedMps =
+              pos.coords.speed !== null && Number.isFinite(pos.coords.speed)
+                ? pos.coords.speed
+                : null;
+            const headingDegrees =
+              pos.coords.heading !== null && Number.isFinite(pos.coords.heading)
+                ? pos.coords.heading
+                : null;
             const activeLocalId = recordingSyncRef.current.getState().activeLocalRecordId;
+
+            // Update local map marker immediately (decoupled from remote publish outcome).
+            const fixUserId = activeUserIdRef.current;
+            if (fixUserId && accuracyMeters !== null && accuracyMeters >= 0 && accuracyMeters <= 5_000) {
+              onLocalFixRef.current?.({
+                rideId: liveActiveRide.id,
+                userId: fixUserId,
+                latitude: pos.coords.latitude,
+                longitude: pos.coords.longitude,
+                accuracyMeters,
+                headingDegrees:
+                  headingDegrees !== null && headingDegrees >= 0 && headingDegrees <= 360
+                    ? headingDegrees
+                    : null,
+                speedMps: speedMps !== null && speedMps >= 0 ? speedMps : null,
+                timestampMs: fixTs,
+              });
+            }
+
+            // Decoupled remote publish for active server-backed Group Rides (failures never stop local recording).
+            if (
+              liveActiveRide.isServerBacked &&
+              supabaseClient &&
+              !publishInFlightByRideRef.current.has(liveActiveRide.id) &&
+              (typeof navigator === 'undefined' || navigator.onLine !== false)
+            ) {
+              const nowMs = Date.now();
+              const prevPublishState = livePublishStateByRideRef.current[liveActiveRide.id] ?? null;
+              const decision = evaluateGroupRidePublishSample(
+                {
+                  latitude: pos.coords.latitude,
+                  longitude: pos.coords.longitude,
+                  timestamp: fixTs,
+                  accuracy: accuracyMeters ?? -1,
+                  altitude: null,
+                  speed: speedMps,
+                  heading: headingDegrees,
+                },
+                prevPublishState,
+                nowMs
+              );
+              if (decision.shouldPublish) {
+                const targetRideId = liveActiveRide.id;
+                publishInFlightByRideRef.current.add(targetRideId);
+                void publishGroupRideLocationRpc(supabaseClient, {
+                  rideId: targetRideId,
+                  latitude: decision.clampedSample.latitude,
+                  longitude: decision.clampedSample.longitude,
+                  accuracyMeters: decision.clampedSample.accuracy,
+                  headingDegrees: decision.clampedSample.heading,
+                  speedMps: decision.clampedSample.speed,
+                  capturedAtIso: new Date(decision.clampedSample.timestamp).toISOString(),
+                })
+                  .then(() => {
+                    livePublishStateByRideRef.current[targetRideId] = {
+                      lastPublishedAtMs: nowMs,
+                      lastPublishedCapturedMs: decision.clampedSample.timestamp,
+                      lastLatitude: decision.clampedSample.latitude,
+                      lastLongitude: decision.clampedSample.longitude,
+                    };
+                  })
+                  .catch((publishErr) => {
+                    console.warn('[group-ride] Remote live location publish failed.', publishErr);
+                  })
+                  .finally(() => {
+                    publishInFlightByRideRef.current.delete(targetRideId);
+                  });
+              }
+            }
+
             void groupRideLocalHistoryStore
               .appendTrackPoint(
                 liveActiveRide.id,
@@ -469,17 +577,9 @@ export function useGroupRide(auth: AuthState): GroupRideController {
                   latitude: pos.coords.latitude,
                   longitude: pos.coords.longitude,
                   timestampMs: fixTs,
-                  accuracyMeters: Number.isFinite(pos.coords.accuracy)
-                    ? pos.coords.accuracy
-                    : null,
-                  speedMps:
-                    pos.coords.speed !== null && Number.isFinite(pos.coords.speed)
-                      ? pos.coords.speed
-                      : null,
-                  headingDegrees:
-                    pos.coords.heading !== null && Number.isFinite(pos.coords.heading)
-                      ? pos.coords.heading
-                      : null,
+                  accuracyMeters,
+                  speedMps,
+                  headingDegrees,
                 },
                 userId,
                 activeLocalId

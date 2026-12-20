@@ -72,6 +72,17 @@ internal interface LiveLocationTransport {
         payload: LiveSharePayload
     ): LiveLocationPublishOutcome
 
+    fun publishGroupRideLocation(
+        supabaseUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        rideId: String,
+        payload: LiveSharePayload
+    ): LiveLocationPublishOutcome = LiveLocationPublishOutcome(
+        httpStatus = 0,
+        errorMessage = "Group Ride location publishing not implemented."
+    )
+
     fun refreshSessionTokens(
         supabaseUrl: String,
         publishableKey: String,
@@ -118,6 +129,29 @@ internal class HttpUrlConnectionLiveLocationTransport : LiveLocationTransport {
             .put("captured_at", payload.capturedAtIso)
         return postRpc(
             endpoint = "${supabaseUrl.trimEnd('/')}/rest/v1/rpc/publish_family_live_location",
+            publishableKey = publishableKey,
+            accessToken = accessToken,
+            bodyJson = body.toString()
+        )
+    }
+
+    override fun publishGroupRideLocation(
+        supabaseUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        rideId: String,
+        payload: LiveSharePayload
+    ): LiveLocationPublishOutcome {
+        val body = JSONObject()
+            .put("p_ride_id", rideId)
+            .put("p_latitude", payload.latitude)
+            .put("p_longitude", payload.longitude)
+            .put("p_accuracy_m", payload.accuracyMeters?.takeIf { it.isFinite() } ?: JSONObject.NULL)
+            .put("p_heading", payload.headingDegrees?.takeIf { it.isFinite() } ?: JSONObject.NULL)
+            .put("p_speed", payload.speedMps?.takeIf { it.isFinite() } ?: JSONObject.NULL)
+            .put("p_captured_at", payload.capturedAtIso)
+        return postRpc(
+            endpoint = "${supabaseUrl.trimEnd('/')}/rest/v1/rpc/publish_group_ride_location",
             publishableKey = publishableKey,
             accessToken = accessToken,
             bodyJson = body.toString()
@@ -249,6 +283,7 @@ internal class NativeLiveLocationPublisher(
     refreshToken: String,
     initialChatSessionIds: Set<String> = emptySet(),
     initialFamilyEnabled: Boolean = false,
+    initialGroupRideIds: Set<String> = emptySet(),
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
@@ -263,6 +298,7 @@ internal class NativeLiveLocationPublisher(
     private val onTokensRotated: (String, String) -> Unit = { _, _ -> },
     private val onChatSessionRevoked: (String) -> Unit = {},
     private val onFamilyAuthorizationRevoked: () -> Unit = {},
+    private val onGroupRideRevoked: (String) -> Unit = {},
     private val onSessionAuthRevoked: () -> Unit = {},
     private val settingsInspector: () -> Boolean = { true },
     private val permissionChecker: () -> Boolean = { true },
@@ -280,11 +316,14 @@ internal class NativeLiveLocationPublisher(
 
     private var chatSessionIdsValue: Set<String> = initialChatSessionIds.map(String::trim).filter(String::isNotEmpty).toSet()
     private var familyEnabledValue: Boolean = initialFamilyEnabled
+    private var groupRideIdsValue: Set<String> = initialGroupRideIds.map(String::trim).filter(String::isNotEmpty).toSet()
 
     private val chatTrackers = LinkedHashMap<String, LiveLocationSampleValidator.TargetPublishTracker>()
+    private val groupRideTrackers = LinkedHashMap<String, LiveLocationSampleValidator.TargetPublishTracker>()
     private val familyTracker = LiveLocationSampleValidator.TargetPublishTracker()
     private val kinematicFilter = LiveLocationKinematicFilter()
     private val revokedChatSessionIds = HashSet<String>()
+    private val revokedGroupRideIds = HashSet<String>()
     private val failedChatSessionErrors = HashMap<String, String>()
     private val retryingChatSessionIds = HashSet<String>()
     private var familyRevoked: Boolean = false
@@ -302,7 +341,7 @@ internal class NativeLiveLocationPublisher(
 
     private var gpsStage: String = when {
         !permissionChecker() -> LiveShareStatusSnapshot.GPS_STAGE_PERMISSION_DENIED
-        chatSessionIdsValue.isEmpty() && !familyEnabledValue -> LiveShareStatusSnapshot.GPS_STAGE_IDLE
+        chatSessionIdsValue.isEmpty() && !familyEnabledValue && groupRideIdsValue.isEmpty() -> LiveShareStatusSnapshot.GPS_STAGE_IDLE
         !locationServicesEnabled -> LiveShareStatusSnapshot.GPS_STAGE_LOCATION_SERVICES_DISABLED
         else -> LiveShareStatusSnapshot.GPS_STAGE_ACQUIRING
     }
@@ -343,7 +382,39 @@ internal class NativeLiveLocationPublisher(
         chatSessionIdsValue.forEach { sessionId ->
             chatTrackers[sessionId] = LiveLocationSampleValidator.TargetPublishTracker()
         }
+        groupRideIdsValue.forEach { rideId ->
+            groupRideTrackers[rideId] = LiveLocationSampleValidator.TargetPublishTracker()
+        }
         emitStatusLockedSnapshot()
+    }
+
+    fun updateGroupRideTargets(rideIds: Set<String>) {
+        val cleanedRides = rideIds.map(String::trim).filter(String::isNotEmpty).toSet()
+        synchronized(lock) {
+            if (closed) return
+            val prevRides = groupRideIdsValue
+            groupRideIdsValue = cleanedRides
+            groupRideTrackers.keys.retainAll(cleanedRides)
+            revokedGroupRideIds.retainAll(cleanedRides)
+            for (rideId in cleanedRides) {
+                val tracker = groupRideTrackers[rideId]
+                if (tracker == null) {
+                    groupRideTrackers[rideId] = LiveLocationSampleValidator.TargetPublishTracker()
+                } else if (rideId !in prevRides) {
+                    revokedGroupRideIds.remove(rideId)
+                    tracker.resetTimingForResume()
+                }
+            }
+            if (cleanedRides != prevRides) {
+                groupRideTrackers.values.forEach { it.clearBackoff() }
+            }
+            targetVersion += 1L
+            kickWorkerIfNeededLocked()
+        }
+    }
+
+    fun hasActiveGroupRideTargets(): Boolean = synchronized(lock) {
+        groupRideIdsValue.any { it !in revokedGroupRideIds }
     }
 
     fun updateTargets(
@@ -413,7 +484,7 @@ internal class NativeLiveLocationPublisher(
                 familyError = null
             }
 
-            if (cleanedSessions.isEmpty() && !familyEnabled) {
+            if (cleanedSessions.isEmpty() && !familyEnabled && groupRideIdsValue.isEmpty()) {
                 gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
                 gpsError = null
                 locationAvailable = locationServicesEnabled
@@ -462,7 +533,7 @@ internal class NativeLiveLocationPublisher(
                 this.chatStoppedSessionIdsValue = chatStoppedSessionIds.map(String::trim).filter(String::isNotEmpty).sorted()
             }
 
-            val hasTargets = chatSessionIdsValue.isNotEmpty() || familyEnabledValue
+            val hasTargets = chatSessionIdsValue.isNotEmpty() || familyEnabledValue || groupRideIdsValue.isNotEmpty()
             if (!hasTargets) {
                 gpsStage = LiveShareStatusSnapshot.GPS_STAGE_IDLE
                 gpsError = null
@@ -524,8 +595,11 @@ internal class NativeLiveLocationPublisher(
                     refreshTokenValue = nextRefresh
                     chatSessionIdsValue = emptySet()
                     familyEnabledValue = false
+                    groupRideIdsValue = emptySet()
                     chatTrackers.clear()
+                    groupRideTrackers.clear()
                     revokedChatSessionIds.clear()
+                    revokedGroupRideIds.clear()
                     failedChatSessionErrors.clear()
                     retryingChatSessionIds.clear()
                     familyRevoked = false
@@ -560,6 +634,7 @@ internal class NativeLiveLocationPublisher(
                     }
                     targetVersion += 1L
                     chatTrackers.values.forEach { it.clearBackoff() }
+                    groupRideTrackers.values.forEach { it.clearBackoff() }
                     familyTracker.clearBackoff()
                     kickWorkerIfNeededLocked()
                 }
@@ -575,6 +650,7 @@ internal class NativeLiveLocationPublisher(
             if (closed || authRevoked) return
             targetVersion += 1L
             chatTrackers.values.forEach { it.clearBackoff() }
+            groupRideTrackers.values.forEach { it.clearBackoff() }
             familyTracker.clearBackoff()
             kickWorkerIfNeededLocked()
         }
@@ -673,7 +749,7 @@ internal class NativeLiveLocationPublisher(
                     LiveLocationSampleValidator.isSampleFreshForPublish(existing, clockMs(), elapsedNanosClock())
                 gpsError = null
                 gpsStage = when {
-                    chatSessionIdsValue.isEmpty() && !familyEnabledValue -> LiveShareStatusSnapshot.GPS_STAGE_IDLE
+                    chatSessionIdsValue.isEmpty() && !familyEnabledValue && groupRideIdsValue.isEmpty() -> LiveShareStatusSnapshot.GPS_STAGE_IDLE
                     sampleFresh -> LiveShareStatusSnapshot.GPS_STAGE_ACTIVE
                     else -> {
                         latestValidatedSample = null
@@ -725,7 +801,8 @@ internal class NativeLiveLocationPublisher(
         if (closed || authRevoked) return
         val hasSample = latestValidatedSample != null
         val hasTargets = chatSessionIdsValue.any { it !in revokedChatSessionIds } ||
-            (familyEnabledValue && !familyRevoked)
+            (familyEnabledValue && !familyRevoked) ||
+            groupRideIdsValue.any { it !in revokedGroupRideIds }
         if (!hasSample || !hasTargets) return
         wakeupJob?.cancel()
         wakeupJob = null
@@ -767,10 +844,11 @@ internal class NativeLiveLocationPublisher(
                             targetVersion = targetVersion,
                             sample = latestValidatedSample,
                             chatSessions = chatSessionIdsValue.filter { it !in revokedChatSessionIds },
-                            familyEnabled = familyEnabledValue && !familyRevoked
+                            familyEnabled = familyEnabledValue && !familyRevoked,
+                            groupRideIds = groupRideIdsValue.filter { it !in revokedGroupRideIds }
                         )
                     }
-                    if (snapshot.sample == null || (snapshot.chatSessions.isEmpty() && !snapshot.familyEnabled)) {
+                    if (snapshot.sample == null || (snapshot.chatSessions.isEmpty() && !snapshot.familyEnabled && snapshot.groupRideIds.isEmpty())) {
                         break
                     }
                     if (snapshot.sequence == processedSequence && snapshot.targetVersion == processedTargetVersion) {
@@ -889,6 +967,42 @@ internal class NativeLiveLocationPublisher(
                         }
                     }
 
+                    for (rideId in snapshot.groupRideIds) {
+                        if (closed || authRevoked) break
+                        val stillEnabled = synchronized(lock) {
+                            !closed && !authRevoked && rideId in groupRideIdsValue && rideId !in revokedGroupRideIds
+                        }
+                        if (!stillEnabled) continue
+
+                        val currentSample = synchronized(lock) { latestValidatedSample } ?: break
+                        val nowElapsed = elapsedNanosClock()
+                        val nowWall = clockMs()
+                        if (!LiveLocationSampleValidator.isSampleFreshForPublish(currentSample, nowWall, nowElapsed)) {
+                            break
+                        }
+
+                        val tracker = synchronized(lock) { groupRideTrackers[rideId] } ?: continue
+                        val nowMono = toMonotonicMs(nowElapsed, nowWall)
+
+                        when (val decision = tracker.evaluate(currentSample, nowMono, nowWall, GROUP_RIDE_PUBLISH_INTERVAL_MS)) {
+                            is LiveLocationSampleValidator.TargetPublishDecision.Publish -> {
+                                val nextWait = executeGroupRidePublish(rideId, currentSample, decision.publishTimestampMs, tracker)
+                                if (nextWait != null) {
+                                    earliestWakeupMs = minOf(earliestWakeupMs, nextWait)
+                                }
+                            }
+                            is LiveLocationSampleValidator.TargetPublishDecision.Drop -> {
+                                if (
+                                    (decision.reason == LiveLocationSampleValidator.DropReason.THROTTLED ||
+                                        decision.reason == LiveLocationSampleValidator.DropReason.BACKOFF) &&
+                                    decision.retryAfterMs > 0L
+                                ) {
+                                    earliestWakeupMs = minOf(earliestWakeupMs, decision.retryAfterMs)
+                                }
+                            }
+                        }
+                    }
+
                     emitStatus()
                 }
             }
@@ -897,7 +1011,8 @@ internal class NativeLiveLocationPublisher(
             synchronized(lock) {
                 worker = null
                 val hasTargets = chatSessionIdsValue.any { it !in revokedChatSessionIds } ||
-                    (familyEnabledValue && !familyRevoked)
+                    (familyEnabledValue && !familyRevoked) ||
+                    groupRideIdsValue.any { it !in revokedGroupRideIds }
                 if (!closed && !authRevoked && hasTargets && latestValidatedSample != null) {
                     if (latestFixSequence != processedSequence || targetVersion != processedTargetVersion) {
                         worker = scope.launch(ioDispatcher) { drainLatestFixes() }
@@ -1107,6 +1222,60 @@ internal class NativeLiveLocationPublisher(
         }
     }
 
+    private suspend fun executeGroupRidePublish(
+        rideId: String,
+        sample: LiveLocationSampleValidator.ValidatedLiveSample,
+        publishTimestampMs: Long,
+        tracker: LiveLocationSampleValidator.TargetPublishTracker
+    ): Long? {
+        val capturedAtIso = LiveLocationSampleValidator.formatIsoTimestamp(publishTimestampMs)
+        val payload = sample.toLiveSharePayload(capturedAtIso)
+        val (url, key, initialAccessToken) = synchronized(lock) {
+            Triple(supabaseUrlValue, publishableKeyValue, accessTokenValue)
+        }
+        if (url.isBlank() || key.isBlank() || initialAccessToken.isBlank()) {
+            return null
+        }
+
+        var outcome = transport.publishGroupRideLocation(url, key, initialAccessToken, rideId, payload)
+        if (outcome.isUnauthorized) {
+            when (val refresh = refreshAccessTokenIfNeeded(initialAccessToken)) {
+                is RefreshAttemptResult.Refreshed -> {
+                    outcome = transport.publishGroupRideLocation(url, key, refresh.accessToken, rideId, payload)
+                }
+                RefreshAttemptResult.InvalidGrant -> return null
+                RefreshAttemptResult.TransientFailure -> Unit
+            }
+        }
+
+        val afterMono = toMonotonicMs(elapsedNanosClock(), clockMs())
+        return if (outcome.isSuccess) {
+            synchronized(lock) {
+                tracker.recordSuccess(sample, publishTimestampMs, afterMono)
+            }
+            null
+        } else {
+            val terminalRevocation = isTerminalGroupRideRevocation(outcome)
+            logger(
+                "Group Ride live-location RPC failed for ride '$rideId': status=${outcome.httpStatus}, code=${outcome.errorCode}, terminal=$terminalRevocation",
+                null
+            )
+            if (terminalRevocation) {
+                synchronized(lock) {
+                    revokedGroupRideIds.add(rideId)
+                }
+                onGroupRideRevoked(rideId)
+                null
+            } else {
+                if (outcome.isTransient || outcome.isUnauthorized) {
+                    tracker.recordTransientFailure(afterMono)
+                } else {
+                    tracker.recordTransientFailure(afterMono).coerceAtLeast(15_000L)
+                }
+            }
+        }
+    }
+
     private suspend fun refreshAccessTokenIfNeeded(failedToken: String): RefreshAttemptResult {
         var notifySessionRevoked = false
         val result = refreshMutex.withLock {
@@ -1257,7 +1426,10 @@ internal class NativeLiveLocationPublisher(
             kinematicFilter.reset()
             chatSessionIdsValue = emptySet()
             familyEnabledValue = false
+            groupRideIdsValue = emptySet()
             chatTrackers.clear()
+            groupRideTrackers.clear()
+            revokedGroupRideIds.clear()
             failedChatSessionErrors.clear()
             retryingChatSessionIds.clear()
             familyRetryingValue = false
@@ -1302,13 +1474,15 @@ internal class NativeLiveLocationPublisher(
         val targetVersion: Long,
         val sample: LiveLocationSampleValidator.ValidatedLiveSample?,
         val chatSessions: List<String>,
-        val familyEnabled: Boolean
+        val familyEnabled: Boolean,
+        val groupRideIds: List<String> = emptyList()
     )
 
     companion object {
         private const val TAG = "WaylineLiveShare"
         const val CHAT_PUBLISH_INTERVAL_MS = 5_000L
         const val FAMILY_PUBLISH_INTERVAL_MS = 8_000L
+        const val GROUP_RIDE_PUBLISH_INTERVAL_MS = 4_000L
 
         internal fun isTerminalChatRevocation(outcome: LiveLocationPublishOutcome): Boolean {
             if (outcome.httpStatus == 404 || outcome.errorCode == "P0002" || outcome.errorCode == "P0001") {
@@ -1323,6 +1497,14 @@ internal class NativeLiveLocationPublisher(
 
         internal fun isTerminalFamilyRevocation(outcome: LiveLocationPublishOutcome): Boolean {
             return outcome.httpStatus == 403 || outcome.errorCode == "42501"
+        }
+
+        internal fun isTerminalGroupRideRevocation(outcome: LiveLocationPublishOutcome): Boolean {
+            return outcome.httpStatus == 404 ||
+                outcome.httpStatus == 403 ||
+                outcome.errorCode == "P0002" ||
+                outcome.errorCode == "P0001" ||
+                outcome.errorCode == "42501"
         }
 
         private fun toMonotonicMs(elapsedNanos: Long, fallbackWallMs: Long): Long {
