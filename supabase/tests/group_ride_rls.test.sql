@@ -4,7 +4,7 @@ set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(76);
+select plan(77);
 
 -- Seed 21 verified users with profiles (leader + 20 candidate riders),
 -- plus 1 verified user without profile, 1 unverified user, and 1 outsider stranger.
@@ -564,12 +564,66 @@ select is(
       and pg_catalog.pg_get_functiondef(p.oid) ilike '%realtime.send%'
       and (
         pg_catalog.pg_get_functiondef(p.oid) ilike '%invite_token%'
-        or pg_catalog.pg_get_functiondef(p.oid) ilike '%latitude%'
-        or pg_catalog.pg_get_functiondef(p.oid) ilike '%longitude%'
+        or (
+          p.proname <> '_group_ride_emit_location_update'
+          and (
+            pg_catalog.pg_get_functiondef(p.oid) ilike '%latitude%'
+            or pg_catalog.pg_get_functiondef(p.oid) ilike '%longitude%'
+          )
+        )
       )
   ),
   0,
-  '76: Group Ride realtime broadcast helper emits metadata-only invalidations'
+  '76: non-location Group Ride realtime broadcast helpers emit metadata-only invalidations without invite tokens or coordinates'
+);
+
+select ok(
+  exists (
+    select 1
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.proname = '_group_ride_emit_location_update'
+      and p.prosecdef = true
+      and ('search_path=""' = any(coalesce(p.proconfig, array[]::text[])))
+      and not pg_catalog.has_function_privilege('anon', p.oid, 'EXECUTE')
+      and not pg_catalog.has_function_privilege('authenticated', p.oid, 'EXECUTE')
+      and not exists (
+        select 1
+        from pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f'::"char", p.proowner))) as acl
+        where acl.grantee = 0
+          and acl.privilege_type = 'EXECUTE'
+      )
+      and pg_catalog.pg_get_functiondef(p.oid) ilike '%private => true%'
+      and pg_catalog.pg_get_functiondef(p.oid) ilike '%group_ride_location_updated%'
+      and pg_catalog.pg_get_functiondef(p.oid) ilike '%''user:'' || v_recipient_id::text%'
+      and pg_catalog.pg_get_functiondef(p.oid) ilike '%from public.group_ride_participants%'
+      and pg_catalog.pg_get_functiondef(p.oid) ilike '%grp.ride_id = p_ride_id%'
+      and pg_catalog.pg_get_functiondef(p.oid) ilike '%grp.status = ''active''%'
+      and pg_catalog.pg_get_functiondef(p.oid) not ilike '%invite_token%'
+      and pg_catalog.pg_get_functiondef(p.oid) not ilike '%password%'
+      and pg_catalog.pg_get_functiondef(p.oid) not ilike '%group_username%'
+      and pg_catalog.pg_get_functiondef(p.oid) not ilike '%email%'
+  )
+  and exists (
+    select 1
+    from pg_policies pol
+    where pol.schemaname = 'realtime'
+      and pol.tablename = 'messages'
+      and pol.policyname = 'realtime_messages_select_own_user_broadcast'
+      and pol.cmd = 'SELECT'
+      and pol.qual ilike '%realtime.topic()%'
+      and pol.qual ilike '%auth.uid()%'
+      and pol.qual ilike '%is_verified_profile_owner()%'
+  )
+  and not exists (
+    select 1
+    from pg_policies pol
+    where pol.schemaname = 'realtime'
+      and pol.tablename = 'messages'
+      and pol.cmd = 'INSERT'
+  ),
+  '77: _group_ride_emit_location_update is private, revoked from clients, active-participant scoped, secret-free, and protected by own-user realtime.messages policy'
 );
 
 select * from finish();

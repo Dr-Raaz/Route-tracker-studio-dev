@@ -10,7 +10,7 @@ create temporary table grj_tap_output (
 );
 grant insert, select on pg_temp.grj_tap_output to public;
 
-select plan(71);
+select plan(72);
 
 -- Seed 22 verified users with profiles (71000000-...-0001..0022), plus unverified and profileless users.
 do $$
@@ -732,18 +732,54 @@ insert into pg_temp.grj_tap_output(result) select is(
       and (
         pg_catalog.pg_get_functiondef(p.oid) ilike '%invite_token%'
         or pg_catalog.pg_get_functiondef(p.oid) ilike '%password%'
-        or pg_catalog.pg_get_functiondef(p.oid) ilike '%latitude%'
-        or pg_catalog.pg_get_functiondef(p.oid) ilike '%longitude%'
+        or (
+          p.proname <> '_group_ride_emit_location_update'
+          and (
+            pg_catalog.pg_get_functiondef(p.oid) ilike '%latitude%'
+            or pg_catalog.pg_get_functiondef(p.oid) ilike '%longitude%'
+          )
+        )
       )
   ),
   0,
-  '71: Group Ride realtime broadcast never leaks tokens, passwords, or coordinates'
+  '71: Group Ride realtime broadcasts never leak tokens or passwords, and non-location helpers never emit coordinates'
+);
+
+insert into pg_temp.grj_tap_output(result) select ok(
+  exists (
+    select 1
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.proname = '_group_ride_emit_location_update'
+      and p.prosecdef = true
+      and ('search_path=""' = any(coalesce(p.proconfig, array[]::text[])))
+      and not pg_catalog.has_function_privilege('anon', p.oid, 'EXECUTE')
+      and not pg_catalog.has_function_privilege('authenticated', p.oid, 'EXECUTE')
+      and not exists (
+        select 1
+        from pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f'::"char", p.proowner))) as acl
+        where acl.grantee = 0
+          and acl.privilege_type = 'EXECUTE'
+      )
+      and pg_catalog.pg_get_functiondef(p.oid) ilike '%private => true%'
+      and pg_catalog.pg_get_functiondef(p.oid) ilike '%group_ride_location_updated%'
+      and pg_catalog.pg_get_functiondef(p.oid) ilike '%''user:'' || v_recipient_id::text%'
+      and pg_catalog.pg_get_functiondef(p.oid) ilike '%from public.group_ride_participants%'
+      and pg_catalog.pg_get_functiondef(p.oid) ilike '%grp.ride_id = p_ride_id%'
+      and pg_catalog.pg_get_functiondef(p.oid) ilike '%grp.status = ''active''%'
+      and pg_catalog.pg_get_functiondef(p.oid) not ilike '%invite_token%'
+      and pg_catalog.pg_get_functiondef(p.oid) not ilike '%password%'
+      and pg_catalog.pg_get_functiondef(p.oid) not ilike '%group_username%'
+      and pg_catalog.pg_get_functiondef(p.oid) not ilike '%email%'
+  ),
+  '72: _group_ride_emit_location_update is private, revoked from clients, active-participant scoped, and secret-free'
 );
 
 select * from finish();
 
 -- Return every assertion result in one SQL Editor result grid for diagnosis.
-select string_agg(result, E'\n' order by seq) as all_71_assertion_results
+select string_agg(result, E'\n' order by seq) as all_72_assertion_results
 from pg_temp.grj_tap_output;
 
 rollback;

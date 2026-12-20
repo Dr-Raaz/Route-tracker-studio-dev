@@ -4,7 +4,7 @@ set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(20);
+select plan(27);
 
 -- Seed 4 verified users with profiles (leader A, rider B, rider C, outsider)
 -- and 1 unverified user.
@@ -211,8 +211,86 @@ select throws_ok(
   '17: non-member cannot read Ride 1 locations'
 );
 
--- Trigger cleanup: Rider B leaves Ride 1 -> Rider B row purged automatically.
+-- Verify private realtime broadcast fan-out, payload hygiene, and helper revocation before Rider B leaves.
 reset role;
+
+select ok(
+  exists (
+    select 1
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.proname = '_group_ride_emit_location_update'
+      and not pg_catalog.has_function_privilege('anon', p.oid, 'EXECUTE')
+      and not pg_catalog.has_function_privilege('authenticated', p.oid, 'EXECUTE')
+      and not exists (
+        select 1
+        from pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f'::"char", p.proowner))) as acl
+        where acl.grantee = 0
+          and acl.privilege_type = 'EXECUTE'
+      )
+  ),
+  '21: _group_ride_emit_location_update is revoked from public, anon, and authenticated'
+);
+
+select is(
+  (
+    select
+      count(*) filter (where rm.topic = 'user:80000000-0000-4000-8000-000000000001')::text || ':' ||
+      count(*) filter (where rm.topic = 'user:80000000-0000-4000-8000-000000000002')::text
+    from realtime.messages as rm
+    where rm.event = 'group_ride_location_updated'
+      and rm.extension = 'broadcast'
+      and rm.private = true
+      and rm.payload->>'ride_id' = '90000000-0000-4000-8000-000000000001'
+  ),
+  '2:2',
+  '22: only accepted non-stale publishes emit private broadcasts to active participants (2 each)'
+);
+
+select is(
+  (
+    select count(*)::integer
+    from realtime.messages as rm
+    where rm.event = 'group_ride_location_updated'
+      and rm.payload->>'ride_id' = '90000000-0000-4000-8000-000000000001'
+      and rm.topic in (
+        'user:80000000-0000-4000-8000-000000000003',
+        'user:80000000-0000-4000-8000-000000000004'
+      )
+  ),
+  0,
+  '23: Ride 1 location broadcasts are never sent to other-ride members or outsiders'
+);
+
+select ok(
+  not exists (
+    select 1
+    from realtime.messages as rm
+    where rm.event = 'group_ride_location_updated'
+      and rm.payload->>'ride_id' = '90000000-0000-4000-8000-000000000001'
+      and (
+        (select count(*) from pg_catalog.jsonb_object_keys(rm.payload)) <> 10
+        or not (
+          rm.payload ?& array[
+            'ride_id',
+            'user_id',
+            'latitude',
+            'longitude',
+            'accuracy_m',
+            'heading',
+            'speed',
+            'captured_at',
+            'updated_at',
+            'server_now'
+          ]
+        )
+      )
+  ),
+  '24: location broadcast payloads contain strictly the 10 expected GPS fields without tokens, passwords, or profile PII'
+);
+
+-- Trigger cleanup: Rider B leaves Ride 1 -> Rider B row purged automatically.
 update public.group_ride_participants
 set status = 'left', left_at = now()
 where ride_id = '90000000-0000-4000-8000-000000000001'
@@ -222,6 +300,34 @@ select is(
   (select count(*)::integer from public.group_ride_location_latest where ride_id = '90000000-0000-4000-8000-000000000001' and user_id = '80000000-0000-4000-8000-000000000002'),
   0,
   '18: leaving participant location row is deleted by trigger'
+);
+
+-- Leader A publishes after Rider B leaves; Rider B must not receive the new broadcast.
+select set_config('request.jwt.claims', '{"sub":"80000000-0000-4000-8000-000000000001","role":"authenticated","email_verified":true}', true);
+set local role authenticated;
+select isnt(
+  public.publish_group_ride_location(
+    '90000000-0000-4000-8000-000000000001',
+    37.7770, -122.4170, 5.0, 130.0, 13.0, pg_catalog.clock_timestamp()
+  ),
+  'ignored_stale',
+  '25: Leader A continues publishing after Rider B leaves'
+);
+
+reset role;
+select is(
+  (
+    select
+      count(*) filter (where rm.topic = 'user:80000000-0000-4000-8000-000000000001')::text || ':' ||
+      count(*) filter (where rm.topic = 'user:80000000-0000-4000-8000-000000000002')::text
+    from realtime.messages as rm
+    where rm.event = 'group_ride_location_updated'
+      and rm.extension = 'broadcast'
+      and rm.private = true
+      and rm.payload->>'ride_id' = '90000000-0000-4000-8000-000000000001'
+  ),
+  '3:2',
+  '26: departed participant receives zero new location broadcasts after leaving'
 );
 
 -- Ending ride purges all remaining location rows.
@@ -243,6 +349,13 @@ select throws_ok(
   'P0001',
   null,
   '20: completed ride rejects location reads'
+);
+
+select throws_ok(
+  $$insert into realtime.messages (topic, extension, event, payload, private) values ('user:80000000-0000-4000-8000-000000000002', 'broadcast', 'group_ride_location_updated', '{"ride_id":"90000000-0000-4000-8000-000000000001"}'::jsonb, true)$$,
+  '42501',
+  null,
+  '27: authenticated client cannot forge group_ride_location_updated broadcasts directly'
 );
 
 select * from finish();
