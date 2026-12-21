@@ -1307,3 +1307,236 @@ test('Phase 7.1 Fix 2: removing another rider drops their queued alerts while ke
   const ride2Result = await ride2Alert;
   assert.equal(ride2Result.announced, true);
 });
+
+test('participant removal cancels only the removed rider active announcement via targeted cancellation and drains active riders', async () => {
+  const nowMs = 1_700_000_000_000;
+  const mock = createMockSpeaker({
+    manual: true,
+    trackSeparatedRideLifecycle: true,
+    targetedCancelReturnsTrue: true,
+  });
+  const coordinator = createGroupRideVoiceCoordinator(mock.speaker, { now: () => nowMs });
+  coordinator.updateSettings(ALL_ON);
+  coordinator.setActiveRideContext(ACTIVE_CONTEXT);
+
+  // Rider A ('alex') is currently speaking.
+  const riderAActiveId = 'alert:ride-1:alex-speaking';
+  const riderAPromise = coordinator.announce({
+    eventId: riderAActiveId,
+    rideId: 'ride-1',
+    kind: 'sos',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+
+  // Queue another alert from rider A ('alex') and alerts from active riders ('sam', 'priya').
+  const riderAQueuedId = 'alert:ride-1:alex-queued-2';
+  await coordinator.announce({
+    eventId: riderAQueuedId,
+    rideId: 'ride-1',
+    kind: 'help',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs + 50,
+  });
+  const samQueuedId = 'alert:ride-1:sam-queued';
+  await coordinator.announce({
+    eventId: samQueuedId,
+    rideId: 'ride-1',
+    kind: 'help',
+    subjectUserId: 'sam',
+    riderName: 'Sam',
+    status: 'active',
+    createdAtMs: nowMs + 100,
+  });
+  const priyaQueuedId = 'alert:ride-1:priya-queued';
+  await coordinator.announce({
+    eventId: priyaQueuedId,
+    rideId: 'ride-1',
+    kind: 'fuel',
+    subjectUserId: 'priya',
+    riderName: 'Priya',
+    status: 'active',
+    createdAtMs: nowMs + 150,
+  });
+  assert.equal(coordinator.getDebugSnapshot().queueLength, 3);
+
+  // Remove rider A ('alex') while rider A is speaking.
+  coordinator.setActiveRideContext({
+    rideId: 'ride-1',
+    status: 'active',
+    currentUserId: 'me',
+    activeParticipantIds: new Set(['me', 'sam', 'priya']),
+  });
+
+  // Targeted cancellation only: no global stop(), ride NOT ended, rider A's queued alert dropped.
+  assert.deepEqual(mock.cancelledEvents, [riderAActiveId]);
+  assert.equal(mock.getStopCalls(), 0);
+  assert.deepEqual(mock.endedRides, []);
+  assert.equal(coordinator.getDebugSnapshot().activeRideId, 'ride-1');
+  assert.equal(coordinator.getDebugSnapshot().eventState?.[riderAActiveId], 'cancelled');
+  assert.equal(coordinator.getDebugSnapshot().eventState?.[riderAQueuedId], 'cancelled');
+
+  // Drain continues immediately with active riders ('sam' starts speaking, 'priya' stays queued).
+  await Promise.resolve();
+  assert.equal(mock.spoken.length, 2);
+  assert.equal(mock.spoken[1]?.eventId, samQueuedId);
+  assert.equal(mock.spoken[1]?.text, 'Sam needs help.');
+  assert.equal(coordinator.getDebugSnapshot().queueLength, 1);
+
+  // Even when the cancelled active speak() promise later settles, state stays cancelled.
+  mock.finishByUtteranceId(mock.spoken[0]!.utteranceId);
+  const riderAResult = await riderAPromise;
+  assert.equal(riderAResult.announced, false);
+  assert.equal(riderAResult.reason, 'cancelled');
+  assert.equal(coordinator.getDebugSnapshot().eventState?.[riderAActiveId], 'cancelled');
+
+  // Sam finishes -> Priya plays next normally.
+  mock.finishByUtteranceId(mock.spoken[1]!.utteranceId);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(mock.spoken.length, 3);
+  assert.equal(mock.spoken[2]?.eventId, priyaQueuedId);
+  assert.equal(mock.spoken[2]?.text, 'Priya needs fuel.');
+  mock.finishByUtteranceId(mock.spoken[2]!.utteranceId);
+
+  // Browser fallback (onCancelEvent returns false) still falls back to stop() for active removed rider.
+  const webMock = createMockSpeaker({
+    manual: true,
+    trackSeparatedRideLifecycle: true,
+    targetedCancelReturnsTrue: false,
+  });
+  const webCoordinator = createGroupRideVoiceCoordinator(webMock.speaker, { now: () => nowMs });
+  webCoordinator.updateSettings(ALL_ON);
+  webCoordinator.setActiveRideContext(ACTIVE_CONTEXT);
+  const webAlexPromise = webCoordinator.announce({
+    eventId: 'alert:ride-1:web-alex-active',
+    rideId: 'ride-1',
+    kind: 'fuel',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+  webCoordinator.setActiveRideContext({
+    rideId: 'ride-1',
+    status: 'active',
+    currentUserId: 'me',
+    activeParticipantIds: new Set(['me', 'sam', 'priya']),
+  });
+  assert.deepEqual(webMock.cancelledEvents, ['alert:ride-1:web-alex-active']);
+  assert.equal(webMock.getStopCalls(), 1);
+  assert.deepEqual(webMock.endedRides, []);
+  const webAlexResult = await webAlexPromise;
+  assert.equal(webAlexResult.announced, false);
+  assert.equal(webAlexResult.reason, 'cancelled');
+});
+
+test('removing rider A while rider B is speaking preserves rider B speech, keeps ride active, and does not affect another ride', async () => {
+  const nowMs = 1_700_000_000_000;
+  const mockRide1 = createMockSpeaker({
+    manual: true,
+    trackSeparatedRideLifecycle: true,
+    targetedCancelReturnsTrue: true,
+  });
+  const coordRide1 = createGroupRideVoiceCoordinator(mockRide1.speaker, { now: () => nowMs });
+  coordRide1.updateSettings(ALL_ON);
+  coordRide1.setActiveRideContext(ACTIVE_CONTEXT);
+
+  const mockRide2 = createMockSpeaker({
+    manual: true,
+    trackSeparatedRideLifecycle: true,
+    targetedCancelReturnsTrue: true,
+  });
+  const coordRide2 = createGroupRideVoiceCoordinator(mockRide2.speaker, { now: () => nowMs });
+  coordRide2.updateSettings(ALL_ON);
+  coordRide2.setActiveRideContext({
+    rideId: 'ride-2',
+    status: 'active',
+    currentUserId: 'me',
+    activeParticipantIds: new Set(['me', 'alex', 'sam']),
+  });
+
+  // Rider B ('sam') is speaking in ride-1; Rider A ('alex') and Priya are queued.
+  const riderBSpeaking = coordRide1.announce({
+    eventId: 'alert:ride-1:sam-speaking',
+    rideId: 'ride-1',
+    kind: 'help',
+    subjectUserId: 'sam',
+    riderName: 'Sam',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+  await coordRide1.announce({
+    eventId: 'alert:ride-1:alex-queued-remove',
+    rideId: 'ride-1',
+    kind: 'fuel',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs + 50,
+  });
+  await coordRide1.announce({
+    eventId: 'alert:ride-1:priya-queued-keep',
+    rideId: 'ride-1',
+    kind: 'break',
+    subjectUserId: 'priya',
+    riderName: 'Priya',
+    status: 'active',
+    createdAtMs: nowMs + 100,
+  });
+
+  // In unrelated ride-2, Rider A ('alex') is speaking and active.
+  const ride2AlexSpeaking = coordRide2.announce({
+    eventId: 'alert:ride-2:alex-speaking',
+    rideId: 'ride-2',
+    kind: 'sos',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+
+  // Remove Rider A ('alex') from ride-1 ONLY.
+  coordRide1.setActiveRideContext({
+    rideId: 'ride-1',
+    status: 'active',
+    currentUserId: 'me',
+    activeParticipantIds: new Set(['me', 'sam', 'priya']),
+  });
+
+  // Rider B's speech in ride-1 continues uninterrupted; ride-1 is NOT ended.
+  assert.deepEqual(mockRide1.cancelledEvents, []);
+  assert.equal(mockRide1.getStopCalls(), 0);
+  assert.deepEqual(mockRide1.endedRides, []);
+  assert.equal(coordRide1.getDebugSnapshot().speakingPriority, VOICE_PRIORITY.help);
+  assert.equal(coordRide1.getDebugSnapshot().queueLength, 1);
+  assert.equal(
+    coordRide1.getDebugSnapshot().eventState?.['alert:ride-1:alex-queued-remove'],
+    'cancelled'
+  );
+
+  // Unrelated ride-2 is completely unaffected (Alex keeps speaking there).
+  assert.deepEqual(mockRide2.cancelledEvents, []);
+  assert.equal(mockRide2.getStopCalls(), 0);
+  assert.deepEqual(mockRide2.endedRides, []);
+  assert.equal(coordRide2.getDebugSnapshot().speakingPriority, VOICE_PRIORITY.sos);
+
+  // Finishing Rider B plays Priya next (Alex was skipped).
+  mockRide1.finishFirst();
+  const riderBResult = await riderBSpeaking;
+  assert.equal(riderBResult.announced, true);
+  await Promise.resolve();
+  assert.equal(mockRide1.spoken.length, 2);
+  assert.equal(mockRide1.spoken[1]?.eventId, 'alert:ride-1:priya-queued-keep');
+  mockRide1.finishFirst();
+
+  // Ride-2 Alex announcement completes normally.
+  mockRide2.finishFirst();
+  const ride2AlexResult = await ride2AlexSpeaking;
+  assert.equal(ride2AlexResult.announced, true);
+});
+

@@ -630,6 +630,13 @@ export function createGroupRideVoiceCoordinator(
     nowMs: number
   ): GroupRideVoiceAnnouncementResult {
     if (!outcome || outcome.spoken) {
+      if (eventStates.get(item.event.eventId)?.state === 'cancelled') {
+        return {
+          announced: false,
+          priority: item.priority,
+          reason: 'cancelled',
+        };
+      }
       setEventState(item.event.eventId, 'completed', nowMs, { keepAttempts: true });
       return {
         announced: true,
@@ -927,12 +934,16 @@ export function createGroupRideVoiceCoordinator(
         }
       }
 
-      // Drop queued utterances for departed participants immediately.
-      if (nextContext.activeParticipantIds.size > 0) {
+      // Drop queued utterances and cancel active speech for departed participants immediately.
+      if (nextContext.activeParticipantIds.size > 0 && nextContext.rideId !== null && nextContext.status === 'active') {
         const nowMs = now();
         const kept: QueuedAnnouncement[] = [];
         for (const item of queue) {
-          if (!item.event.subjectUserId || nextContext.activeParticipantIds.has(item.event.subjectUserId)) {
+          if (
+            item.event.rideId !== nextContext.rideId ||
+            !item.event.subjectUserId ||
+            nextContext.activeParticipantIds.has(item.event.subjectUserId)
+          ) {
             kept.push(item);
           } else {
             setEventState(item.event.eventId, 'cancelled', nowMs, { keepAttempts: true });
@@ -940,6 +951,32 @@ export function createGroupRideVoiceCoordinator(
           }
         }
         queue = kept;
+
+        if (
+          activeUtterance &&
+          activeUtterance.event.rideId === nextContext.rideId &&
+          activeUtterance.event.subjectUserId &&
+          !nextContext.activeParticipantIds.has(activeUtterance.event.subjectUserId)
+        ) {
+          const cancelledEventId = activeUtterance.event.eventId;
+          setEventState(cancelledEventId, 'cancelled', nowMs, { keepAttempts: true });
+          if (activeUtterance.conditionKey) activeConditions.delete(activeUtterance.conditionKey);
+          activeUtterance = null;
+          generation += 1;
+
+          if (speaker.onCancelEvent) {
+            const handledTargeted = speaker.onCancelEvent(cancelledEventId) === true;
+            if (!handledTargeted) {
+              void safeStopSpeaker();
+            }
+          } else {
+            void safeStopSpeaker();
+          }
+
+          if (!isShutDown && queue.length > 0 && !draining) {
+            void drainQueue(generation);
+          }
+        }
       }
     },
 
