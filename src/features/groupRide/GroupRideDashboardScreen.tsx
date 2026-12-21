@@ -22,17 +22,37 @@ import {
   toCompletedGroupRideSummary,
   type GroupRideLocalRecord,
 } from '../../services/groupRide/groupRideLocalHistoryStore';
+import {
+  classifyGroupRideRecordStatus,
+  formatCoordinateLabel,
+  formatHistoryDistance,
+  formatHistoryDuration,
+  type GroupRideBadgeTone,
+} from './groupRideHistoryLogic';
 import { GroupRideTransportIcon } from './GroupRideTransportIcon';
 import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
-import { formatDateShort, formatDistance, formatDurationMs } from '../../utils/format';
+import { formatDateShort } from '../../utils/format';
 import type { DistanceUnit } from '../../types/settings';
 import type { AuthState } from '../../services/auth/authState';
+
+const BADGE_TONE_CLASSES: Record<GroupRideBadgeTone, string> = {
+  success:
+    'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/70',
+  warning:
+    'bg-amber-50 text-amber-800 border-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70',
+  info:
+    'bg-blue-50 text-blue-700 border-blue-200/80 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800/70',
+  neutral:
+    'bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+};
 
 interface GroupRideDashboardScreenProps {
   auth?: AuthState;
   activeRides: readonly GroupRideSession[];
   recentRides: readonly CompletedGroupRideSummary[];
   localRideRecords?: readonly GroupRideLocalRecord[];
+  isLoadingLocalHistory?: boolean;
+  localHistoryError?: string | null;
   localRecordingRideId?: string | null;
   pendingInvitationCount?: number;
   isLoadingRides?: boolean;
@@ -44,6 +64,8 @@ interface GroupRideDashboardScreenProps {
   onOpenActiveRide?: (ride: GroupRideSession) => void;
   onOpenCompletedRide?: (ride: CompletedGroupRideSummary) => void;
   onOpenLocalHistory?: (rideId: string) => void;
+  onRetryLocalHistory?: () => void;
+  onFinalizeInterruptedRecord?: (rideId: string) => Promise<void>;
   onRefreshRides?: () => void;
   onOpenProfile?: () => void;
 }
@@ -53,6 +75,8 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
   activeRides,
   recentRides,
   localRideRecords,
+  isLoadingLocalHistory = false,
+  localHistoryError = null,
   localRecordingRideId = null,
   pendingInvitationCount = 0,
   isLoadingRides = false,
@@ -64,9 +88,14 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
   onOpenActiveRide,
   onOpenCompletedRide,
   onOpenLocalHistory,
+  onRetryLocalHistory,
+  onFinalizeInterruptedRecord,
   onRefreshRides,
   onOpenProfile,
 }) => {
+  const [finalizingRideId, setFinalizingRideId] = React.useState<string | null>(null);
+  const [historyActionError, setHistoryActionError] = React.useState<string | null>(null);
+
   useAndroidBackHandler(() => {
     onBackToDiscover();
     return true;
@@ -321,36 +350,87 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
                 id: string;
                 title: string;
                 subtitlePrefix: string;
-                dateMs: number;
-                distanceMeters: number;
-                durationMs: number;
-                isRecordingHere: boolean;
+                dateLabel: string;
+                distanceMeters: number | null;
+                durationMs: number | null;
+                destinationLabel: string | null;
+                startEndLabel: string | null;
+                badgeLabel: string;
+                badgeTone: GroupRideBadgeTone;
+                isRecoverableInterrupted: boolean;
                 summaryObj?: CompletedGroupRideSummary;
               }> =
                 localRideRecords !== undefined
-                  ? localRideRecords.map((rec) => ({
-                      id: rec.rideId,
-                      title: rec.name,
-                      subtitlePrefix: `${rec.groupUsername ? `@${rec.groupUsername} · ` : ''}${rec.participantCount} ${rec.participantCount === 1 ? 'rider' : 'riders'}`,
-                      dateMs: rec.endedAtMs ?? rec.startedAtMs,
-                      distanceMeters: rec.distanceMeters,
-                      durationMs: rec.durationMs,
-                      isRecordingHere:
-                        rec.status === 'recording' && localRecordingRideId === rec.rideId,
-                    }))
+                  ? localRideRecords.map((rec) => {
+                      const status = classifyGroupRideRecordStatus(
+                        rec,
+                        localRecordingRideId
+                      );
+                      const hasValidDistance = rec.sampleCount >= 2;
+                      const hasReliableDuration =
+                        rec.endedAtMs !== null
+                          ? rec.endedAtMs >= rec.startedAtMs
+                          : rec.durationMs > 0;
+                      const dateLabel =
+                        rec.endedAtMs !== null
+                          ? `Ended ${formatDateShort(rec.endedAtMs)}`
+                          : rec.status === 'recording' && status.isActivelyRecording
+                            ? `Started ${formatDateShort(rec.startedAtMs)}`
+                            : `Recorded ${formatDateShort(rec.startedAtMs)}`;
+                      const startText = rec.startLocation
+                        ? formatCoordinateLabel(rec.startLocation)
+                        : null;
+                      const endText = rec.endLocation
+                        ? formatCoordinateLabel(rec.endLocation)
+                        : null;
+                      const startEndLabel =
+                        startText && endText
+                          ? `${startText} → ${endText}`
+                          : startText
+                            ? `Start: ${startText}`
+                            : null;
+                      return {
+                        id: rec.rideId,
+                        title: rec.name,
+                        subtitlePrefix: `${rec.groupUsername ? `@${rec.groupUsername} · ` : ''}${rec.participantCount} ${rec.participantCount === 1 ? 'rider' : 'riders'}`,
+                        dateLabel,
+                        distanceMeters: hasValidDistance ? rec.distanceMeters : null,
+                        durationMs: hasReliableDuration ? rec.durationMs : null,
+                        destinationLabel: rec.destination ?? null,
+                        startEndLabel,
+                        badgeLabel: status.label,
+                        badgeTone: status.tone,
+                        isRecoverableInterrupted: status.isRecoverableInterrupted,
+                      };
+                    })
                   : recentRides.map((rec) => {
                       const pres = toCompletedGroupRidePresentation(rec);
+                      const parsedEnd = Date.parse(rec.endedAtIso);
                       return {
                         id: rec.id,
                         title: pres.title,
                         subtitlePrefix: pres.subtitle,
-                        dateMs: Date.parse(rec.endedAtIso),
-                        distanceMeters: rec.distanceMeters,
-                        durationMs: rec.durationMs,
-                        isRecordingHere: false,
+                        dateLabel: Number.isFinite(parsedEnd)
+                          ? `Ended ${formatDateShort(parsedEnd)}`
+                          : 'Recorded date unavailable',
+                        distanceMeters:
+                          Number.isFinite(rec.distanceMeters) && rec.distanceMeters >= 0
+                            ? rec.distanceMeters
+                            : null,
+                        durationMs:
+                          Number.isFinite(rec.durationMs) && rec.durationMs >= 0
+                            ? rec.durationMs
+                            : null,
+                        destinationLabel: rec.destination ?? null,
+                        startEndLabel: null,
+                        badgeLabel: 'Completed',
+                        badgeTone: 'success' as GroupRideBadgeTone,
+                        isRecoverableInterrupted: false,
                         summaryObj: rec,
                       };
                     });
+
+              const effectiveHistoryError = historyActionError ?? localHistoryError;
 
               return (
                 <>
@@ -366,7 +446,42 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
                     </span>
                   </div>
 
-                  {displayedRecords.length === 0 ? (
+                  {effectiveHistoryError && (
+                    <div
+                      role="alert"
+                      className="w3d-status-danger rounded-2xl border border-rose-300/80 dark:border-rose-800/70 bg-rose-50/90 dark:bg-rose-950/60 p-3 flex items-start justify-between gap-2.5 text-xs text-rose-950 dark:text-rose-100"
+                      data-testid="group-ride-recent-error"
+                    >
+                      <div className="flex items-start gap-2 min-w-0">
+                        <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                        <span className="break-words">{effectiveHistoryError}</span>
+                      </div>
+                      {onRetryLocalHistory && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHistoryActionError(null);
+                            onRetryLocalHistory();
+                          }}
+                          className="w3d-btn-secondary px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold shrink-0"
+                        >
+                          Retry
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {isLoadingLocalHistory && displayedRecords.length === 0 ? (
+                    <div
+                      className="w3d-surface-secondary rounded-2xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 p-5 text-center space-y-1.5"
+                      data-testid="group-ride-recent-loading"
+                    >
+                      <Loader2 className="w-5 h-5 mx-auto animate-spin text-blue-600 dark:text-blue-400" />
+                      <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                        Loading saved Group Rides…
+                      </p>
+                    </div>
+                  ) : displayedRecords.length === 0 && !effectiveHistoryError ? (
                     <div
                       className="w3d-surface-secondary rounded-2xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 p-5 text-center space-y-1.5"
                       data-testid="group-ride-recent-empty"
@@ -382,38 +497,88 @@ export const GroupRideDashboardScreen: React.FC<GroupRideDashboardScreenProps> =
                   ) : (
                     <div className="space-y-2.5">
                       {displayedRecords.map((item) => (
-                        <button
+                        <div
                           key={item.id}
-                          type="button"
-                          onClick={() => {
-                            if (onOpenLocalHistory && localRideRecords !== undefined) {
-                              onOpenLocalHistory(item.id);
-                            } else if (item.summaryObj && onOpenCompletedRide) {
-                              onOpenCompletedRide(item.summaryObj);
-                            } else if (onOpenCompletedRide && localRideRecords) {
-                              const found = localRideRecords.find((r) => r.rideId === item.id);
-                              if (found) onOpenCompletedRide(toCompletedGroupRideSummary(found));
-                            }
-                          }}
-                          className="w3d-row-card w-full min-h-[56px] p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-950/60 hover:border-blue-400 dark:hover:border-blue-500 text-left transition-all flex items-center gap-3"
+                          className="w3d-row-card rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-950/60 hover:border-blue-400 dark:hover:border-blue-500 transition-all"
                           data-testid={`recent-group-ride-${item.id}`}
                         >
-                          <div className="w3d-surface-secondary w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
-                            <Route className="w-5 h-5" />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                              {item.title}
-                              {item.isRecordingHere ? ' · Recording locally' : ''}
-                            </p>
-                            <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 truncate font-mono tabular-nums">
-                              {item.subtitlePrefix} · {formatDateShort(item.dateMs)} ·{' '}
-                              {formatDistance(item.distanceMeters, unit)} ·{' '}
-                              {formatDurationMs(item.durationMs)}
-                            </p>
-                          </div>
-                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onOpenLocalHistory && localRideRecords !== undefined) {
+                                onOpenLocalHistory(item.id);
+                              } else if (item.summaryObj && onOpenCompletedRide) {
+                                onOpenCompletedRide(item.summaryObj);
+                              } else if (onOpenCompletedRide && localRideRecords) {
+                                const found = localRideRecords.find((r) => r.rideId === item.id);
+                                if (found) onOpenCompletedRide(toCompletedGroupRideSummary(found));
+                              }
+                            }}
+                            className="w-full min-h-[60px] p-3.5 text-left flex items-center gap-3"
+                          >
+                            <div className="w3d-surface-secondary w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                              <Route className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                                  {item.title}
+                                </p>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold whitespace-nowrap shrink-0 ${BADGE_TONE_CLASSES[item.badgeTone]}`}
+                                  data-testid={`recent-group-ride-status-${item.id}`}
+                                >
+                                  {item.badgeLabel}
+                                </span>
+                              </div>
+                              <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 truncate font-mono tabular-nums">
+                                {item.subtitlePrefix} · {item.dateLabel} ·{' '}
+                                {formatHistoryDistance(item.distanceMeters, unit)} ·{' '}
+                                {formatHistoryDuration(item.durationMs)}
+                              </p>
+                              {(item.destinationLabel || item.startEndLabel) && (
+                                <p className="w3d-muted text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                  {item.destinationLabel ? `To: ${item.destinationLabel}` : ''}
+                                  {item.destinationLabel && item.startEndLabel ? ' · ' : ''}
+                                  {item.startEndLabel ?? ''}
+                                </p>
+                              )}
+                            </div>
+                            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                          </button>
+
+                          {item.isRecoverableInterrupted && onFinalizeInterruptedRecord && (
+                            <div className="px-3.5 pb-3 pt-0 flex items-center justify-between gap-2 border-t border-amber-200/60 dark:border-amber-900/40 bg-amber-50/50 dark:bg-amber-950/25 rounded-b-2xl">
+                              <span className="text-[11px] text-amber-900 dark:text-amber-200 pt-2">
+                                Recording interrupted. Saved GPS points are preserved.
+                              </span>
+                              <button
+                                type="button"
+                                disabled={finalizingRideId === item.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setHistoryActionError(null);
+                                  setFinalizingRideId(item.id);
+                                  void onFinalizeInterruptedRecord(item.id)
+                                    .catch((err: unknown) => {
+                                      setHistoryActionError(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Could not finalize this interrupted recording.'
+                                      );
+                                    })
+                                    .finally(() => {
+                                      setFinalizingRideId(null);
+                                    });
+                                }}
+                                className="mt-2 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
+                                data-testid={`finalize-interrupted-ride-${item.id}`}
+                              >
+                                {finalizingRideId === item.id ? 'Finalizing…' : 'Finalize'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       ))}
                     </div>
                   )}

@@ -590,6 +590,8 @@ export default function App() {
           activeRides={groupRide.activeRides}
           recentRides={[]}
           localRideRecords={groupRide.localRideRecords}
+          isLoadingLocalHistory={groupRide.isLoadingLocalHistory}
+          localHistoryError={groupRide.localHistoryError}
           localRecordingRideId={groupRide.localRecordingRideId}
           pendingInvitationCount={groupRide.myInvitations.length}
           isLoadingRides={groupRide.isLoadingRides}
@@ -608,6 +610,10 @@ export default function App() {
             setSelectedGroupRideHistoryId(rideId);
             setActiveRoute('group-ride-history-details');
           }}
+          onRetryLocalHistory={() => {
+            void groupRide.refreshLocalHistory();
+          }}
+          onFinalizeInterruptedRecord={groupRide.finalizeInterruptedLocalRide}
           onRefreshRides={groupRide.reconcile}
           onOpenProfile={() => setActiveRoute('profile')}
           onOpenActiveRide={(ride) => {
@@ -761,18 +767,22 @@ export default function App() {
               groupRide.enterTrackingExperience(null);
               setActiveRoute(groupRideLiveOrigin);
             }}
+            isEndingRide={
+              groupRide.busyActionKey === `end-ride:${groupRide.selectedRide.id}` ||
+              groupRide.busyActionKey === `leave-ride:${groupRide.selectedRide.id}`
+            }
             onEndRide={async () => {
               const ride = groupRide.selectedRide;
               if (!ride) return;
-              groupRide.enterTrackingExperience(null);
               await groupRide.endRide(ride.id);
+              groupRide.enterTrackingExperience(null);
               setActiveRoute('group-ride');
             }}
             onLeaveRide={async () => {
               const ride = groupRide.selectedRide;
               if (!ride) return;
-              groupRide.enterTrackingExperience(null);
               await groupRide.leaveRide(ride.id);
+              groupRide.enterTrackingExperience(null);
               setActiveRoute('group-ride');
             }}
           />
@@ -783,12 +793,14 @@ export default function App() {
         <GroupRideHistoryDetailsScreen
           rideId={selectedGroupRideHistoryId}
           userId={auth.state.phase === 'authenticated' ? auth.state.userId : null}
+          activeRecordingRideId={groupRide.localRecordingRideId}
           theme={settings.theme}
           unit={settings.unit}
           onBack={() => {
             setActiveRoute('group-ride');
             setSelectedGroupRideHistoryId(null);
           }}
+          onFinalizeInterruptedRecord={groupRide.finalizeInterruptedLocalRide}
           onDeleteRecord={groupRide.deleteLocalRideHistory}
         />
       )}

@@ -98,6 +98,7 @@ interface GroupRideMapScreenProps {
   onClearAlertError?: () => void;
   onRequestLocationPermission?: () => void;
   onRetryRecording?: () => void;
+  isEndingRide?: boolean;
   onBack: () => void;
   onEndRide: () => Promise<void> | void;
   onLeaveRide?: () => Promise<void> | void;
@@ -347,6 +348,7 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
   onClearAlertError,
   onRequestLocationPermission,
   onRetryRecording,
+  isEndingRide = false,
   onBack,
   onEndRide,
   onLeaveRide,
@@ -1485,11 +1487,18 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
 
             <button
               type="button"
+              disabled={isEndingRide}
               onClick={() => setEndConfirmOpen(true)}
-              className="w3d-btn-danger-soft min-h-[44px] px-3.5 py-2 rounded-2xl border border-rose-200/80 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-950/70 text-xs sm:text-sm font-semibold text-rose-700 dark:text-rose-200 whitespace-nowrap shrink-0"
+              className="w3d-btn-danger-soft min-h-[44px] px-3.5 py-2 rounded-2xl border border-rose-200/80 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-950/70 disabled:opacity-60 text-xs sm:text-sm font-semibold text-rose-700 dark:text-rose-200 whitespace-nowrap shrink-0"
               data-testid="group-ride-end-btn"
             >
-              {isLeader ? 'End Ride' : 'Leave Ride'}
+              {isEndingRide
+                ? isLeader
+                  ? 'Ending…'
+                  : 'Leaving…'
+                : isLeader
+                  ? 'End Ride'
+                  : 'Leave Ride'}
             </button>
           </div>
         </div>
@@ -1540,12 +1549,21 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
         title={isLeader ? 'End this Group Ride?' : 'Leave this Group Ride?'}
         description={
           isLeader
-            ? 'This ends the Group Ride for all participants.'
-            : 'You will leave this active Group Ride and return to the Group Ride dashboard.'
+            ? 'This ends the Group Ride for all participants and saves your local track.'
+            : 'You will leave this active Group Ride, save your local track, and return to the Group Ride dashboard.'
         }
-        confirmLabel={isLeader ? 'End Ride' : 'Leave Ride'}
+        confirmLabel={
+          isEndingRide
+            ? isLeader
+              ? 'Ending…'
+              : 'Leaving…'
+            : isLeader
+              ? 'End Ride'
+              : 'Leave Ride'
+        }
         destructive
         onConfirm={() => {
+          if (isEndingRide) return;
           setEndConfirmOpen(false);
           const action = isLeader ? onEndRide : (onLeaveRide ?? onEndRide);
           void Promise.resolve(action()).catch((err: unknown) => {

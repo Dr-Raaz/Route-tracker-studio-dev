@@ -570,3 +570,54 @@ test('classifyGeolocationError maps browser error codes to honest Phase 3 states
   assert.equal(timeout.phase, 'signal_unavailable');
   assert.equal(timeout.isLocationAvailable, false);
 });
+
+test('concurrent finalizeExplicitly calls coalesce and surface finalization failures honestly', async () => {
+  let resolveFinalize!: () => void;
+  let finalizeCalls = 0;
+
+  const controller = createGroupRideRecordingSyncController({
+    async startRecording() {
+      return { started: true };
+    },
+    async updateMetadata() {},
+    finalizeRideRecording() {
+      finalizeCalls += 1;
+      return new Promise<void>((resolve) => {
+        resolveFinalize = resolve;
+      });
+    },
+  });
+
+  await controller.sync({ liveActiveRide: buildActiveRide(), userId: 'user-1' });
+  const p1 = controller.finalizeExplicitly('ride-101', '2026-12-19T09:00:00.000Z', 'user-1');
+  const p2 = controller.finalizeExplicitly('ride-101', '2026-12-19T09:00:05.000Z', 'user-1');
+  resolveFinalize();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(finalizeCalls, 1);
+  assert.equal(r1.finalized, true);
+  assert.equal(r2.finalized, true);
+  assert.equal(r1.error, null);
+
+  const failingController = createGroupRideRecordingSyncController({
+    async startRecording() {
+      return { started: true };
+    },
+    async updateMetadata() {},
+    async finalizeRideRecording() {
+      throw new Error('Disk write failed while finalizing.');
+    },
+  });
+  await failingController.sync({ liveActiveRide: buildActiveRide(), userId: 'user-1' });
+  const failed = await failingController.finalizeExplicitly(
+    'ride-101',
+    '2026-12-19T09:00:00.000Z',
+    'user-1'
+  );
+  assert.equal(failed.finalized, false);
+  assert.equal(failed.error, 'Disk write failed while finalizing.');
+  assert.equal(
+    failingController.getState().recordingError,
+    'Disk write failed while finalizing.'
+  );
+});
+

@@ -56,8 +56,14 @@ export interface GroupRideRecordingSyncPort {
   finalizeRideRecording(
     rideId: string,
     endedAtIso?: string,
-    participantUserId?: string | null
+    participantUserId?: string | null,
+    status?: 'completed' | 'interrupted'
   ): Promise<unknown>;
+}
+
+export interface GroupRideFinalizationResult {
+  finalized: boolean;
+  error: string | null;
 }
 
 export interface GroupRideRecordingSyncState {
@@ -158,11 +164,46 @@ export function createGroupRideRecordingSyncController(
     recordingError: null,
   };
 
+  const inFlightFinalizations = new Map<string, Promise<GroupRideFinalizationResult>>();
+
   const clearActiveIdentity = () => {
     state.activeRecordingId = null;
     state.activeLocalRecordId = null;
     state.activeRecordingUserId = null;
     state.activeTrackingSessionId = null;
+  };
+
+  const runFinalization = (
+    rideId: string,
+    endedAtIso?: string,
+    participantUserId?: string | null,
+    status: 'completed' | 'interrupted' = 'completed'
+  ): Promise<GroupRideFinalizationResult> => {
+    const existing = inFlightFinalizations.get(rideId);
+    if (existing) {
+      return existing;
+    }
+
+    const promise = port
+      .finalizeRideRecording(rideId, endedAtIso, participantUserId, status)
+      .then(() => {
+        state.recordingError = null;
+        return { finalized: true, error: null };
+      })
+      .catch((err: unknown) => {
+        const message =
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message.trim()
+            : 'Could not finalize the local Group Ride recording. Saved points remain on your device.';
+        state.recordingError = message;
+        return { finalized: false, error: message };
+      })
+      .finally(() => {
+        inFlightFinalizations.delete(rideId);
+      });
+
+    inFlightFinalizations.set(rideId, promise);
+    return promise;
   };
 
   return {
@@ -209,7 +250,7 @@ export function createGroupRideRecordingSyncController(
           const previousId = state.activeRecordingId;
           const previousUserId = state.activeRecordingUserId;
           clearActiveIdentity();
-          await port.finalizeRideRecording(previousId, undefined, previousUserId).catch(() => null);
+          await runFinalization(previousId, undefined, previousUserId, 'completed');
         }
 
         if (state.activeRecordingId === liveActiveRide.id && !forceRetry) {
@@ -330,13 +371,16 @@ export function createGroupRideRecordingSyncController(
         }
       }
 
+      let finalizationError: string | null = null;
       if (state.activeRecordingId) {
         const endingId = state.activeRecordingId;
         const endingUserId = state.activeRecordingUserId;
         clearActiveIdentity();
-        state.recordingError = null;
         if (userId && (!endingUserId || endingUserId === userId)) {
-          await port.finalizeRideRecording(endingId, undefined, userId).catch(() => null);
+          const res = await runFinalization(endingId, undefined, userId, 'completed');
+          finalizationError = res.error;
+        } else {
+          state.recordingError = null;
         }
       } else {
         clearActiveIdentity();
@@ -349,15 +393,16 @@ export function createGroupRideRecordingSyncController(
         activeRecordingId: null,
         activeLocalRecordId: null,
         activeTrackingSessionId: null,
-        recordingError: null,
+        recordingError: finalizationError,
       };
     },
 
     async finalizeExplicitly(
       rideId: string,
       endedAtIso?: string,
-      participantUserId?: string | null
-    ): Promise<void> {
+      participantUserId?: string | null,
+      status: 'completed' | 'interrupted' = 'completed'
+    ): Promise<GroupRideFinalizationResult> {
       const effectiveUserId = participantUserId ?? state.activeRecordingUserId;
       if (state.activeRecordingId === rideId) {
         clearActiveIdentity();
@@ -365,8 +410,7 @@ export function createGroupRideRecordingSyncController(
       if (state.inFlightStartRideId === rideId) {
         state.inFlightStartRideId = null;
       }
-      state.recordingError = null;
-      await port.finalizeRideRecording(rideId, endedAtIso, effectiveUserId).catch(() => null);
+      return runFinalization(rideId, endedAtIso, effectiveUserId, status);
     },
 
     clearError(): void {

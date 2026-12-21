@@ -25,6 +25,7 @@ import {
   evaluateGroupRidePublishSample,
   type GroupRidePublishState,
 } from '../features/groupRide/groupRideLiveLocationLogic';
+import { isTerminalRideError } from '../features/groupRide/groupRideHistoryLogic';
 import { WaylineTracking } from '../services/gps/WaylineTrackingPlugin';
 import {
   checkGroupUsernameAvailability as checkGroupUsernameAvailabilityRpc,
@@ -83,6 +84,8 @@ export interface GroupRideController {
   myJoinRequests: MyGroupRideRequestItem[];
   myInvitations: MyGroupRideInvitationItem[];
   localRideRecords: GroupRideLocalRecord[];
+  isLoadingLocalHistory: boolean;
+  localHistoryError: string | null;
   localRecordingRideId: string | null;
   recordingError: string | null;
   trackingStatus: GroupRideTrackingStatus;
@@ -98,6 +101,7 @@ export interface GroupRideController {
   refreshLocalHistory: () => Promise<void>;
   retryLocalRecording: () => Promise<void>;
   clearRecordingError: () => void;
+  finalizeInterruptedLocalRide: (rideId: string) => Promise<void>;
   deleteLocalRideHistory: (rideId: string) => Promise<void>;
   checkUsernameAvailability: (username: string) => Promise<boolean>;
   createRide: (input: CreateGroupRideInput) => Promise<GroupRideSession>;
@@ -168,6 +172,8 @@ export function useGroupRide(
   const [myInvitations, setMyInvitations] = useState<MyGroupRideInvitationItem[]>([]);
   const [localRideRecords, setLocalRideRecords] = useState<GroupRideLocalRecord[]>([]);
   const [localHistoryLoaded, setLocalHistoryLoaded] = useState(false);
+  const [isLoadingLocalHistory, setIsLoadingLocalHistory] = useState(false);
+  const [localHistoryError, setLocalHistoryError] = useState<string | null>(null);
   const [localRecordingRideId, setLocalRecordingRideId] = useState<string | null>(null);
   const [recordingError, setRecordingError] = useState<string | null>(null);
   const [trackingExperienceRideId, setTrackingExperienceRideId] = useState<string | null>(null);
@@ -192,23 +198,36 @@ export function useGroupRide(
   onLocalFixRef.current = options?.onLocalFix;
   const livePublishStateByRideRef = useRef<Record<string, GroupRidePublishState>>({});
   const publishInFlightByRideRef = useRef<Set<string>>(new Set());
+  const completionInFlightByRideRef = useRef<Set<string>>(new Set());
 
   const refreshLocalHistory = useCallback(async () => {
     const uid = activeUserIdRef.current;
     if (!uid) {
       setLocalRideRecords([]);
+      setLocalHistoryError(null);
+      setIsLoadingLocalHistory(false);
       setLocalHistoryLoaded(true);
       return;
     }
+    setIsLoadingLocalHistory(true);
     try {
       const records = await groupRideLocalHistoryStore.listRecords(uid);
       if (activeUserIdRef.current === uid) {
         setLocalRideRecords(records);
+        setLocalHistoryError(null);
       }
     } catch (err) {
       console.warn('[group-ride] Failed to load local ride history.', err);
+      if (activeUserIdRef.current === uid) {
+        setLocalHistoryError(
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message.trim()
+            : 'Could not load saved Group Ride history from this device.'
+        );
+      }
     } finally {
       if (activeUserIdRef.current === uid) {
+        setIsLoadingLocalHistory(false);
         setLocalHistoryLoaded(true);
       }
     }
@@ -216,9 +235,33 @@ export function useGroupRide(
 
   useEffect(() => {
     setLocalRideRecords([]);
+    setLocalHistoryError(null);
     setLocalHistoryLoaded(false);
     void refreshLocalHistory();
   }, [userId, refreshLocalHistory]);
+
+  const finalizeInterruptedLocalRide = useCallback(
+    async (rideId: string) => {
+      const uid = activeUserIdRef.current;
+      if (!uid) return;
+      setBusyActionKey(`finalize-local:${rideId}`);
+      try {
+        const activeId = recordingSyncRef.current.getState().activeRecordingId;
+        await groupRideLocalHistoryStore.finalizeInterruptedRecord(rideId, uid, activeId);
+        await refreshLocalHistory();
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message.trim()
+            : 'Could not finalize this interrupted local recording.';
+        setLocalHistoryError(msg);
+        throw new Error(msg);
+      } finally {
+        setBusyActionKey(null);
+      }
+    },
+    [refreshLocalHistory]
+  );
 
   const deleteLocalRideHistory = useCallback(
     async (rideId: string) => {
@@ -874,11 +917,33 @@ export function useGroupRide(
     }
   }, []);
 
+  const finalizeLocalRideClosure = useCallback(
+    async (rideId: string, uid: string, endedAtIso?: string) => {
+      delete livePublishStateByRideRef.current[rideId];
+      publishInFlightByRideRef.current.delete(rideId);
+      setTrackingExperienceRideId((prev) => (prev === rideId ? null : prev));
+      const outcome = await recordingSyncRef.current.finalizeExplicitly(
+        rideId,
+        endedAtIso,
+        uid
+      );
+      setLocalRecordingRideId(recordingSyncRef.current.getState().activeRecordingId);
+      setRecordingError(outcome.error);
+      await refreshLocalHistory();
+      setActiveRides((prev) => prev.filter((r) => r.id !== rideId));
+      setSelectedRideId((prev) => (prev === rideId ? null : prev));
+    },
+    [refreshLocalHistory]
+  );
+
   const endRide = useCallback(
     async (rideId: string): Promise<void> => {
       const client = supabaseClient;
       const uid = activeUserIdRef.current;
       if (!client || !uid) return;
+      if (completionInFlightByRideRef.current.has(rideId)) return;
+
+      completionInFlightByRideRef.current.add(rideId);
       setBusyActionKey(`end-ride:${rideId}`);
       setError(null);
       try {
@@ -889,22 +954,21 @@ export function useGroupRide(
             event_id: result.eventId,
           });
         }
-        await recordingSyncRef.current.finalizeExplicitly(rideId, result.endedAtIso, uid);
-        setLocalRecordingRideId(recordingSyncRef.current.getState().activeRecordingId);
-        setRecordingError(null);
-        await refreshLocalHistory();
-
-        setActiveRides((prev) => prev.filter((r) => r.id !== rideId));
-        setSelectedRideId((prev) => (prev === rideId ? null : prev));
+        await finalizeLocalRideClosure(rideId, uid, result.endedAtIso);
       } catch (err) {
+        if (isTerminalRideError(err)) {
+          await finalizeLocalRideClosure(rideId, uid);
+          return;
+        }
         const msg = toUserFacingGroupRideError(err);
         setError(msg);
         throw new Error(msg);
       } finally {
+        completionInFlightByRideRef.current.delete(rideId);
         setBusyActionKey(null);
       }
     },
-    [refreshLocalHistory]
+    [finalizeLocalRideClosure]
   );
 
   const leaveRide = useCallback(
@@ -912,6 +976,9 @@ export function useGroupRide(
       const client = supabaseClient;
       const uid = activeUserIdRef.current;
       if (!client || !uid) return;
+      if (completionInFlightByRideRef.current.has(rideId)) return;
+
+      completionInFlightByRideRef.current.add(rideId);
       setBusyActionKey(`leave-ride:${rideId}`);
       setError(null);
       try {
@@ -922,22 +989,21 @@ export function useGroupRide(
             event_id: result.eventId,
           });
         }
-        await recordingSyncRef.current.finalizeExplicitly(rideId, result.leftAtIso, uid);
-        setLocalRecordingRideId(recordingSyncRef.current.getState().activeRecordingId);
-        setRecordingError(null);
-        await refreshLocalHistory();
-
-        setActiveRides((prev) => prev.filter((r) => r.id !== rideId));
-        setSelectedRideId((prev) => (prev === rideId ? null : prev));
+        await finalizeLocalRideClosure(rideId, uid, result.leftAtIso);
       } catch (err) {
+        if (isTerminalRideError(err)) {
+          await finalizeLocalRideClosure(rideId, uid);
+          return;
+        }
         const msg = toUserFacingGroupRideError(err);
         setError(msg);
         throw new Error(msg);
       } finally {
+        completionInFlightByRideRef.current.delete(rideId);
         setBusyActionKey(null);
       }
     },
-    [refreshLocalHistory]
+    [finalizeLocalRideClosure]
   );
 
   const assignSweep = useCallback(
@@ -1333,6 +1399,8 @@ export function useGroupRide(
     myJoinRequests,
     myInvitations,
     localRideRecords,
+    isLoadingLocalHistory,
+    localHistoryError,
     localRecordingRideId,
     recordingError,
     trackingStatus,
@@ -1348,6 +1416,7 @@ export function useGroupRide(
     refreshLocalHistory,
     retryLocalRecording,
     clearRecordingError,
+    finalizeInterruptedLocalRide,
     deleteLocalRideHistory,
     checkUsernameAvailability,
     createRide,

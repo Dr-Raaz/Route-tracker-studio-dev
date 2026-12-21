@@ -58,6 +58,8 @@ export interface GroupRideLocalRecord {
   averageSpeedMps: number | null;
   maxSpeedMps: number | null;
   sampleCount: number;
+  startLocation?: { latitude: number; longitude: number } | null;
+  endLocation?: { latitude: number; longitude: number } | null;
   previewCoordinates: [number, number][];
   participantUserId?: string | null;
   trackingSessionId?: string | null;
@@ -204,6 +206,8 @@ function mapNativeRecord(record: WaylinePersistedGroupRideRecord): GroupRideLoca
     averageSpeedMps: record.averageSpeedMps ?? null,
     maxSpeedMps: record.maxSpeedMps ?? null,
     sampleCount: Math.max(0, record.sampleCount),
+    startLocation: record.startLocation ?? null,
+    endLocation: record.endLocation ?? null,
     previewCoordinates: parseJsonCoords(record.previewCoordinatesJson),
   };
 }
@@ -371,6 +375,8 @@ export function computeRecordStatsFromSamples(
   durationMs: number;
   averageSpeedMps: number | null;
   maxSpeedMps: number | null;
+  startLocation: { latitude: number; longitude: number } | null;
+  endLocation: { latitude: number; longitude: number } | null;
   previewCoordinates: [number, number][];
 } {
   if (samples.length === 0) {
@@ -381,6 +387,8 @@ export function computeRecordStatsFromSamples(
       durationMs,
       averageSpeedMps: null,
       maxSpeedMps: null,
+      startLocation: null,
+      endLocation: null,
       previewCoordinates: [],
     };
   }
@@ -394,23 +402,43 @@ export function computeRecordStatsFromSamples(
   let maxSpeedMps: number | null = null;
   for (const point of filteredPoints) {
     const spd = point.sample.speed;
-    if (spd !== null && Number.isFinite(spd) && spd >= 0) {
+    if (spd !== null && Number.isFinite(spd) && spd >= 0 && spd <= 120) {
       maxSpeedMps = maxSpeedMps === null ? spd : Math.max(maxSpeedMps, spd);
     }
   }
 
   const effectiveStart = Math.min(startedAtMs, ordered[0].timestampMs);
-  const effectiveEnd = Math.max(endedAtMs ?? ordered[ordered.length - 1].timestampMs, ordered[ordered.length - 1].timestampMs);
+  const effectiveEnd = Math.max(
+    endedAtMs ?? ordered[ordered.length - 1].timestampMs,
+    ordered[ordered.length - 1].timestampMs
+  );
   const durationMs = Math.max(0, effectiveEnd - effectiveStart);
-  const averageSpeedMps = durationMs > 0 && distanceMeters > 0 ? distanceMeters / (durationMs / 1000) : null;
+  const averageSpeedMps =
+    durationMs > 0 && distanceMeters > 0 ? distanceMeters / (durationMs / 1000) : null;
 
   const previewSamples = filteredPoints.map((p) => ordered[p.rawIndex]);
+  const startLocation =
+    filteredPoints.length >= 1
+      ? {
+          latitude: filteredPoints[0].sample.latitude,
+          longitude: filteredPoints[0].sample.longitude,
+        }
+      : null;
+  const endLocation =
+    filteredPoints.length >= 2
+      ? {
+          latitude: filteredPoints[filteredPoints.length - 1].sample.latitude,
+          longitude: filteredPoints[filteredPoints.length - 1].sample.longitude,
+        }
+      : null;
 
   return {
     distanceMeters,
     durationMs,
     averageSpeedMps,
     maxSpeedMps,
+    startLocation,
+    endLocation,
     previewCoordinates: downsampleCoordinates(previewSamples),
   };
 }
@@ -789,6 +817,8 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
       averageSpeedMps: existing?.averageSpeedMps ?? null,
       maxSpeedMps: existing?.maxSpeedMps ?? null,
       sampleCount: existing?.sampleCount ?? 0,
+      startLocation: existing?.startLocation ?? null,
+      endLocation: existing?.endLocation ?? null,
       previewCoordinates: existing?.previewCoordinates ?? [],
     };
     await this.webBackend.putRecord(next);
@@ -908,6 +938,8 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
       durationMs: stats.durationMs,
       averageSpeedMps: stats.averageSpeedMps,
       maxSpeedMps: stats.maxSpeedMps,
+      startLocation: stats.startLocation,
+      endLocation: stats.endLocation,
       previewCoordinates: stats.previewCoordinates,
       updatedAtMs: Date.now(),
     });
@@ -915,14 +947,15 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
 
   async finalizeRideRecording(
     rideId: string,
-    endedAtIso = new Date().toISOString(),
-    participantUserId?: string | null
+    endedAtIso?: string,
+    participantUserId?: string | null,
+    targetStatus: 'completed' | 'interrupted' = 'completed'
   ): Promise<CompletedGroupRideSummary | null> {
     const cleanUserId = normalizeUserId(participantUserId);
     if (!cleanUserId) return null;
 
     if (isAndroidNativeGroupRideBridgeAvailable()) {
-      const parsedEnd = Date.parse(endedAtIso);
+      const parsedEnd = endedAtIso ? Date.parse(endedAtIso) : Number.NaN;
       const endedAtMs = Number.isFinite(parsedEnd) && parsedEnd > 0 ? parsedEnd : undefined;
       await WaylineTracking.stopGroupRideRecording!({
         rideId,
@@ -938,26 +971,82 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
     if (existing.status === 'completed' && existing.endedAtMs !== null) {
       return toCompletedGroupRideSummary(existing);
     }
-    const endedAtMs = Math.max(
-      existing.startedAtMs,
-      Date.parse(endedAtIso) || Date.now()
-    );
+    if (
+      targetStatus === 'interrupted' &&
+      existing.status === 'interrupted' &&
+      existing.endedAtMs !== null
+    ) {
+      return toCompletedGroupRideSummary(existing);
+    }
+
     const samples = await this.webBackend.getSamples(existing.localRecordId);
+    const lastSampleTs =
+      samples.length > 0 ? samples[samples.length - 1].timestampMs : null;
+    const parsedEnd = endedAtIso ? Date.parse(endedAtIso) : Number.NaN;
+    const fallbackEndMs =
+      targetStatus === 'interrupted'
+        ? (lastSampleTs ?? existing.updatedAtMs)
+        : Date.now();
+    const resolvedEndMs =
+      Number.isFinite(parsedEnd) && parsedEnd > 0 ? parsedEnd : fallbackEndMs;
+    const endedAtMs = Math.max(existing.startedAtMs, resolvedEndMs);
+
     const stats = computeRecordStatsFromSamples(existing.startedAtMs, endedAtMs, samples);
     const finalized: GroupRideLocalRecord = {
       ...existing,
-      status: 'completed',
+      status: targetStatus,
       endedAtMs,
-      updatedAtMs: endedAtMs,
+      updatedAtMs: Date.now(),
       durationMs: stats.durationMs,
       distanceMeters: stats.distanceMeters,
       averageSpeedMps: stats.averageSpeedMps,
       maxSpeedMps: stats.maxSpeedMps,
       sampleCount: samples.length,
+      startLocation: stats.startLocation,
+      endLocation: stats.endLocation,
       previewCoordinates: stats.previewCoordinates,
     };
     await this.webBackend.putRecord(finalized);
     return toCompletedGroupRideSummary(finalized);
+  }
+
+  /**
+   * Safely finalizes an orphaned/interrupted local recording without touching an actively
+   * running Group Ride recording or destroying any persisted GPS samples.
+   */
+  async finalizeInterruptedRecord(
+    rideId: string,
+    participantUserId?: string | null,
+    activeRecordingRideId?: string | null
+  ): Promise<CompletedGroupRideSummary | null> {
+    if (activeRecordingRideId && activeRecordingRideId === rideId) {
+      throw new Error('Cannot finalize a Group Ride that is currently recording.');
+    }
+    const cleanUserId = normalizeUserId(participantUserId);
+    if (!cleanUserId) return null;
+
+    const existing = await this.getRecord(rideId, cleanUserId);
+    if (!existing) return null;
+    if (existing.status === 'completed' && existing.endedAtMs !== null) {
+      return toCompletedGroupRideSummary(existing);
+    }
+    if (existing.status === 'interrupted' && existing.endedAtMs !== null) {
+      return toCompletedGroupRideSummary(existing);
+    }
+
+    const samples = await this.getSamples(rideId, cleanUserId, existing.localRecordId);
+    const lastSampleTs =
+      samples.length > 0 ? samples[samples.length - 1].timestampMs : null;
+    const endMs = Math.max(
+      existing.startedAtMs,
+      lastSampleTs ?? existing.updatedAtMs ?? existing.startedAtMs
+    );
+    return this.finalizeRideRecording(
+      rideId,
+      new Date(endMs).toISOString(),
+      cleanUserId,
+      'interrupted'
+    );
   }
 
   async listRecords(participantUserId?: string | null): Promise<GroupRideLocalRecord[]> {
@@ -1104,16 +1193,24 @@ export class GroupRideLocalHistoryStore implements LocalGroupRideStorePort {
     return record ? toCompletedGroupRideSummary(record) : null;
   }
 
-  async listRecoverableDrafts(participantUserId?: string | null) {
+  async listRecoverableDrafts(
+    participantUserId?: string | null,
+    activeRecordingRideId?: string | null
+  ) {
     const records = await this.listRecords(participantUserId);
     return records
-      .filter((r) => r.status === 'recording')
+      .filter((r) => {
+        if (activeRecordingRideId && r.rideId === activeRecordingRideId) {
+          return false;
+        }
+        return r.status === 'recording' || r.status === 'interrupted';
+      })
       .map((r) => ({
         rideId: r.rideId,
         rideName: r.name,
         transportCategory: r.transportCategory,
         startedAtIso: new Date(r.startedAtMs).toISOString(),
-        endedAtIso: null,
+        endedAtIso: r.endedAtMs !== null ? new Date(r.endedAtMs).toISOString() : null,
         status: r.status,
         points: [],
       }));

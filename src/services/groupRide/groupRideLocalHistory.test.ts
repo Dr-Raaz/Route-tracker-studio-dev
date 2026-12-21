@@ -363,5 +363,69 @@ test('appendTrackPoint performs single prior getSamples read per appended fix', 
   const record = await store.getRecord('ride-perf-1', 'user-a');
   assert.equal(record?.sampleCount, 2);
   assert.ok((record?.distanceMeters ?? 0) > 50);
+  assert.deepEqual(record?.startLocation, { latitude: 37.7749, longitude: -122.4194 });
+  assert.deepEqual(record?.endLocation, { latitude: 37.7755, longitude: -122.4194 });
 });
 
+test('finalizeInterruptedRecord marks orphaned recording interrupted without losing samples or touching active rides', async () => {
+  const store = new GroupRideLocalHistoryStore(createMemoryPort());
+  const startMs = 1_766_000_000_000;
+
+  await store.startRecording({
+    rideId: 'ride-active-1',
+    name: 'Still Active',
+    transportCategory: 'motorcycle',
+    role: 'leader',
+    participantCount: 2,
+    participantNames: ['Alex', 'Maya'],
+    startedAtMs: startMs,
+    participantUserId: 'user-a',
+    trackingSessionId: 'grs-active-1',
+  });
+  await store.startRecording({
+    rideId: 'ride-orphan-1',
+    name: 'Interrupted Run',
+    transportCategory: 'motorcycle',
+    role: 'rider',
+    participantCount: 2,
+    participantNames: ['Alex', 'Maya'],
+    startedAtMs: startMs,
+    participantUserId: 'user-a',
+    trackingSessionId: 'grs-orphan-1',
+  });
+  await store.appendTrackPoint(
+    'ride-orphan-1',
+    { latitude: 37.7749, longitude: -122.4194, timestampMs: startMs + 5_000, accuracyMeters: 5, speedMps: 10, headingDegrees: 0 },
+    'user-a'
+  );
+  await store.appendTrackPoint(
+    'ride-orphan-1',
+    { latitude: 37.7769, longitude: -122.4194, timestampMs: startMs + 25_000, accuracyMeters: 5, speedMps: 12, headingDegrees: 0 },
+    'user-a'
+  );
+
+  // Active recording must be excluded from recoverable drafts and protected from finalization
+  const drafts = await store.listRecoverableDrafts('user-a', 'ride-active-1');
+  assert.deepEqual(drafts.map((d) => d.rideId), ['ride-orphan-1']);
+  await assert.rejects(
+    () => store.finalizeInterruptedRecord('ride-active-1', 'user-a', 'ride-active-1'),
+    /currently recording/i
+  );
+
+  // Orphaned recording finalizes honestly as interrupted, anchored at last sample timestamp
+  const firstFinal = await store.finalizeInterruptedRecord('ride-orphan-1', 'user-a', 'ride-active-1');
+  assert.ok(firstFinal);
+  const rec = await store.getRecord('ride-orphan-1', 'user-a');
+  assert.equal(rec?.status, 'interrupted');
+  assert.equal(rec?.endedAtMs, startMs + 25_000);
+  assert.equal(rec?.sampleCount, 2);
+  assert.equal((await store.getSamples('ride-orphan-1', 'user-a')).length, 2);
+  assert.deepEqual(rec?.startLocation, { latitude: 37.7749, longitude: -122.4194 });
+  assert.deepEqual(rec?.endLocation, { latitude: 37.7769, longitude: -122.4194 });
+
+  // Second finalization is idempotent and preserves original interrupted endedAtMs
+  await store.finalizeInterruptedRecord('ride-orphan-1', 'user-a', 'ride-active-1');
+  const recAfter = await store.getRecord('ride-orphan-1', 'user-a');
+  assert.equal(recAfter?.status, 'interrupted');
+  assert.equal(recAfter?.endedAtMs, startMs + 25_000);
+});

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Info,
   MapPin,
@@ -12,7 +13,6 @@ import { JourneyMap, type JourneyMapHandle } from '../map/JourneyMap';
 import { PlaybackControls } from '../playback/PlaybackControls';
 import { RouteInspectorPopup } from '../playback/RouteInspectorPopup';
 import {
-  buildFilteredGroupRidePoints,
   groupRideLocalHistoryStore,
   type GroupRideLocalRecord,
   type GroupRideLocalSample,
@@ -24,35 +24,63 @@ import type {
 } from '../../types/journey';
 import type { DistanceUnit, ThemeMode } from '../../types/settings';
 import { useAndroidBackHandler } from '../../utils/androidBackNavigation';
-import {
-  formatDateTimeFull,
-  formatDistance,
-  formatDurationMs,
-  formatSpeed,
-} from '../../utils/format';
+import { formatDateTimeFull } from '../../utils/format';
 import { inspectRouteAtCoordinate } from '../../utils/geo';
 import { getPlaybackFrameAtElapsed } from '../../utils/playback';
+import {
+  classifyGroupRideRecordStatus,
+  computeGroupRideHistoryStats,
+  deduplicateAndFilterGroupRideSamples,
+  formatCoordinateLabel,
+  formatHistoryDistance,
+  formatHistoryDuration,
+  formatHistorySpeed,
+  type GroupRideBadgeTone,
+} from './groupRideHistoryLogic';
 import { getTransportCategoryOption } from './groupRideLogic';
 import { GroupRideTransportIcon } from './GroupRideTransportIcon';
+
+const DETAILS_BADGE_CLASSES: Record<GroupRideBadgeTone, string> = {
+  success:
+    'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/70',
+  warning:
+    'bg-amber-50 text-amber-800 border-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70',
+  info:
+    'bg-blue-50 text-blue-700 border-blue-200/80 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800/70',
+  neutral:
+    'bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+};
 
 interface GroupRideHistoryDetailsScreenProps {
   rideId: string;
   userId: string | null;
+  activeRecordingRideId?: string | null;
   theme: ThemeMode;
   unit: DistanceUnit;
   onBack: () => void;
+  onFinalizeInterruptedRecord?: (rideId: string) => Promise<void>;
   onDeleteRecord: (rideId: string) => Promise<void>;
 }
 
 export const GroupRideHistoryDetailsScreen: React.FC<
   GroupRideHistoryDetailsScreenProps
-> = ({ rideId, userId, theme, unit, onBack, onDeleteRecord }) => {
+> = ({
+  rideId,
+  userId,
+  activeRecordingRideId = null,
+  theme,
+  unit,
+  onBack,
+  onFinalizeInterruptedRecord,
+  onDeleteRecord,
+}) => {
   const mapRef = useRef<JourneyMapHandle | null>(null);
   const [record, setRecord] = useState<GroupRideLocalRecord | null>(null);
   const [samples, setSamples] = useState<GroupRideLocalSample[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [isFinalizing, setIsFinalizing] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   // Playback state
@@ -129,28 +157,34 @@ export const GroupRideHistoryDetailsScreen: React.FC<
     };
   }, [rideId, userId]);
 
-  const filteredPoints = useMemo(
-    () => buildFilteredGroupRidePoints(samples),
+  const filteredResult = useMemo(
+    () => deduplicateAndFilterGroupRideSamples(samples),
     [samples]
   );
+  const filteredPoints = filteredResult.acceptedPoints;
 
-  const routeCoordinates = useMemo<[number, number][]>(() => {
-    if (filteredPoints.length > 0) {
-      return filteredPoints.map((p) => [p.sample.longitude, p.sample.latitude]);
-    }
-    return record?.previewCoordinates ?? [];
-  }, [filteredPoints, record?.previewCoordinates]);
+  // Strictly render ONLY actual valid locally recorded GPS samples (never fabricate
+  // routes or reconstruct from live-location snapshots or stale preview caches).
+  const routeCoordinates = useMemo<[number, number][]>(
+    () => filteredPoints.map((p) => [p.sample.longitude, p.sample.latitude]),
+    [filteredPoints]
+  );
 
-  const startCoord = useMemo(() => {
-    const first = routeCoordinates[0];
-    return first ? { latitude: first[1], longitude: first[0] } : null;
-  }, [routeCoordinates]);
+  const computedStats = useMemo(() => {
+    if (!record) return null;
+    const isActivelyRecording =
+      record.status === 'recording' && activeRecordingRideId === record.rideId;
+    return computeGroupRideHistoryStats({
+      startedAtMs: record.startedAtMs,
+      endedAtMs: record.endedAtMs,
+      status: record.status,
+      isActivelyRecording,
+      samples,
+    });
+  }, [record, activeRecordingRideId, samples]);
 
-  const finishCoord = useMemo(() => {
-    if (routeCoordinates.length < 2) return null;
-    const last = routeCoordinates[routeCoordinates.length - 1];
-    return { latitude: last[1], longitude: last[0] };
-  }, [routeCoordinates]);
+  const startCoord = computedStats?.startLocation ?? null;
+  const finishCoord = computedStats?.endLocation ?? null;
 
   const totalDurationMs = useMemo(() => {
     if (filteredPoints.length < 2) return 0;
@@ -296,6 +330,29 @@ export const GroupRideHistoryDetailsScreen: React.FC<
     }
   };
 
+  const handleFinalizeInterrupted = async () => {
+    if (!onFinalizeInterruptedRecord || !userId) return;
+    setActionError(null);
+    setIsFinalizing(true);
+    try {
+      await onFinalizeInterruptedRecord(rideId);
+      const [reloadedRecord, reloadedSamples] = await Promise.all([
+        groupRideLocalHistoryStore.getRecord(rideId, userId),
+        groupRideLocalHistoryStore.getSamples(rideId, userId),
+      ]);
+      if (reloadedRecord) setRecord(reloadedRecord);
+      setSamples(reloadedSamples);
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : 'Could not finalize this interrupted recording.'
+      );
+    } finally {
+      setIsFinalizing(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="w3d-screen h-full w-full flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-600 dark:text-slate-400">
@@ -327,8 +384,41 @@ export const GroupRideHistoryDetailsScreen: React.FC<
   const transport = getTransportCategoryOption(record.transportCategory);
   const roleLabel =
     record.role === 'leader' ? 'Leader' : record.role === 'sweep' ? 'Sweep' : 'Rider';
-  const endTs = record.endedAtMs ?? record.updatedAtMs;
+  const statusInfo = classifyGroupRideRecordStatus(record, activeRecordingRideId);
   const hasPlayableRoute = filteredPoints.length >= 2 && totalDurationMs > 0;
+  const dateRangeLabel =
+    record.endedAtMs !== null
+      ? `${formatDateTimeFull(record.startedAtMs)} → ${formatDateTimeFull(record.endedAtMs)}`
+      : statusInfo.isActivelyRecording
+        ? `Started ${formatDateTimeFull(record.startedAtMs)} · In progress`
+        : `Started ${formatDateTimeFull(record.startedAtMs)} · End time unavailable`;
+  const effectiveBadgeLabel =
+    computedStats?.completeness === 'no_gps'
+      ? 'No GPS data'
+      : computedStats?.completeness === 'incomplete'
+        ? 'Limited GPS'
+        : statusInfo.label;
+  const effectiveBadgeTone: GroupRideBadgeTone =
+    computedStats?.completeness === 'no_gps'
+      ? 'neutral'
+      : computedStats?.completeness === 'incomplete'
+        ? 'warning'
+        : statusInfo.tone;
+  const mapInfoMessage = (() => {
+    if (hasPlayableRoute) {
+      if (computedStats?.completeness === 'interrupted') {
+        return 'Partial route from saved local GPS points before recording was interrupted. Tap the route to inspect timestamps.';
+      }
+      return 'Private device Group Ride history. Tap the route to inspect timestamps or replay below.';
+    }
+    if (filteredPoints.length === 1) {
+      return 'Only 1 valid GPS point was recorded for this ride. Distance and route line are unavailable.';
+    }
+    if (samples.length > 0 && filteredPoints.length === 0) {
+      return 'Recorded GPS points could not be plotted because all samples were invalid or outliers.';
+    }
+    return 'No GPS track points were captured on this device for this ride.';
+  })();
 
   return (
     <div
@@ -365,12 +455,20 @@ export const GroupRideHistoryDetailsScreen: React.FC<
                 />
               </div>
               <div className="min-w-0">
-                <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
-                  {record.name}
-                </h1>
+                <div className="flex items-center gap-2 min-w-0">
+                  <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+                    {record.name}
+                  </h1>
+                  <span
+                    className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold whitespace-nowrap shrink-0 ${DETAILS_BADGE_CLASSES[effectiveBadgeTone]}`}
+                    data-testid="group-ride-history-status-badge"
+                  >
+                    {effectiveBadgeLabel}
+                  </span>
+                </div>
                 <p className="w3d-muted text-xs text-slate-500 dark:text-slate-400 truncate font-mono">
                   {record.groupUsername ? `@${record.groupUsername} · ` : ''}
-                  {formatDateTimeFull(record.startedAtMs)} → {formatDateTimeFull(endTs)}
+                  {dateRangeLabel}
                 </p>
               </div>
             </div>
@@ -386,6 +484,34 @@ export const GroupRideHistoryDetailsScreen: React.FC<
               <span className="hidden sm:inline">Delete Local Copy</span>
             </button>
           </div>
+
+          {statusInfo.isRecoverableInterrupted && (
+            <div
+              role="status"
+              className="w3d-status-warning rounded-xl border border-amber-200/80 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/45 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100"
+              data-testid="group-ride-history-interrupted-banner"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>
+                  This local recording was interrupted before ending cleanly. All {samples.length} saved GPS points are preserved.
+                </span>
+              </div>
+              {onFinalizeInterruptedRecord && (
+                <button
+                  type="button"
+                  disabled={isFinalizing}
+                  onClick={() => {
+                    void handleFinalizeInterrupted();
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                  data-testid="group-ride-history-finalize-btn"
+                >
+                  {isFinalizing ? 'Finalizing…' : 'Finalize Incomplete Record'}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Ride Role, Destination & Participants */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
@@ -420,33 +546,56 @@ export const GroupRideHistoryDetailsScreen: React.FC<
             <div>
               <span className="w3d-muted text-slate-500 dark:text-slate-400">Distance: </span>
               <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
-                {formatDistance(record.distanceMeters, unit)}
+                {formatHistoryDistance(computedStats?.distanceMeters, unit)}
               </span>
             </div>
             <div>
               <span className="w3d-muted text-slate-500 dark:text-slate-400">Duration: </span>
               <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
-                {formatDurationMs(record.durationMs)}
+                {formatHistoryDuration(computedStats?.durationMs)}
               </span>
             </div>
             <div>
               <span className="w3d-muted text-slate-500 dark:text-slate-400">Avg Speed: </span>
               <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
-                {formatSpeed(record.averageSpeedMps, unit)}
+                {formatHistorySpeed(computedStats?.averageSpeedMps, unit)}
               </span>
             </div>
-            {record.maxSpeedMps !== null && (
-              <div>
-                <span className="w3d-muted text-slate-500 dark:text-slate-400">Max Speed: </span>
-                <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
-                  {formatSpeed(record.maxSpeedMps, unit)}
-                </span>
-              </div>
-            )}
+            <div>
+              <span className="w3d-muted text-slate-500 dark:text-slate-400">Max Speed: </span>
+              <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                {formatHistorySpeed(computedStats?.maxSpeedMps, unit)}
+              </span>
+            </div>
             <div>
               <span className="w3d-muted text-slate-500 dark:text-slate-400">GPS Samples: </span>
               <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
-                {record.sampleCount}
+                {computedStats?.validSampleCount ?? 0}
+                {(computedStats?.excludedSampleCount ?? 0) > 0
+                  ? ` valid (${computedStats?.excludedSampleCount} filtered)`
+                  : ''}
+              </span>
+            </div>
+          </div>
+
+          {/* Start / Finish Location Coordinates */}
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+            <div>
+              <span className="w3d-muted text-slate-500 dark:text-slate-400">Start: </span>
+              <span
+                className="font-mono tabular-nums text-slate-800 dark:text-slate-200"
+                data-testid="group-ride-history-start-coord"
+              >
+                {formatCoordinateLabel(startCoord)}
+              </span>
+            </div>
+            <div>
+              <span className="w3d-muted text-slate-500 dark:text-slate-400">Finish: </span>
+              <span
+                className="font-mono tabular-nums text-slate-800 dark:text-slate-200"
+                data-testid="group-ride-history-finish-coord"
+              >
+                {formatCoordinateLabel(finishCoord)}
               </span>
             </div>
           </div>
@@ -490,11 +639,7 @@ export const GroupRideHistoryDetailsScreen: React.FC<
           ) : (
             <div className="w3d-card px-3.5 py-2 rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
               <Info className="w3d-accent-icon w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-              <span className="w3d-muted">
-                {hasPlayableRoute
-                  ? 'Private device Group Ride history. Tap the route to inspect timestamps or replay below.'
-                  : 'No GPS track points were captured for this ride.'}
-              </span>
+              <span className="w3d-muted">{mapInfoMessage}</span>
             </div>
           )}
         </div>
@@ -522,7 +667,7 @@ export const GroupRideHistoryDetailsScreen: React.FC<
       <ConfirmDialog
         open={confirmDeleteOpen}
         title="Delete local Group Ride record?"
-        description={`Remove "${record.name}" and its ${record.sampleCount} local GPS points from this device? This does not affect solo Journey History.`}
+        description={`Remove "${record.name}" and its ${samples.length} local GPS points from this device? This does not affect solo Journey History.`}
         confirmLabel="Delete Local Record"
         destructive
         onCancel={() => setConfirmDeleteOpen(false)}
