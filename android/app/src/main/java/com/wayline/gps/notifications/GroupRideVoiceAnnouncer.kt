@@ -26,9 +26,14 @@ import java.util.UUID
  *   `markRideEnded(rideId)` (verified terminal ride lifecycle).
  * - Explicit audio-focus state machine that checks `requestAudioFocus()` return values,
  *   delivers focus callbacks on `mainHandler`, preserves queued `SOS`/`Help` across
- *   transient interruptions, handles `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK` non-destructively,
- *   and avoids interrupting active chat voice note recording.
- * - Recoverable TTS initialization with `engineGeneration` guard and bounded retry backoff.
+ *   transient interruptions, applies real per-utterance TTS volume ducking via
+ *   `KEY_PARAM_VOLUME` during `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK` (restoring `1.0f` on
+ *   `AUDIOFOCUS_GAIN`), and avoids interrupting active chat voice note recording.
+ *   Note: Android `TextToSpeech` applies `KEY_PARAM_VOLUME` per utterance and cannot
+ *   mutate the gain of an already-submitted utterance without stopping/restarting it.
+ * - Recoverable TTS initialization with `engineGeneration` guard, bounded retry backoff
+ *   (`5s`/`15s`/`30s`), and in-process `mainHandler` retry scheduling for eligible
+ *   non-expired `SOS`/`Help` announcements (no extra foreground service).
  * - Never initializes TTS when voice announcements are disabled.
  * - Never speaks coordinates or unnecessary personal information.
  */
@@ -100,11 +105,14 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
     private var unavailableReason: String? = null
     private var initFailureCount = 0
     private var nextInitRetryAtMs = 0L
+    private var scheduledInitRetryRunnable: Runnable? = null
 
     private var focusRequest: AudioFocusRequest? = null
     private var audioFocusState: AudioFocusState = AudioFocusState.NONE
+    private var lastUtteranceVolume: Float = NORMAL_TTS_VOLUME
 
     private val eventStates = LinkedHashMap<String, EventRecord>()
+    private val initRecoveryAttemptsByEventId = mutableMapOf<String, Int>()
     private val queue = mutableListOf<QueuedSpeech>()
     private var activeSpeech: QueuedSpeech? = null
 
@@ -142,6 +150,7 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
 
         if (!enabled) {
             mainHandler.post {
+                cancelScheduledInitRetry()
                 stopInternal(reason = "master_disabled", markEventsCancelled = false)
                 shutdownTtsInternal(resetBackoff = false)
             }
@@ -159,6 +168,7 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                     if ((isAlert && !alertsEnabled) || (!isAlert && !statusEnabled)) {
                         iterator.remove()
                         removePendingEventStateLocked(item.eventId)
+                        initRecoveryAttemptsByEventId.remove(item.eventId)
                         removed.add(item)
                     }
                 }
@@ -168,6 +178,9 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                     if ((isAlert && !alertsEnabled) || (!isAlert && !statusEnabled)) {
                         shouldStopActive = true
                     }
+                }
+                if (queue.isEmpty()) {
+                    cancelScheduledInitRetryLocked()
                 }
             }
             removed.forEach { it.onComplete?.invoke(false, "category_disabled") }
@@ -213,11 +226,15 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                     if (item.rideId == rideId) {
                         iterator.remove()
                         removePendingEventStateLocked(item.eventId)
+                        initRecoveryAttemptsByEventId.remove(item.eventId)
                         removed.add(item)
                     }
                 }
                 if (activeSpeech?.rideId == rideId) {
                     shouldStopActive = true
+                }
+                if (queue.isEmpty()) {
+                    cancelScheduledInitRetryLocked()
                 }
             }
             removed.forEach { it.onComplete?.invoke(false, "cancelled") }
@@ -245,11 +262,15 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                     if (item.rideId == rideId) {
                         iterator.remove()
                         setEventStateLocked(item.eventId, EventState.CANCELLED, System.currentTimeMillis(), keepAttempts = true)
+                        initRecoveryAttemptsByEventId.remove(item.eventId)
                         removed.add(item)
                     }
                 }
                 if (activeSpeech?.rideId == rideId) {
                     shouldStopActive = true
+                }
+                if (queue.isEmpty()) {
+                    cancelScheduledInitRetryLocked()
                 }
             }
             removed.forEach { it.onComplete?.invoke(false, "ride_ended") }
@@ -287,8 +308,12 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                         removed.add(item)
                     }
                 }
+                initRecoveryAttemptsByEventId.remove(safeEventId)
                 if (activeSpeech?.eventId == safeEventId) {
                     shouldStopActive = true
+                }
+                if (queue.isEmpty()) {
+                    cancelScheduledInitRetryLocked()
                 }
             }
             removed.forEach { it.onComplete?.invoke(false, "cancelled") }
@@ -311,6 +336,8 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                 .remove(KEY_ENDED_RIDES)
                 .apply()
             eventStates.clear()
+            initRecoveryAttemptsByEventId.clear()
+            cancelScheduledInitRetryLocked()
         }
         mainHandler.post {
             stopInternal(reason = "cancelled", markEventsCancelled = false)
@@ -541,17 +568,28 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
         if (!ensureTtsInitialized()) {
             val nowMs = System.currentTimeMillis()
             val reason = synchronized(lock) { unavailableReason ?: "tts_unavailable" }
-            val failed = synchronized(lock) {
-                val snapshot = queue.toList()
+            val dropped = synchronized(lock) {
+                val (retained, rejected) = retainRecoverableHighPriorityLocked(
+                    nowMs = nowMs,
+                    settings = getSettings(),
+                    incrementAttempt = false,
+                )
                 queue.clear()
-                snapshot.forEach { item ->
+                queue.addAll(retained)
+                rejected.forEach { item ->
                     if (item.eventId.isNotEmpty()) {
                         setEventStateLocked(item.eventId, EventState.FAILED, nowMs, keepAttempts = true)
+                        initRecoveryAttemptsByEventId.remove(item.eventId)
                     }
                 }
-                snapshot
+                if (queue.isNotEmpty()) {
+                    scheduleInitRetryLocked(nowMs)
+                } else {
+                    cancelScheduledInitRetryLocked()
+                }
+                rejected
             }
-            failed.forEach { it.onComplete?.invoke(false, reason) }
+            dropped.forEach { it.onComplete?.invoke(false, reason) }
             return
         }
 
@@ -684,13 +722,15 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
             unavailableReason = null
             initFailureCount = 0
             nextInitRetryAtMs = 0L
+            cancelScheduledInitRetryLocked()
         }
         drainQueueInternal()
     }
 
     private fun handleInitFailure(gen: Long, reason: String, engineToRelease: TextToSpeech?) {
         val nowMs = System.currentTimeMillis()
-        val failed: List<QueuedSpeech>
+        val settings = getSettings()
+        val dropped: List<QueuedSpeech>
         synchronized(lock) {
             if (gen != engineGeneration) {
                 shutdownEngineQuietly(engineToRelease)
@@ -703,17 +743,188 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
             initFailureCount += 1
             val backoffIndex = (initFailureCount - 1).coerceIn(0, INIT_RETRY_BACKOFF_MS.lastIndex)
             nextInitRetryAtMs = nowMs + INIT_RETRY_BACKOFF_MS[backoffIndex]
-            failed = queue.toList()
+
+            val (retained, rejected) = retainRecoverableHighPriorityLocked(
+                nowMs = nowMs,
+                settings = settings,
+                incrementAttempt = true,
+            )
             queue.clear()
-            failed.forEach { item ->
+            queue.addAll(retained)
+            rejected.forEach { item ->
                 if (item.eventId.isNotEmpty()) {
                     setEventStateLocked(item.eventId, EventState.FAILED, nowMs, keepAttempts = true)
+                    initRecoveryAttemptsByEventId.remove(item.eventId)
                 }
             }
+            if (queue.isNotEmpty()) {
+                scheduleInitRetryLocked(nowMs)
+            } else {
+                cancelScheduledInitRetryLocked()
+            }
+            dropped = rejected
         }
         shutdownEngineQuietly(engineToRelease)
         abandonAudioFocus()
-        failed.forEach { it.onComplete?.invoke(false, reason) }
+        dropped.forEach { it.onComplete?.invoke(false, reason) }
+    }
+
+    /**
+     * Retains only eligible non-expired SOS/Help announcements across TTS initialization
+     * failures while dropping low-priority, expired, disabled, ended-ride, cancelled,
+     * completed, or retry-exhausted items. Retained items remain in `EventState.QUEUED`
+     * so duplicate FCM/WebView deliveries cannot double-speak.
+     */
+    private fun retainRecoverableHighPriorityLocked(
+        nowMs: Long,
+        settings: VoiceSettings,
+        incrementAttempt: Boolean,
+    ): Pair<List<QueuedSpeech>, List<QueuedSpeech>> {
+        if (!settings.enabled) {
+            return emptyList<QueuedSpeech>() to queue.toList()
+        }
+        val retained = mutableListOf<QueuedSpeech>()
+        val rejected = mutableListOf<QueuedSpeech>()
+        for (item in queue) {
+            val state = eventStates[item.eventId]?.state
+            val previousAttempts = initRecoveryAttemptsByEventId[item.eventId] ?: 0
+            val nextAttempts = if (incrementAttempt && item.eventId.isNotEmpty()) {
+                previousAttempts + 1
+            } else {
+                previousAttempts
+            }
+            val eligible =
+                item.priority >= PRIORITY_HELP &&
+                    isAllowedBySettings(item.kind, settings) &&
+                    nowMs <= item.expiresAtMs &&
+                    (item.rideId.isEmpty() || !isRideEndedLocked(item.rideId)) &&
+                    state != EventState.CANCELLED &&
+                    state != EventState.COMPLETED &&
+                    nextAttempts <= MAX_INIT_RECOVERY_ATTEMPTS
+
+            if (eligible) {
+                if (item.eventId.isNotEmpty()) {
+                    initRecoveryAttemptsByEventId[item.eventId] = nextAttempts
+                    setEventStateLocked(item.eventId, EventState.QUEUED, nowMs, keepAttempts = true)
+                }
+                retained.add(item)
+            } else {
+                rejected.add(item)
+            }
+        }
+        retained.sortWith(compareByDescending<QueuedSpeech> { it.priority }.thenBy { it.createdAtMs })
+        return retained to rejected
+    }
+
+    private fun scheduleInitRetryLocked(nowMs: Long) {
+        if (!prefs.getBoolean(KEY_ENABLED, false) || queue.isEmpty()) {
+            cancelScheduledInitRetryLocked()
+            return
+        }
+        val latestExpiryMs = queue.maxOfOrNull { it.expiresAtMs } ?: return
+        val delayMs = (nextInitRetryAtMs - nowMs).coerceAtLeast(MIN_INIT_RETRY_DELAY_MS)
+        if (nowMs + delayMs > latestExpiryMs) {
+            // Every pending item will have expired before the retry backoff completes.
+            val expired = queue.toList()
+            queue.clear()
+            expired.forEach { item ->
+                if (item.eventId.isNotEmpty()) {
+                    setEventStateLocked(item.eventId, EventState.CANCELLED, nowMs, keepAttempts = true)
+                    initRecoveryAttemptsByEventId.remove(item.eventId)
+                }
+            }
+            cancelScheduledInitRetryLocked()
+            mainHandler.post {
+                expired.forEach { it.onComplete?.invoke(false, "stale_event") }
+            }
+            return
+        }
+        if (scheduledInitRetryRunnable != null) {
+            return
+        }
+        val runnable = Runnable {
+            runScheduledInitRetry()
+        }
+        scheduledInitRetryRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun cancelScheduledInitRetry() {
+        synchronized(lock) {
+            cancelScheduledInitRetryLocked()
+        }
+    }
+
+    private fun cancelScheduledInitRetryLocked() {
+        val existing = scheduledInitRetryRunnable ?: return
+        scheduledInitRetryRunnable = null
+        mainHandler.removeCallbacks(existing)
+    }
+
+    private fun runScheduledInitRetry() {
+        val nowMs = System.currentTimeMillis()
+        val settings = getSettings()
+        val dropped = mutableListOf<Pair<QueuedSpeech, String>>()
+        val shouldAttemptInit: Boolean
+
+        synchronized(lock) {
+            scheduledInitRetryRunnable = null
+            if (!settings.enabled) {
+                val snapshot = queue.toList()
+                queue.clear()
+                snapshot.forEach {
+                    removePendingEventStateLocked(it.eventId)
+                    initRecoveryAttemptsByEventId.remove(it.eventId)
+                    dropped.add(it to "master_disabled")
+                }
+                shouldAttemptInit = false
+            } else {
+                val iterator = queue.iterator()
+                while (iterator.hasNext()) {
+                    val item = iterator.next()
+                    val state = eventStates[item.eventId]?.state
+                    when {
+                        !isAllowedBySettings(item.kind, settings) -> {
+                            iterator.remove()
+                            removePendingEventStateLocked(item.eventId)
+                            initRecoveryAttemptsByEventId.remove(item.eventId)
+                            dropped.add(item to "category_disabled")
+                        }
+                        nowMs > item.expiresAtMs -> {
+                            iterator.remove()
+                            setEventStateLocked(item.eventId, EventState.CANCELLED, nowMs, keepAttempts = true)
+                            initRecoveryAttemptsByEventId.remove(item.eventId)
+                            dropped.add(item to "stale_event")
+                        }
+                        item.rideId.isNotEmpty() && isRideEndedLocked(item.rideId) -> {
+                            iterator.remove()
+                            setEventStateLocked(item.eventId, EventState.CANCELLED, nowMs, keepAttempts = true)
+                            initRecoveryAttemptsByEventId.remove(item.eventId)
+                            dropped.add(item to "ride_ended")
+                        }
+                        state == EventState.CANCELLED || state == EventState.COMPLETED -> {
+                            iterator.remove()
+                            initRecoveryAttemptsByEventId.remove(item.eventId)
+                        }
+                    }
+                }
+                shouldAttemptInit = queue.isNotEmpty()
+            }
+        }
+
+        dropped.forEach { (item, reason) -> item.onComplete?.invoke(false, reason) }
+
+        if (!shouldAttemptInit) return
+
+        if (ensureTtsInitialized()) {
+            drainQueueInternal()
+        } else {
+            synchronized(lock) {
+                if (queue.isNotEmpty()) {
+                    scheduleInitRetryLocked(System.currentTimeMillis())
+                }
+            }
+        }
     }
 
     private fun drainQueueInternal() {
@@ -822,8 +1033,14 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
             }
         }
 
+        val utteranceVolume = synchronized(lock) {
+            resolveUtteranceVolume(next.priority, focusOutcome).also {
+                lastUtteranceVolume = it
+            }
+        }
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, next.utteranceId)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, utteranceVolume)
         }
 
         val speakResult = try {
@@ -842,11 +1059,15 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
             AudioManager.AUDIOFOCUS_GAIN -> {
                 synchronized(lock) {
                     audioFocusState = AudioFocusState.GRANTED
+                    lastUtteranceVolume = NORMAL_TTS_VOLUME
                 }
                 drainQueueInternal()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                // Intentional non-destructive policy: keep active speech and queued alerts intact.
+                // Real per-utterance ducking policy: upcoming utterances reduce KEY_PARAM_VOLUME
+                // while DUCKED and restore 1.0f on AUDIOFOCUS_GAIN. Active utterances are not
+                // stopped/restarted because Android TTS cannot mutate gain mid-utterance safely.
+                // SOS and Help retain higher audibility (0.7f) and are never cleared.
                 synchronized(lock) {
                     if (audioFocusState == AudioFocusState.GRANTED || audioFocusState == AudioFocusState.NONE) {
                         audioFocusState = AudioFocusState.DUCKED
@@ -906,6 +1127,7 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
             if (utteranceId != null && current.utteranceId != utteranceId) return
             activeSpeech = null
             if (current.eventId.isNotEmpty()) {
+                initRecoveryAttemptsByEventId.remove(current.eventId)
                 if (spoken) {
                     setEventStateLocked(current.eventId, EventState.COMPLETED, nowMs, keepAttempts = true)
                     persistCompletedDedupLocked(nowMs)
@@ -972,6 +1194,7 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
             }
             pending.forEach { item ->
                 if (item.eventId.isNotEmpty()) {
+                    initRecoveryAttemptsByEventId.remove(item.eventId)
                     if (reason == "master_disabled" || reason == "shutdown") {
                         removePendingEventStateLocked(item.eventId)
                     } else {
@@ -979,6 +1202,10 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                     }
                 }
             }
+            if (oldActive != null && oldActive.eventId.isNotEmpty()) {
+                initRecoveryAttemptsByEventId.remove(oldActive.eventId)
+            }
+            cancelScheduledInitRetryLocked()
             oldActive to pending
         }
         try {
@@ -993,6 +1220,7 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
 
     private fun shutdownTtsInternal(resetBackoff: Boolean) {
         val engine = synchronized(lock) {
+            cancelScheduledInitRetryLocked()
             engineGeneration += 1
             val old = tts
             tts = null
@@ -1249,6 +1477,12 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
         private const val MAX_FUTURE_SKEW_MS = 30_000L
         private const val MAX_PLAYBACK_ATTEMPTS = 2
         private const val RETRY_COOLDOWN_MS = 1_000L
+        private const val MAX_INIT_RECOVERY_ATTEMPTS = 6
+        private const val MIN_INIT_RETRY_DELAY_MS = 1_000L
+
+        private const val NORMAL_TTS_VOLUME = 1.0f
+        private const val DUCKED_TTS_VOLUME = 0.25f
+        private const val EMERGENCY_DUCKED_TTS_VOLUME = 0.7f
 
         private val INIT_RETRY_BACKOFF_MS = longArrayOf(5_000L, 15_000L, 30_000L)
 
@@ -1256,6 +1490,11 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
         private const val PRIORITY_HELP = 3
         private const val PRIORITY_ALERT = 2
         private const val PRIORITY_STATUS = 1
+
+        private fun resolveUtteranceVolume(priority: Int, focusState: AudioFocusState): Float {
+            if (focusState != AudioFocusState.DUCKED) return NORMAL_TTS_VOLUME
+            return if (priority >= PRIORITY_HELP) EMERGENCY_DUCKED_TTS_VOLUME else DUCKED_TTS_VOLUME
+        }
 
         private val COORDINATE_PAIR_REGEX = Regex("(-?\\d{1,3}\\.\\d{2,})\\s*[,;/]\\s*(-?\\d{1,3}\\.\\d{2,})")
         private val LONG_DECIMAL_REGEX = Regex("-?\\d{1,3}\\.\\d{4,}")

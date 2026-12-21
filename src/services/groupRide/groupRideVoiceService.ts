@@ -167,25 +167,28 @@ function createPlatformSpeakerPort(): GroupRideVoiceSpeakerPort {
       });
     },
 
-    onCancelRideSpeech(rideId: string): void {
-      if (!isNativeAndroid()) return;
+    onCancelRideSpeech(rideId: string): boolean {
+      if (!isNativeAndroid()) return false;
       void WaylineVoiceAnnouncementsNative.cancelRideSpeech({ rideId }).catch(() => {
         // Best-effort in-memory cancellation (never blacklists active rides).
       });
+      return true;
     },
 
-    onMarkRideEnded(rideId: string): void {
-      if (!isNativeAndroid()) return;
+    onMarkRideEnded(rideId: string): boolean {
+      if (!isNativeAndroid()) return false;
       void WaylineVoiceAnnouncementsNative.markRideEnded({ rideId }).catch(() => {
         // Best-effort terminal ride persistence.
       });
+      return true;
     },
 
-    onCancelEvent(eventId: string): void {
-      if (!isNativeAndroid()) return;
+    onCancelEvent(eventId: string): boolean {
+      if (!isNativeAndroid()) return false;
       void WaylineVoiceAnnouncementsNative.cancelEvent({ eventId }).catch(() => {
         // Best-effort removal of resolved/cancelled alert from native queue.
       });
+      return true;
     },
 
     onSignOut(): void {

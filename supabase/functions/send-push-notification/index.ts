@@ -455,7 +455,8 @@ Deno.serve(async (req) => {
       (eventType === "group_ride_update" &&
         (data.groupRideEventType === "ride_started" ||
           data.groupRideEventType === "ride_ended" ||
-          data.groupRideEventType === "ride_cancelled"));
+          data.groupRideEventType === "ride_cancelled" ||
+          data.groupRideEventType === "participant_removed"));
 
     const results = await Promise.all(devices.map(async (device) => {
       const response = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {

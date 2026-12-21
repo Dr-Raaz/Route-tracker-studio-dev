@@ -159,7 +159,11 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
                             createdAtMs = sentAtMs,
                         )
                     }
-                } else if (rideEventType == "ride_ended" || rideEventType == "ride_cancelled") {
+                } else if (
+                    rideEventType == "ride_ended" ||
+                    rideEventType == "ride_cancelled" ||
+                    rideEventType == "participant_removed"
+                ) {
                     announcer.markRideEnded(groupRideId)
                 }
             }

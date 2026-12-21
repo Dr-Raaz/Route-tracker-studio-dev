@@ -158,12 +158,22 @@ export interface GroupRideVoiceSpeakerPort {
   speak(request: GroupRideVoiceSpeakRequest): Promise<void | GroupRideVoiceSpeakerOutcome>;
   stop(): Promise<void>;
   onExternalAnnounced?(eventId: string, rideId: string, createdAtMs: number): void;
-  /** In-memory cancellation when deselecting/switching rides; must NOT blacklist active rides. */
-  onCancelRideSpeech?(rideId: string): void;
-  /** Persists a genuinely ended/cancelled/left/removed ride to block stale post-end events. */
-  onMarkRideEnded?(rideId: string): void;
-  /** Removes a specific resolved/cancelled event from queue/active speech without touching others. */
-  onCancelEvent?(eventId: string): void;
+  /**
+   * In-memory cancellation when deselecting/switching rides; must NOT blacklist active rides.
+   * Return `true` when targeted cancellation (e.g. native Android) already stopped active
+   * speech for this ride so the coordinator does not invoke a global `stop()`.
+   */
+  onCancelRideSpeech?(rideId: string): boolean | void;
+  /**
+   * Persists a genuinely ended/cancelled/left/removed ride to block stale post-end events.
+   * Return `true` when targeted handling already stopped active speech for this ride.
+   */
+  onMarkRideEnded?(rideId: string): boolean | void;
+  /**
+   * Removes a specific resolved/cancelled event from queue/active speech without touching others.
+   * Return `true` when targeted handling already stopped matching active speech.
+   */
+  onCancelEvent?(eventId: string): boolean | void;
   /** Clears voice queue/state on sign-out and disables native background speech. */
   onSignOut?(): void;
   /** @deprecated Legacy alias kept for compatibility; treated as onCancelRideSpeech/onMarkRideEnded fallback. */
@@ -558,20 +568,24 @@ export function createGroupRideVoiceCoordinator(
     }
   }
 
-  function notifyCancelRideSpeech(rideId: string): void {
+  function notifyCancelRideSpeech(rideId: string): boolean {
     if (speaker.onCancelRideSpeech) {
-      speaker.onCancelRideSpeech(rideId);
-    } else {
-      speaker.onClearRide?.(rideId);
+      return speaker.onCancelRideSpeech(rideId) === true;
     }
+    if (speaker.onClearRide) {
+      speaker.onClearRide(rideId);
+    }
+    return false;
   }
 
-  function notifyMarkRideEnded(rideId: string): void {
+  function notifyMarkRideEnded(rideId: string): boolean {
     if (speaker.onMarkRideEnded) {
-      speaker.onMarkRideEnded(rideId);
-    } else {
-      speaker.onClearRide?.(rideId);
+      return speaker.onMarkRideEnded(rideId) === true;
     }
+    if (speaker.onClearRide) {
+      speaker.onClearRide(rideId);
+    }
+    return false;
   }
 
   function cancelForRideSync(rideId: string): boolean {
@@ -879,6 +893,14 @@ export function createGroupRideVoiceCoordinator(
         previousRideId === nextContext.rideId &&
         previousStatus === 'active' &&
         (nextContext.status === 'ended' || nextContext.status === 'cancelled');
+      const currentUserRemovedFromActiveRide =
+        previousRideId !== null &&
+        previousRideId === nextContext.rideId &&
+        previousStatus === 'active' &&
+        nextContext.status === 'active' &&
+        Boolean(nextContext.currentUserId) &&
+        nextContext.activeParticipantIds.size > 0 &&
+        !nextContext.activeParticipantIds.has(nextContext.currentUserId!);
       const ridePausedToNonActive =
         previousRideId !== null &&
         previousRideId === nextContext.rideId &&
@@ -887,15 +909,21 @@ export function createGroupRideVoiceCoordinator(
 
       if (previousRideId && (rideChanged || ridePausedToNonActive)) {
         const stoppedActive = cancelForRideSync(previousRideId);
-        notifyCancelRideSpeech(previousRideId);
-        if (stoppedActive) {
+        const handledTargeted = notifyCancelRideSpeech(previousRideId);
+        if (stoppedActive && !handledTargeted) {
           void safeStopSpeaker();
         }
-      } else if (previousRideId && rideReachedTerminal) {
+        if (!isShutDown && queue.length > 0 && !draining && !activeUtterance) {
+          void drainQueue(generation);
+        }
+      } else if (previousRideId && (rideReachedTerminal || currentUserRemovedFromActiveRide)) {
         const stoppedActive = cancelForRideSync(previousRideId);
-        notifyMarkRideEnded(previousRideId);
-        if (stoppedActive) {
+        const handledTargeted = notifyMarkRideEnded(previousRideId);
+        if (stoppedActive && !handledTargeted) {
           void safeStopSpeaker();
+        }
+        if (!isShutDown && queue.length > 0 && !draining && !activeUtterance) {
+          void drainQueue(generation);
         }
       }
 
@@ -1103,7 +1131,10 @@ export function createGroupRideVoiceCoordinator(
       }
 
       if (speaker.onCancelEvent) {
-        speaker.onCancelEvent(eventId);
+        const handledTargeted = speaker.onCancelEvent(eventId) === true;
+        if (stoppedActive && !handledTargeted) {
+          await safeStopSpeaker();
+        }
       } else if (stoppedActive) {
         await safeStopSpeaker();
       }
@@ -1111,17 +1142,23 @@ export function createGroupRideVoiceCoordinator(
 
     async cancelForRide(rideId: string): Promise<void> {
       const stoppedActive = cancelForRideSync(rideId);
-      notifyCancelRideSpeech(rideId);
-      if (stoppedActive) {
+      const handledTargeted = notifyCancelRideSpeech(rideId);
+      if (stoppedActive && !handledTargeted) {
         await safeStopSpeaker();
+      }
+      if (!isShutDown && queue.length > 0 && !draining && !activeUtterance) {
+        void drainQueue(generation);
       }
     },
 
     async markRideEnded(rideId: string): Promise<void> {
       const stoppedActive = cancelForRideSync(rideId);
-      notifyMarkRideEnded(rideId);
-      if (stoppedActive) {
+      const handledTargeted = notifyMarkRideEnded(rideId);
+      if (stoppedActive && !handledTargeted) {
         await safeStopSpeaker();
+      }
+      if (!isShutDown && queue.length > 0 && !draining && !activeUtterance) {
+        void drainQueue(generation);
       }
     },
 

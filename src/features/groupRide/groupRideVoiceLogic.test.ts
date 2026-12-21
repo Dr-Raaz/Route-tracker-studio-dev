@@ -41,6 +41,7 @@ function createMockSpeaker(opts?: {
   failWith?: Error | null;
   outcomeHandler?: (request: GroupRideVoiceSpeakRequest) => void | GroupRideVoiceSpeakerOutcome | Promise<void | GroupRideVoiceSpeakerOutcome>;
   trackSeparatedRideLifecycle?: boolean;
+  targetedCancelReturnsTrue?: boolean;
 }) {
   const spoken: GroupRideVoiceSpeakRequest[] = [];
   const pending = new Map<string, Deferred<void | GroupRideVoiceSpeakerOutcome>>();
@@ -83,12 +84,15 @@ function createMockSpeaker(opts?: {
       ? {
           onCancelRideSpeech(rideId: string) {
             cancelledRideSpeeches.push(rideId);
+            return opts.targetedCancelReturnsTrue === true;
           },
           onMarkRideEnded(rideId: string) {
             endedRides.push(rideId);
+            return opts.targetedCancelReturnsTrue === true;
           },
           onCancelEvent(eventId: string) {
             cancelledEvents.push(eventId);
+            return opts.targetedCancelReturnsTrue === true;
           },
           onSignOut() {
             signOutCalls += 1;
@@ -1060,4 +1064,246 @@ test('Phase 7: strips 2-decimal coordinate pairs while preserving ordinary rider
   assert.equal(sanitizeSpokenRiderName('Rider 2'), 'Rider 2');
   assert.equal(sanitizeSpokenRiderName('Sam 24.5'), 'Sam 24.5');
   assert.equal(sanitizeSpokenRiderName('Version 99.50, 200.50'), 'Version 99.50, 200.50');
+});
+
+test('Phase 7.1 Fix 1: switching or deselecting rides skips global stop() when targeted native cancellation handles it', async () => {
+  const nowMs = 1_700_000_000_000;
+  const mock = createMockSpeaker({
+    manual: true,
+    trackSeparatedRideLifecycle: true,
+    targetedCancelReturnsTrue: true,
+  });
+  const coordinator = createGroupRideVoiceCoordinator(mock.speaker, { now: () => nowMs });
+  coordinator.updateSettings(ALL_ON);
+  coordinator.setActiveRideContext(ACTIVE_CONTEXT);
+
+  // Start Ride A speech.
+  const rideASpeech = coordinator.announce({
+    eventId: 'alert:ride-1:active-a',
+    rideId: 'ride-1',
+    kind: 'fuel',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+  assert.equal(mock.spoken.length, 1);
+
+  // Switch from Ride A -> Ride B: targeted cancel only, ZERO global stop() calls.
+  coordinator.setActiveRideContext({
+    rideId: 'ride-2',
+    status: 'active',
+    currentUserId: 'me',
+    activeParticipantIds: new Set(['me', 'priya']),
+  });
+  assert.deepEqual(mock.cancelledRideSpeeches, ['ride-1']);
+  assert.deepEqual(mock.endedRides, []);
+  assert.equal(mock.getStopCalls(), 0);
+
+  // Ride B can immediately announce without interference.
+  const rideBSpeech = coordinator.announce({
+    eventId: 'alert:ride-2:active-b',
+    rideId: 'ride-2',
+    kind: 'help',
+    subjectUserId: 'priya',
+    riderName: 'Priya',
+    status: 'active',
+    createdAtMs: nowMs + 100,
+  });
+  assert.equal(mock.spoken.length, 2);
+  assert.equal(mock.spoken[1]?.text, 'Priya needs help.');
+
+  // Deselecting Ride B while speaking still uses targeted cancel only (no global stop).
+  coordinator.setActiveRideContext({
+    rideId: null,
+    status: null,
+    currentUserId: 'me',
+    activeParticipantIds: new Set(),
+  });
+  assert.deepEqual(mock.cancelledRideSpeeches, ['ride-1', 'ride-2']);
+  assert.deepEqual(mock.endedRides, []);
+  assert.equal(mock.getStopCalls(), 0);
+
+  mock.finishFirst();
+  mock.finishFirst();
+  await Promise.all([rideASpeech, rideBSpeech]);
+
+  // Targeted cancelEvent on an active utterance also skips global stop() on native.
+  coordinator.setActiveRideContext(ACTIVE_CONTEXT);
+  const activeAlert = coordinator.announce({
+    eventId: 'alert:ride-1:resolve-active',
+    rideId: 'ride-1',
+    kind: 'sos',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs + 200,
+  });
+  await coordinator.cancelEvent('alert:ride-1:resolve-active');
+  assert.deepEqual(mock.cancelledEvents, ['alert:ride-1:resolve-active']);
+  assert.equal(mock.getStopCalls(), 0);
+  mock.finishFirst();
+  await activeAlert;
+
+  // Browser fallback (targeted cancel returns false) still invokes stop() for active speech.
+  const webMock = createMockSpeaker({
+    manual: true,
+    trackSeparatedRideLifecycle: true,
+    targetedCancelReturnsTrue: false,
+  });
+  const webCoordinator = createGroupRideVoiceCoordinator(webMock.speaker, { now: () => nowMs });
+  webCoordinator.updateSettings(ALL_ON);
+  webCoordinator.setActiveRideContext(ACTIVE_CONTEXT);
+  const webRideA = webCoordinator.announce({
+    eventId: 'alert:ride-1:web-a',
+    rideId: 'ride-1',
+    kind: 'fuel',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+  webCoordinator.setActiveRideContext({
+    rideId: 'ride-2',
+    status: 'active',
+    currentUserId: 'me',
+    activeParticipantIds: new Set(['me', 'priya']),
+  });
+  assert.equal(webMock.getStopCalls(), 1);
+  await webRideA;
+
+  // Master voice OFF still performs genuine global stop() and clears queue.
+  const offMock = createMockSpeaker({
+    manual: true,
+    trackSeparatedRideLifecycle: true,
+    targetedCancelReturnsTrue: true,
+  });
+  const offCoordinator = createGroupRideVoiceCoordinator(offMock.speaker, { now: () => nowMs });
+  offCoordinator.updateSettings(ALL_ON);
+  offCoordinator.setActiveRideContext(ACTIVE_CONTEXT);
+  const activeBeforeOff = offCoordinator.announce({
+    eventId: 'alert:ride-1:before-off',
+    rideId: 'ride-1',
+    kind: 'sos',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+  await offCoordinator.announce({
+    eventId: 'alert:ride-1:queued-before-off',
+    rideId: 'ride-1',
+    kind: 'help',
+    subjectUserId: 'sam',
+    riderName: 'Sam',
+    status: 'active',
+    createdAtMs: nowMs + 50,
+  });
+  offCoordinator.updateSettings({ enabled: false, alertsEnabled: true, statusEnabled: true });
+  assert.equal(offMock.getStopCalls(), 1);
+  assert.equal(offCoordinator.getDebugSnapshot().queueLength, 0);
+  await activeBeforeOff;
+});
+
+test('Phase 7.1 Fix 2: removing another rider drops their queued alerts while keeping ride active; removing current user invalidates only that ride', async () => {
+  const nowMs = 1_700_000_000_000;
+  const mock = createMockSpeaker({
+    manual: true,
+    trackSeparatedRideLifecycle: true,
+    targetedCancelReturnsTrue: true,
+  });
+  const coordinator = createGroupRideVoiceCoordinator(mock.speaker, { now: () => nowMs });
+  coordinator.updateSettings(ALL_ON);
+  coordinator.setActiveRideContext(ACTIVE_CONTEXT);
+
+  // Start speaking Priya's alert, queue Alex's and Sam's alerts behind it.
+  const priyaActive = coordinator.announce({
+    eventId: 'alert:ride-1:priya-active',
+    rideId: 'ride-1',
+    kind: 'sos',
+    subjectUserId: 'priya',
+    riderName: 'Priya',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+  await coordinator.announce({
+    eventId: 'alert:ride-1:alex-queued',
+    rideId: 'ride-1',
+    kind: 'help',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs + 100,
+  });
+  await coordinator.announce({
+    eventId: 'alert:ride-1:sam-queued',
+    rideId: 'ride-1',
+    kind: 'fuel',
+    subjectUserId: 'sam',
+    riderName: 'Sam',
+    status: 'active',
+    createdAtMs: nowMs + 200,
+  });
+  assert.equal(coordinator.getDebugSnapshot().queueLength, 2);
+
+  // Alex leaves / is removed; remaining participants stay active.
+  coordinator.setActiveRideContext({
+    rideId: 'ride-1',
+    status: 'active',
+    currentUserId: 'me',
+    activeParticipantIds: new Set(['me', 'priya', 'sam']),
+  });
+  assert.deepEqual(mock.endedRides, []);
+  assert.equal(coordinator.getDebugSnapshot().queueLength, 1);
+
+  // Stale alert from removed rider Alex is rejected.
+  const staleFromAlex = await coordinator.announce({
+    eventId: 'alert:ride-1:alex-late',
+    rideId: 'ride-1',
+    kind: 'sos',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs + 250,
+  });
+  assert.equal(staleFromAlex.announced, false);
+  assert.equal(staleFromAlex.reason, 'participant_not_active');
+
+  // Finishing Priya's alert plays Sam's alert next (Alex skipped).
+  mock.finishFirst();
+  await priyaActive;
+  await Promise.resolve();
+  assert.equal(mock.spoken.length, 2);
+  assert.equal(mock.spoken[1]?.text, 'Sam needs fuel.');
+  mock.finishFirst();
+
+  // Now current user ('me') is removed from ride-1 while ride-1 stays active server-side.
+  coordinator.setActiveRideContext({
+    rideId: 'ride-1',
+    status: 'active',
+    currentUserId: 'me',
+    activeParticipantIds: new Set(['priya', 'sam']),
+  });
+  assert.deepEqual(mock.endedRides, ['ride-1']);
+  assert.equal(mock.getStopCalls(), 0);
+
+  // Switching to unrelated ride-2 continues working normally.
+  coordinator.setActiveRideContext({
+    rideId: 'ride-2',
+    status: 'active',
+    currentUserId: 'me',
+    activeParticipantIds: new Set(['me', 'sam']),
+  });
+  const ride2Alert = coordinator.announce({
+    eventId: 'alert:ride-2:ok',
+    rideId: 'ride-2',
+    kind: 'break',
+    subjectUserId: 'sam',
+    riderName: 'Sam',
+    status: 'active',
+    createdAtMs: nowMs + 300,
+  });
+  mock.finishFirst();
+  const ride2Result = await ride2Alert;
+  assert.equal(ride2Result.announced, true);
 });
