@@ -213,8 +213,15 @@ begin
 end;
 $$;
 select is(
-  (select status || ':' || alert_kind || ':' || (latitude is null)::text from public.group_ride_alerts where id = (select fuel_id from gr_alert_ctx)),
-  'active:fuel:true',
+  (
+    select (item->>'status')
+      || ':' || (item->>'alert_kind')
+      || ':' || (item->'latitude' = 'null'::jsonb)::text
+      || ':' || (item->'longitude' = 'null'::jsonb)::text
+    from jsonb_array_elements(public.list_group_ride_alerts('95000000-0000-4000-8000-000000000001')) as item
+    where (item->>'id')::uuid = (select fuel_id from gr_alert_ctx)
+  ),
+  'active:fuel:true:true',
   '15: fuel alert succeeds without GPS coordinates'
 );
 
@@ -261,9 +268,17 @@ begin
 end;
 $$;
 select ok(
-  (select latitude is null and longitude is null and location_captured_at is null
-   from public.group_ride_alerts
-   where id = (select break_id from gr_alert_ctx)),
+  coalesce(
+    (
+      select (item->'latitude' = 'null'::jsonb)
+        and (item->'longitude' = 'null'::jsonb)
+        and (item->'accuracy_m' = 'null'::jsonb)
+        and (item->'location_captured_at' = 'null'::jsonb)
+      from jsonb_array_elements(public.list_group_ride_alerts('95000000-0000-4000-8000-000000000001')) as item
+      where (item->>'id')::uuid = (select break_id from gr_alert_ctx)
+    ),
+    false
+  ),
   '18: stale coordinates are stripped without failing alert submission'
 );
 
@@ -285,9 +300,18 @@ begin
 end;
 $$;
 select ok(
-  (select latitude = 37.7749 and longitude = -122.4194 and accuracy_m = 6.5 and location_captured_at is not null
-   from public.group_ride_alerts
-   where id = (select help_id from gr_alert_ctx)),
+  coalesce(
+    (
+      select (item->>'latitude')::double precision = 37.7749
+        and (item->>'longitude')::double precision = -122.4194
+        and (item->>'accuracy_m')::double precision = 6.5
+        and (item->>'location_captured_at') is not null
+        and (item->'location_captured_at' <> 'null'::jsonb)
+      from jsonb_array_elements(public.list_group_ride_alerts('95000000-0000-4000-8000-000000000001')) as item
+      where (item->>'id')::uuid = (select help_id from gr_alert_ctx)
+    ),
+    false
+  ),
   '19: fresh valid coordinates are attached to help alert'
 );
 
@@ -309,7 +333,11 @@ begin
 end;
 $$;
 select is(
-  (select alert_kind || ':' || status from public.group_ride_alerts where id = (select sos_id from gr_alert_ctx)),
+  (
+    select (item->>'alert_kind') || ':' || (item->>'status')
+    from jsonb_array_elements(public.list_group_ride_alerts('95000000-0000-4000-8000-000000000001')) as item
+    where (item->>'id')::uuid = (select sos_id from gr_alert_ctx)
+  ),
   'sos:active',
   '20: SOS alert is persisted as active'
 );
