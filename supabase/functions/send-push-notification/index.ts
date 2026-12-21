@@ -30,6 +30,48 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
+const MAX_SENDER_NAME_LENGTH = 40;
+const CONTROL_CHARS_REGEX = /[\u0000-\u001F\u007F]/g;
+const URL_REGEX = /\bhttps?:\/\/\S+/gi;
+const EMAIL_REGEX = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+const COORDINATE_PAIR_REGEX = /(-?\d{1,3}\.\d{2,})\s*[,;/]\s*(-?\d{1,3}\.\d{2,})/g;
+const LONG_DECIMAL_REGEX = /-?\d{1,3}\.\d{4,}/g;
+const PHONE_NUMBER_REGEX = /(?<!\d)\+?\d[\d\s().-]{6,}\d(?!\d)/g;
+
+function isLikelyCoordinatePair(firstRaw: string, secondRaw: string): boolean {
+  const first = Number(firstRaw);
+  const second = Number(secondRaw);
+  if (!Number.isFinite(first) || !Number.isFinite(second)) return false;
+  const latLon = Math.abs(first) <= 90 && Math.abs(second) <= 180;
+  const lonLat = Math.abs(second) <= 90 && Math.abs(first) <= 180;
+  return latLon || lonLat;
+}
+
+function sanitizePushSenderName(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  let cleaned = raw
+    .replace(CONTROL_CHARS_REGEX, " ")
+    .replace(URL_REGEX, "")
+    .replace(EMAIL_REGEX, "")
+    .replace(COORDINATE_PAIR_REGEX, (match, a: string, b: string) =>
+      isLikelyCoordinatePair(a, b) ? "" : match
+    )
+    .replace(LONG_DECIMAL_REGEX, "")
+    .replace(PHONE_NUMBER_REGEX, (match) => {
+      const digitCount = match.replace(/\D/g, "").length;
+      return digitCount >= 7 ? "" : match;
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.startsWith("@")) {
+    cleaned = cleaned.slice(1).trim();
+  }
+  if (!cleaned) return "";
+  return cleaned.length > MAX_SENDER_NAME_LENGTH
+    ? cleaned.slice(0, MAX_SENDER_NAME_LENGTH).trim()
+    : cleaned;
+}
+
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
@@ -106,6 +148,8 @@ Deno.serve(async (req) => {
     resolvedMetadataName ||
     "ChaTrack";
 
+  let payloadSenderName = senderName;
+  let payloadNameSource = nameSource;
   let recipientIds: string[] = [];
   let eventId: string | null = null;
   let eventType: string | null = null;
@@ -314,25 +358,40 @@ Deno.serve(async (req) => {
     eventId = alertRow.id;
     eventType = "group_ride_alert";
 
+    // Match foreground Realtime sender identity (`public.profiles` display_name, then
+    // username, then 'Rider'), sanitized and length-limited without trusting client input.
+    const alertProfileDisplayName = sanitizePushSenderName(senderProfile?.display_name);
+    const alertProfileUsername = sanitizePushSenderName(senderProfile?.username);
+    const alertSenderName =
+      alertProfileDisplayName ||
+      alertProfileUsername ||
+      "Rider";
+    payloadSenderName = alertSenderName;
+    payloadNameSource = alertProfileDisplayName
+      ? "profile.display_name"
+      : alertProfileUsername
+        ? "profile.username"
+        : "fallback";
+
     switch (alertRow.alert_kind) {
       case "fuel":
         title = `Fuel Stop Needed · ${ride.name}`;
-        body = `${senderName} needs a fuel stop.`;
+        body = `${alertSenderName} needs a fuel stop.`;
         androidChannelId = "wayline_group_ride_alerts";
         break;
       case "break":
         title = `Break Requested · ${ride.name}`;
-        body = `${senderName} requested a rest break.`;
+        body = `${alertSenderName} requested a rest break.`;
         androidChannelId = "wayline_group_ride_alerts";
         break;
       case "help":
         title = `Help Requested · ${ride.name}`;
-        body = `${senderName} needs assistance in ${ride.name}.`;
+        body = `${alertSenderName} needs assistance in ${ride.name}.`;
         androidChannelId = "wayline_group_ride_alerts";
         break;
       case "sos":
         title = `SOS EMERGENCY · ${ride.name}`;
-        body = `${senderName} triggered an SOS alert in ${ride.name}. Tap to open the ride map.`;
+        body = `${alertSenderName} triggered an SOS alert in ${ride.name}. Tap to open the ride map.`;
         androidChannelId = "wayline_group_ride_sos";
         break;
       default:
@@ -345,6 +404,7 @@ Deno.serve(async (req) => {
       groupRideAlertId: alertRow.id,
       groupRideAlertKind: alertRow.alert_kind,
       channelId: androidChannelId,
+      senderName: alertSenderName,
     };
   } else {
     return json({ error: "Unsupported notification event" }, 400);
@@ -371,7 +431,7 @@ Deno.serve(async (req) => {
     }
   }
 
-  data = { ...data, senderName };
+  data = { ...data, senderName: payloadSenderName };
 
   // Temporary diagnostics: never log message text, auth tokens, device tokens, or user IDs.
   console.info("[push-diagnostic] sender name resolved", {
@@ -380,7 +440,7 @@ Deno.serve(async (req) => {
     profileFound: Boolean(senderProfile),
     profileLookupSucceeded: !senderProfileError,
     authMetadataLookupSucceeded: !authUserError,
-    nameSource,
+    nameSource: payloadNameSource,
     resolvedTitle: title,
   });
 
@@ -473,7 +533,7 @@ Deno.serve(async (req) => {
             ...(isDataOnlyAndroid
               ? {}
               : { notification: { title, body } }),
-            data: { ...data, senderName, title, body },
+            data: { ...data, senderName: payloadSenderName, title, body },
             android: {
               priority: "HIGH",
               ...(isDataOnlyAndroid
