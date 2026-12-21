@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertOctagon,
   ArrowLeft,
+  Bell,
   ChevronDown,
   ChevronUp,
   Coffee,
@@ -32,6 +33,7 @@ import {
   type SmoothMarkerFrame,
 } from '../../utils/markerMotion';
 import type {
+  GroupRideAlertItem,
   GroupRideAlertKind,
   GroupRideParticipant,
   GroupRideSession,
@@ -47,6 +49,10 @@ import {
   formatSpeedKmh,
   type GroupRideParticipantLocation,
 } from './groupRideLiveLocationLogic';
+import {
+  GroupRideAlertBannerStack,
+  GroupRideAlertsHistoryPanel,
+} from './GroupRideAlertsPanel';
 import type { GroupRideLiveSyncStatus } from '../../hooks/useGroupRideLiveLocations';
 import { GroupRideTransportIcon } from './GroupRideTransportIcon';
 import {
@@ -70,6 +76,26 @@ interface GroupRideMapScreenProps {
   liveSyncError?: string | null;
   liveNowMs?: number;
   onRefreshLiveLocations?: () => void;
+  alerts?: readonly GroupRideAlertItem[];
+  dismissedAlertIds?: ReadonlySet<string>;
+  focusedAlertId?: string | null;
+  alertsNowMs?: number;
+  alertSendingKind?: GroupRideAlertKind | null;
+  acknowledgingAlertIds?: ReadonlySet<string>;
+  resolvingAlertIds?: ReadonlySet<string>;
+  alertError?: string | null;
+  alertErrorKind?: GroupRideAlertKind | null;
+  alertFeedback?: string | null;
+  alertSyncError?: string | null;
+  isLoadingAlerts?: boolean;
+  onSendAlert?: (kind: GroupRideAlertKind) => Promise<{ ok: boolean; error?: string }> | void;
+  onRetryAlertSend?: () => Promise<{ ok: boolean; error?: string } | null> | void;
+  onRefreshAlerts?: () => void;
+  onAcknowledgeAlert?: (alertId: string) => Promise<{ ok: boolean; error?: string }> | void;
+  onResolveSosAlert?: (alertId: string) => Promise<{ ok: boolean; error?: string }> | void;
+  onDismissAlertBanner?: (alertId: string) => void;
+  onClearAlertFeedback?: () => void;
+  onClearAlertError?: () => void;
   onRequestLocationPermission?: () => void;
   onRetryRecording?: () => void;
   onBack: () => void;
@@ -91,35 +117,40 @@ const ALERT_OPTIONS: Array<{
   kind: GroupRideAlertKind;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  notice: string;
+  buttonClass: string;
 }> = [
   {
     kind: 'fuel',
     label: 'Fuel',
     icon: Fuel,
-    notice: 'Fuel stop alerts activate once live convoy alert broadcasting connects in Phase 5.',
+    buttonClass:
+      'w3d-btn-secondary bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 dark:hover:bg-sky-950 text-sky-900 dark:text-sky-100 border border-sky-200/90 dark:border-sky-800/80',
   },
   {
     kind: 'break',
     label: 'Break',
     icon: Coffee,
-    notice: 'Rest break alerts activate once live convoy alert broadcasting connects in Phase 5.',
+    buttonClass:
+      'w3d-btn-secondary bg-teal-50 hover:bg-teal-100 dark:bg-teal-950/60 dark:hover:bg-teal-950 text-teal-900 dark:text-teal-100 border border-teal-200/90 dark:border-teal-800/80',
   },
   {
     kind: 'help',
     label: 'Help',
     icon: HelpCircle,
-    notice: 'Assistance alerts activate once live convoy alert broadcasting connects in Phase 5.',
+    buttonClass:
+      'w3d-btn-secondary bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/80 dark:hover:bg-amber-900 text-amber-950 dark:text-amber-100 border border-amber-300/90 dark:border-amber-700',
   },
   {
     kind: 'sos',
     label: 'SOS',
     icon: AlertOctagon,
-    notice: 'SOS alert escalation activates in Phase 5. No emergency alert has been dispatched.',
+    buttonClass: 'w3d-btn-danger bg-rose-600 hover:bg-rose-700 text-white shadow-sm ring-1 ring-rose-400/50',
   },
 ];
 
 const EMPTY_LOCATIONS: Readonly<Record<string, GroupRideParticipantLocation>> = {};
+const EMPTY_ALERTS: readonly GroupRideAlertItem[] = [];
+const EMPTY_ID_SET: ReadonlySet<string> = new Set();
 
 function getParticipantColor(participant: GroupRideParticipant): string {
   if (participant.isCurrentUser) return '#2563EB';
@@ -294,6 +325,26 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
   liveSyncError = null,
   liveNowMs,
   onRefreshLiveLocations,
+  alerts = EMPTY_ALERTS,
+  dismissedAlertIds = EMPTY_ID_SET,
+  focusedAlertId = null,
+  alertsNowMs,
+  alertSendingKind = null,
+  acknowledgingAlertIds = EMPTY_ID_SET,
+  resolvingAlertIds = EMPTY_ID_SET,
+  alertError = null,
+  alertErrorKind = null,
+  alertFeedback = null,
+  alertSyncError = null,
+  isLoadingAlerts = false,
+  onSendAlert,
+  onRetryAlertSend,
+  onRefreshAlerts,
+  onAcknowledgeAlert,
+  onResolveSosAlert,
+  onDismissAlertBanner,
+  onClearAlertFeedback,
+  onClearAlertError,
   onRequestLocationPermission,
   onRetryRecording,
   onBack,
@@ -319,6 +370,7 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
   currentUserIdRef.current = currentUserId;
 
   const [participantsOpen, setParticipantsOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
   const [followEnabled, setFollowEnabled] = useState(true);
   followEnabledRef.current = followEnabled;
   const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(
@@ -330,10 +382,20 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
   selectedParticipantIdRef.current = selectedParticipantId;
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [sosConfirmOpen, setSosConfirmOpen] = useState(false);
+  const [sosToResolve, setSosToResolve] = useState<GroupRideAlertItem | null>(null);
   const [endConfirmOpen, setEndConfirmOpen] = useState(false);
   const [tilesUnavailable, setTilesUnavailable] = useState(false);
 
   const effectiveNowMs = liveNowMs ?? Date.now();
+  const effectiveAlertsNowMs = alertsNowMs ?? effectiveNowMs;
+  const activeAlertCount = useMemo(
+    () => alerts.filter((item) => item.status === 'active').length,
+    [alerts]
+  );
+  const hasActiveSos = useMemo(
+    () => alerts.some((item) => item.status === 'active' && item.kind === 'sos'),
+    [alerts]
+  );
   const isLeader = canManageLobby(ride, currentUserId);
   const visibleParticipants = useMemo(
     () => enforceLobbyParticipantCap(ride.participants, ride.maxParticipants),
@@ -656,6 +718,18 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
   }, [applyFramesToMap, stopAnimationLoop]);
 
   useAndroidBackHandler(() => {
+    if (sosToResolve) {
+      setSosToResolve(null);
+      return true;
+    }
+    if (sosConfirmOpen) {
+      setSosConfirmOpen(false);
+      return true;
+    }
+    if (alertsOpen) {
+      setAlertsOpen(false);
+      return true;
+    }
     if (participantsOpen) {
       setParticipantsOpen(false);
       return true;
@@ -921,13 +995,36 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
     setParticipantsOpen(false);
   };
 
+  const handleLocateAlert = (alert: GroupRideAlertItem) => {
+    const map = mapRef.current;
+    if (!alert.location || !map) {
+      setStatusFeedback('No location snapshot was attached to this alert.');
+      return;
+    }
+    setFollowEnabled(false);
+    map.easeTo({
+      center: [alert.location.longitude, alert.location.latitude],
+      zoom: Math.max(map.getZoom(), 15),
+      duration: 450,
+    });
+    setAlertsOpen(false);
+    setParticipantsOpen(false);
+  };
+
   const handleAlertAction = (kind: GroupRideAlertKind) => {
+    if (alertSendingKind) return;
     if (kind === 'sos') {
       setSosConfirmOpen(true);
       return;
     }
-    const found = ALERT_OPTIONS.find((item) => item.kind === kind);
-    if (found) setStatusFeedback(found.notice);
+    setStatusFeedback(null);
+    onClearAlertFeedback?.();
+    onClearAlertError?.();
+    if (!onSendAlert) {
+      setStatusFeedback('Alerts are unavailable right now.');
+      return;
+    }
+    void onSendAlert(kind);
   };
 
   return (
@@ -1053,15 +1150,78 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
             </div>
           )}
 
-          {statusFeedback && (
+          {(alertFeedback || statusFeedback) && (
             <div
               role="status"
-              className="w3d-status-info pointer-events-auto max-w-md rounded-2xl border border-blue-200/80 dark:border-blue-800/70 bg-blue-50/95 dark:bg-blue-950/90 p-2.5 text-xs text-blue-950 dark:text-blue-100 shadow-md"
+              className="w3d-status-info pointer-events-auto max-w-md rounded-2xl border border-blue-200/80 dark:border-blue-800/70 bg-blue-50/95 dark:bg-blue-950/90 p-2.5 text-xs text-blue-950 dark:text-blue-100 shadow-md flex items-center justify-between gap-2"
               data-testid="group-ride-action-feedback"
             >
-              {statusFeedback}
+              <span className="min-w-0 flex-1">{alertFeedback ?? statusFeedback}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFeedback(null);
+                  onClearAlertFeedback?.();
+                }}
+                className="shrink-0 text-[11px] font-semibold underline opacity-80 hover:opacity-100"
+              >
+                Dismiss
+              </button>
             </div>
           )}
+
+          {alertError && (
+            <div
+              role="alert"
+              className="pointer-events-auto max-w-md rounded-2xl border border-rose-200 dark:border-rose-800 bg-rose-50/95 dark:bg-rose-950/90 p-2.5 text-xs text-rose-900 dark:text-rose-100 shadow-md flex items-center justify-between gap-2"
+              data-testid="group-ride-alert-error"
+            >
+              <span className="min-w-0 flex-1">{alertError}</span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {alertErrorKind && onRetryAlertSend && (
+                  <button
+                    type="button"
+                    disabled={Boolean(alertSendingKind)}
+                    onClick={() => {
+                      void onRetryAlertSend();
+                    }}
+                    className="min-h-[28px] px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold disabled:opacity-60"
+                    data-testid="group-ride-alert-retry-btn"
+                  >
+                    Retry
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onClearAlertError?.()}
+                  className="text-[11px] font-semibold underline opacity-80 hover:opacity-100"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          )}
+
+          <GroupRideAlertBannerStack
+            ride={ride}
+            currentUserId={currentUserId}
+            alerts={alerts}
+            dismissedAlertIds={dismissedAlertIds}
+            focusedAlertId={focusedAlertId}
+            nowMs={effectiveAlertsNowMs}
+            acknowledgingIds={acknowledgingAlertIds}
+            resolvingIds={resolvingAlertIds}
+            onAcknowledge={(alertId) => {
+              void onAcknowledgeAlert?.(alertId);
+            }}
+            onRequestResolveSos={(alert) => setSosToResolve(alert)}
+            onDismissBanner={(alertId) => onDismissAlertBanner?.(alertId)}
+            onLocateAlert={handleLocateAlert}
+            onOpenHistory={() => {
+              setParticipantsOpen(false);
+              setAlertsOpen(true);
+            }}
+          />
         </div>
 
         {/* Map Follow / Fit Controls */}
@@ -1224,44 +1384,65 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
             </div>
           </aside>
         )}
+        {alertsOpen && (
+          <GroupRideAlertsHistoryPanel
+            ride={ride}
+            currentUserId={currentUserId}
+            alerts={alerts}
+            nowMs={effectiveAlertsNowMs}
+            isLoading={isLoadingAlerts}
+            syncError={alertSyncError}
+            acknowledgingIds={acknowledgingAlertIds}
+            resolvingIds={resolvingAlertIds}
+            onClose={() => setAlertsOpen(false)}
+            onRefresh={() => onRefreshAlerts?.()}
+            onAcknowledge={(alertId) => {
+              void onAcknowledgeAlert?.(alertId);
+            }}
+            onRequestResolveSos={(alert) => setSosToResolve(alert)}
+            onLocateAlert={handleLocateAlert}
+          />
+        )}
       </div>
 
-      {/* Bottom Controls: Participant Drawer Trigger + Fuel/Break/Help/SOS + End Ride */}
+      {/* Bottom Controls: Participant Drawer Trigger + Alerts Drawer + Fuel/Break/Help/SOS + End Ride */}
       <footer className="w3d-topbar w3d-topbar-footer relative z-20 shrink-0 px-3 pt-2.5 pb-[calc(env(safe-area-inset-bottom,0px)+12px)] bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border-t border-slate-200/80 dark:border-white/10 space-y-2.5">
         <div className="max-w-4xl mx-auto space-y-2.5">
           {/* Quick Status Alerts: Fuel, Break, Help, SOS */}
           <div className="grid grid-cols-4 gap-2" role="group" aria-label="Convoy quick alerts">
-            {ALERT_OPTIONS.map(({ kind, label, icon: Icon }) => {
-              const isSos = kind === 'sos';
+            {ALERT_OPTIONS.map(({ kind, label, icon: Icon, buttonClass }) => {
+              const isSendingThis = alertSendingKind === kind;
+              const isBusy = Boolean(alertSendingKind);
               return (
                 <button
                   key={kind}
                   type="button"
+                  disabled={isBusy}
+                  aria-busy={isSendingThis}
                   onClick={() => handleAlertAction(kind)}
-                  className={`min-h-[44px] px-2 py-2 rounded-2xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap ${
-                    isSos
-                      ? 'w3d-btn-danger bg-rose-600 hover:bg-rose-700 text-white shadow-sm'
-                      : 'w3d-btn-secondary bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700'
-                  }`}
+                  className={`min-h-[44px] px-2 py-2 rounded-2xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed ${buttonClass}`}
                   data-testid={`group-ride-alert-${kind}-btn`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span>{label}</span>
+                  <span>{isSendingThis ? 'Sending...' : label}</span>
                 </button>
               );
             })}
           </div>
 
-          {/* Participant Panel Toggle & End Ride Control */}
-          <div className="flex items-center gap-2.5">
+          {/* Participant Panel Toggle, Alerts History Toggle & End Ride Control */}
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setParticipantsOpen((open) => !open)}
+              onClick={() => {
+                setAlertsOpen(false);
+                setParticipantsOpen((open) => !open);
+              }}
               aria-expanded={participantsOpen}
-              className="w3d-btn-secondary flex-1 min-h-[44px] px-4 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white flex items-center justify-between gap-2 whitespace-nowrap"
+              className="w3d-btn-secondary flex-1 min-h-[44px] px-3 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white flex items-center justify-between gap-2 whitespace-nowrap"
               data-testid="group-ride-participants-toggle-btn"
             >
-              <span className="inline-flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5">
                 <UsersRound className="w-4 h-4 shrink-0" />
                 <span>Riders ({capacity.label})</span>
               </span>
@@ -1274,8 +1455,38 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
 
             <button
               type="button"
+              onClick={() => {
+                setParticipantsOpen(false);
+                setAlertsOpen((open) => !open);
+              }}
+              aria-expanded={alertsOpen}
+              className={`min-h-[44px] px-3 py-2 rounded-2xl border text-xs sm:text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                hasActiveSos
+                  ? 'bg-rose-600 hover:bg-rose-700 border-rose-500 text-white'
+                  : 'w3d-btn-secondary border-slate-200 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white'
+              }`}
+              data-testid="group-ride-alerts-toggle-btn"
+            >
+              <Bell className="w-4 h-4 shrink-0" />
+              <span>Alerts</span>
+              {activeAlertCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${
+                    hasActiveSos
+                      ? 'bg-white text-rose-700'
+                      : 'bg-amber-500 text-white'
+                  }`}
+                  data-testid="group-ride-alerts-active-count"
+                >
+                  {activeAlertCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setEndConfirmOpen(true)}
-              className="w3d-btn-danger-soft min-h-[44px] px-4 py-2 rounded-2xl border border-rose-200/80 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-950/70 text-xs sm:text-sm font-semibold text-rose-700 dark:text-rose-200 whitespace-nowrap shrink-0"
+              className="w3d-btn-danger-soft min-h-[44px] px-3.5 py-2 rounded-2xl border border-rose-200/80 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-950/70 text-xs sm:text-sm font-semibold text-rose-700 dark:text-rose-200 whitespace-nowrap shrink-0"
               data-testid="group-ride-end-btn"
             >
               {isLeader ? 'End Ride' : 'Leave Ride'}
@@ -1286,15 +1497,42 @@ export const GroupRideMapScreen: React.FC<GroupRideMapScreenProps> = ({
 
       <ConfirmDialog
         open={sosConfirmOpen}
-        title="SOS Alert"
-        description="Emergency SOS alert broadcasting to group riders activates once live convoy alerts connect in Phase 5. No alert has been sent."
-        confirmLabel="Understood"
-        cancelLabel="Close"
+        title="Send SOS Alert to Group Ride?"
+        description="This immediately sends a high-priority SOS alert ONLY to active participants of this Group Ride with your latest valid location (if available). It does NOT contact police, ambulance, fire, or any external emergency services."
+        confirmLabel={alertSendingKind === 'sos' ? 'Sending SOS...' : 'Send SOS Alert'}
+        cancelLabel="Cancel"
+        destructive
         onConfirm={() => {
           setSosConfirmOpen(false);
-          setStatusFeedback(ALERT_OPTIONS[3].notice);
+          setStatusFeedback(null);
+          onClearAlertFeedback?.();
+          onClearAlertError?.();
+          if (!onSendAlert) {
+            setStatusFeedback('Alerts are unavailable right now.');
+            return;
+          }
+          void onSendAlert('sos');
         }}
         onCancel={() => setSosConfirmOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(sosToResolve)}
+        title="Mark SOS Emergency Resolved?"
+        description={
+          sosToResolve
+            ? `This explicitly resolves ${sosToResolve.senderDisplayName}'s SOS emergency for all active ride participants. Only resolve once the emergency is confirmed safe.`
+            : ''
+        }
+        confirmLabel="Resolve SOS"
+        cancelLabel="Keep Active"
+        onConfirm={() => {
+          const target = sosToResolve;
+          setSosToResolve(null);
+          if (!target || !onResolveSosAlert) return;
+          void onResolveSosAlert(target.id);
+        }}
+        onCancel={() => setSosToResolve(null)}
       />
 
       <ConfirmDialog

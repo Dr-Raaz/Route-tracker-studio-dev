@@ -33,7 +33,11 @@ import { useTracking } from './hooks/useTracking';
 import { useSharedLocation } from './hooks/useSharedLocation';
 import { useGroupRide, type GroupRideLocalFixPayload } from './hooks/useGroupRide';
 import { useGroupRideLiveLocations } from './hooks/useGroupRideLiveLocations';
-import type { GroupRideLocationUpdatedEvent } from './services/realtime/userRealtimeChannel';
+import { useGroupRideAlerts } from './hooks/useGroupRideAlerts';
+import type {
+  GroupRideAlertUpdatedEvent,
+  GroupRideLocationUpdatedEvent,
+} from './services/realtime/userRealtimeChannel';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { addAndroidPushNotificationTapListener, consumeAndroidPushLaunchNotification } from './services/notifications/androidPushRegistration';
@@ -107,6 +111,15 @@ export default function App() {
     isMapVisible: activeRoute === 'group-ride-live',
     realtimeReconnectVersion: groupRideRealtimeVersion,
   });
+  const groupRideAlerts = useGroupRideAlerts({
+    ride: groupRide.selectedRide,
+    currentUserId: auth.state.phase === 'authenticated' ? auth.state.userId : null,
+    isAuthenticated: auth.state.phase === 'authenticated',
+    realtimeReconnectVersion: groupRideRealtimeVersion,
+    muteNotificationSounds: settings.muteNotificationSounds,
+    participantLocations: groupRideLive.locationsByUserId,
+  });
+  const pendingGroupRideAlertFocusRef = useRef<{ rideId: string; alertId: string } | null>(null);
   groupRideLocalFixHandlerRef.current = groupRideLive.upsertLocalFix;
   const handleGroupRideRealtimeSubscribed = useCallback(() => {
     setGroupRideRealtimeVersion((v) => v + 1);
@@ -116,6 +129,12 @@ export default function App() {
       groupRideLive.handleLocationBroadcast(event);
     },
     [groupRideLive.handleLocationBroadcast]
+  );
+  const handleGroupRideAlertUpdated = useCallback(
+    (event: GroupRideAlertUpdatedEvent) => {
+      groupRideAlerts.handleAlertBroadcast(event);
+    },
+    [groupRideAlerts.handleAlertBroadcast]
   );
   const chat = useChat(auth.state, friends.friends, activeRoute, family.familyPeerIds);
   const isSharedMapVisible =
@@ -145,6 +164,7 @@ export default function App() {
     groupRide: {
       reconcile: groupRide.reconcile,
       onLocationUpdated: handleGroupRideLocationUpdated,
+      onAlertUpdated: handleGroupRideAlertUpdated,
       onRealtimeSubscribed: handleGroupRideRealtimeSubscribed,
     },
   });
@@ -231,6 +251,12 @@ export default function App() {
       setOpenFamilySignal((value) => value + 1);
     } else if (destination === 'group-ride') {
       groupRide.reconcile();
+      if (payload.groupRideId && payload.groupRideAlertId) {
+        pendingGroupRideAlertFocusRef.current = {
+          rideId: payload.groupRideId,
+          alertId: payload.groupRideAlertId,
+        };
+      }
       if (payload.groupRideId) {
         groupRide.selectRide(payload.groupRideId);
         const matched = groupRide.activeRides.find((r) => r.id === payload.groupRideId);
@@ -249,6 +275,28 @@ export default function App() {
       setActiveRoute(destination);
     }
   }, [auth.state.phase, groupRide, pendingPushNotification]);
+
+  // Complete alert deep-link focus once the target Group Ride is selected and active.
+  useEffect(() => {
+    const pending = pendingGroupRideAlertFocusRef.current;
+    if (!pending) return;
+    if (groupRide.selectedRide?.id !== pending.rideId) {
+      const matched = groupRide.activeRides.find((r) => r.id === pending.rideId);
+      if (matched && matched.status === 'active') {
+        groupRide.selectRide(matched.id);
+        setGroupRideLiveOrigin('group-ride');
+        setActiveRoute('group-ride-live');
+      }
+      return;
+    }
+    if (groupRide.selectedRide.status === 'active') {
+      pendingGroupRideAlertFocusRef.current = null;
+      groupRideAlerts.focusAlert(pending.alertId);
+      void groupRideAlerts.refreshNow();
+      setGroupRideLiveOrigin('group-ride');
+      setActiveRoute('group-ride-live');
+    }
+  }, [groupRide, groupRideAlerts]);
 
   // Recover gracefully if the selected ride disappears (e.g., leader ended ride or session signed out).
   useEffect(() => {
@@ -681,6 +729,28 @@ export default function App() {
             onRefreshLiveLocations={() => {
               void groupRideLive.refreshNow();
             }}
+            alerts={groupRideAlerts.alerts}
+            dismissedAlertIds={groupRideAlerts.dismissedAlertIds}
+            focusedAlertId={groupRideAlerts.focusedAlertId}
+            alertsNowMs={groupRideAlerts.nowMs}
+            alertSendingKind={groupRideAlerts.sendingKind}
+            acknowledgingAlertIds={groupRideAlerts.acknowledgingIds}
+            resolvingAlertIds={groupRideAlerts.resolvingIds}
+            alertError={groupRideAlerts.lastError}
+            alertErrorKind={groupRideAlerts.lastErrorKind}
+            alertFeedback={groupRideAlerts.lastFeedback}
+            alertSyncError={groupRideAlerts.syncError}
+            isLoadingAlerts={groupRideAlerts.isLoadingAlerts}
+            onSendAlert={(kind) => groupRideAlerts.sendAlert(kind)}
+            onRetryAlertSend={() => groupRideAlerts.retryLastFailedSend()}
+            onRefreshAlerts={() => {
+              void groupRideAlerts.refreshNow();
+            }}
+            onAcknowledgeAlert={(alertId) => groupRideAlerts.acknowledgeAlert(alertId)}
+            onResolveSosAlert={(alertId) => groupRideAlerts.resolveSos(alertId)}
+            onDismissAlertBanner={groupRideAlerts.dismissAlertBanner}
+            onClearAlertFeedback={groupRideAlerts.clearFeedback}
+            onClearAlertError={groupRideAlerts.clearError}
             onRequestLocationPermission={() => {
               void groupRide.requestLocationPermissionAndRetry();
             }}

@@ -43,10 +43,22 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
         val senderName = data["senderName"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: data["title"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: "Wayline GPS"
+        val title = if (type == "group_ride_alert") {
+            data["title"]?.trim()?.takeIf { it.isNotEmpty() } ?: senderName
+        } else {
+            senderName
+        }
         val body = data["body"]?.takeIf { it.isNotBlank() }
             ?: "You have a new notification."
-        // Reuse the existing channel so the user's current notification settings apply to chat too.
-        val channelId = "wayline_messages"
+        val groupRideAlertId = data["groupRideAlertId"]?.takeIf { it.isNotBlank() }
+        val groupRideAlertKind = data["groupRideAlertKind"]?.takeIf { it.isNotBlank() }
+        val isSosAlert = type == "group_ride_alert" && groupRideAlertKind == "sos"
+
+        val channelId = when {
+            isSosAlert -> CHANNEL_GROUP_RIDE_SOS
+            type == "group_ride_alert" -> CHANNEL_GROUP_RIDE_ALERTS
+            else -> CHANNEL_MESSAGES
+        }
         ensureChannel(channelId)
 
         val intent = Intent(this, MainActivity::class.java).apply {
@@ -55,8 +67,14 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
             conversationId?.let { putExtra("wayline_conversation_id", it) }
             data["sessionId"]?.let { putExtra("wayline_location_session_id", it) }
             data["groupRideId"]?.let { putExtra("wayline_group_ride_id", it) }
+            groupRideAlertId?.let { putExtra("wayline_group_ride_alert_id", it) }
+            groupRideAlertKind?.let { putExtra("wayline_group_ride_alert_kind", it) }
         }
-        val notificationKey = conversationId ?: message.messageId ?: System.currentTimeMillis().toString()
+        val notificationKey = when {
+            type == "group_ride_alert" && groupRideAlertId != null -> "group_ride_alert:$groupRideAlertId"
+            conversationId != null -> conversationId
+            else -> message.messageId ?: System.currentTimeMillis().toString()
+        }
         val pendingIntent = PendingIntent.getActivity(
             this,
             notificationKey.hashCode(),
@@ -66,12 +84,21 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
 
         val builder = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_stat_wayline)
-            .setContentTitle(senderName)
+            .setContentTitle(title)
             .setContentText(body)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(if (isSosAlert) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_HIGH)
+            .setCategory(
+                if (isSosAlert) NotificationCompat.CATEGORY_ALARM
+                else if (type == "group_ride_alert") NotificationCompat.CATEGORY_STATUS
+                else NotificationCompat.CATEGORY_MESSAGE
+            )
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+
+        if (isSosAlert) {
+            builder.setVibrate(longArrayOf(0, 500, 200, 500, 200, 700))
+        }
 
         if (type == "chat_message" && conversationId != null) {
             // If the user dismissed the prior notification, start a new visible batch.
@@ -143,10 +170,35 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
     private fun ensureChannel(channelId: String) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (manager.getNotificationChannel(channelId) == null) {
-            manager.createNotificationChannel(
+        if (manager.getNotificationChannel(channelId) != null) return
+        when (channelId) {
+            CHANNEL_GROUP_RIDE_SOS -> manager.createNotificationChannel(
                 NotificationChannel(
-                    channelId,
+                    CHANNEL_GROUP_RIDE_SOS,
+                    "Group Ride SOS Emergencies",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Urgent SOS emergency alerts from active Group Ride participants"
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 500, 200, 500, 200, 700)
+                    setBypassDnd(true)
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                }
+            )
+            CHANNEL_GROUP_RIDE_ALERTS -> manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_GROUP_RIDE_ALERTS,
+                    "Group Ride Alerts",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Fuel stop, break, and help alerts from active Group Ride participants"
+                    enableVibration(true)
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                }
+            )
+            else -> manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_MESSAGES,
                     "Messages and requests",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
@@ -160,6 +212,9 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
     companion object {
         const val PUSH_STATE_PREFS = "wayline_push_state"
         const val ACTIVE_CONVERSATION_KEY = "active_conversation_id"
+        const val CHANNEL_MESSAGES = "wayline_messages"
+        const val CHANNEL_GROUP_RIDE_ALERTS = "wayline_group_ride_alerts"
+        const val CHANNEL_GROUP_RIDE_SOS = "wayline_group_ride_sos"
         private const val MAX_NOTIFICATION_MESSAGES = 8
         private const val NOTIFICATION_HISTORY_TTL_MS = 24 * 60 * 60 * 1000L
     }

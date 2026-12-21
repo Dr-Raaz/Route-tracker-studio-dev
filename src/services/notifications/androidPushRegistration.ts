@@ -2,11 +2,20 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../supabase/database.types';
 
+interface NativePushPayload {
+  type?: string;
+  conversationId?: string;
+  sessionId?: string;
+  groupRideId?: string;
+  groupRideAlertId?: string;
+  groupRideAlertKind?: string;
+}
+
 interface WaylinePushPlugin {
   requestPermission(): Promise<{ granted: boolean }>;
   getToken(): Promise<{ token: string }>;
-  getLaunchNotification(): Promise<{ type?: string; conversationId?: string; sessionId?: string }>;
-  addListener(eventName: 'notificationTap', listenerFunc: (payload: { type?: string; conversationId?: string; sessionId?: string }) => void): Promise<{ remove: () => Promise<void> }>;
+  getLaunchNotification(): Promise<NativePushPayload>;
+  addListener(eventName: 'notificationTap', listenerFunc: (payload: NativePushPayload) => void): Promise<{ remove: () => Promise<void> }>;
   setActiveConversation(options: { conversationId: string | null }): Promise<void>;
 }
 
@@ -57,11 +66,7 @@ export async function unregisterAndroidPushDevice(
   }
 }
 
-export async function consumeAndroidPushLaunchNotification(): Promise<{
-  type?: string;
-  conversationId?: string;
-  sessionId?: string;
-} | null> {
+export async function consumeAndroidPushLaunchNotification(): Promise<NativePushPayload | null> {
   try {
     return await WaylinePush.getLaunchNotification();
   } catch {
@@ -82,7 +87,7 @@ export async function setActiveAndroidChatConversation(conversationId: string | 
 
 /** Listen for notification taps received while the Android app is already running. */
 export async function addAndroidPushNotificationTapListener(
-  listener: (payload: { type?: string; conversationId?: string; sessionId?: string }) => void
+  listener: (payload: NativePushPayload) => void
 ): Promise<{ remove: () => Promise<void> }> {
   return WaylinePush.addListener('notificationTap', listener);
 }

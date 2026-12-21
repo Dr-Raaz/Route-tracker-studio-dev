@@ -189,3 +189,52 @@ export interface CompletedGroupRideSummary {
   participantCount: number;
   routeCoordinates: [number, number][];
 }
+
+export type GroupRideAlertStatus = 'active' | 'resolved' | 'cancelled';
+
+export interface GroupRideAlertAcknowledgement {
+  userId: string;
+  displayName: string;
+  acknowledgedAtIso: string;
+}
+
+export interface GroupRideAlertLocation {
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number | null;
+  capturedAtIso: string;
+}
+
+export interface GroupRideAlertItem {
+  id: string;
+  rideId: string;
+  senderUserId: string;
+  senderDisplayName: string;
+  senderUsername: string | null;
+  senderRole: GroupRideParticipantRole;
+  kind: GroupRideAlertKind;
+  status: GroupRideAlertStatus;
+  location: GroupRideAlertLocation | null;
+  resolvedByUserId: string | null;
+  resolvedByDisplayName: string | null;
+  resolvedAtIso: string | null;
+  acknowledgementCount: number;
+  acknowledgedByMe: boolean;
+  acknowledgements: GroupRideAlertAcknowledgement[];
+  createdAtIso: string;
+  createdAtMs: number;
+  updatedAtIso: string;
+  updatedAtMs: number;
+  /** Offset (serverMs - localMs) captured when the row arrived, for skew-safe age display. */
+  serverClockOffsetMs: number;
+  deduplicated?: boolean;
+  alreadyAcknowledged?: boolean;
+}
+
+export interface SendGroupRideAlertInput {
+  rideId: string;
+  kind: GroupRideAlertKind;
+  clientRequestId?: string | null;
+  location?: GroupRideAlertLocation | null;
+}
+

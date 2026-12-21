@@ -28,14 +28,42 @@ class WaylinePushPlugin : Plugin() {
         super.load()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (manager.getNotificationChannel("wayline_messages") == null) {
+            if (manager.getNotificationChannel(WaylineFirebaseMessagingService.CHANNEL_MESSAGES) == null) {
                 manager.createNotificationChannel(
                     NotificationChannel(
-                        "wayline_messages",
+                        WaylineFirebaseMessagingService.CHANNEL_MESSAGES,
                         "Messages and requests",
                         NotificationManager.IMPORTANCE_HIGH
                     ).apply {
                         description = "Chat messages, friend requests, and location requests"
+                    }
+                )
+            }
+            if (manager.getNotificationChannel(WaylineFirebaseMessagingService.CHANNEL_GROUP_RIDE_ALERTS) == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        WaylineFirebaseMessagingService.CHANNEL_GROUP_RIDE_ALERTS,
+                        "Group Ride Alerts",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Fuel stop, break, and help alerts from active Group Ride participants"
+                        enableVibration(true)
+                        lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                    }
+                )
+            }
+            if (manager.getNotificationChannel(WaylineFirebaseMessagingService.CHANNEL_GROUP_RIDE_SOS) == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        WaylineFirebaseMessagingService.CHANNEL_GROUP_RIDE_SOS,
+                        "Group Ride SOS Emergencies",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Urgent SOS emergency alerts from active Group Ride participants"
+                        enableVibration(true)
+                        vibrationPattern = longArrayOf(0, 500, 200, 500, 200, 700)
+                        setBypassDnd(true)
+                        lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                     }
                 )
             }
@@ -111,12 +139,16 @@ class WaylinePushPlugin : Plugin() {
         extras.getString("wayline_conversation_id")?.let { result.put("conversationId", it) }
         extras.getString("wayline_location_session_id")?.let { result.put("sessionId", it) }
         extras.getString("wayline_group_ride_id")?.let { result.put("groupRideId", it) }
+        extras.getString("wayline_group_ride_alert_id")?.let { result.put("groupRideAlertId", it) }
+        extras.getString("wayline_group_ride_alert_kind")?.let { result.put("groupRideAlertKind", it) }
         if (!result.has("type")) return null
 
         intent.removeExtra("wayline_notification_type")
         intent.removeExtra("wayline_conversation_id")
         intent.removeExtra("wayline_location_session_id")
         intent.removeExtra("wayline_group_ride_id")
+        intent.removeExtra("wayline_group_ride_alert_id")
+        intent.removeExtra("wayline_group_ride_alert_kind")
         return result
     }
 

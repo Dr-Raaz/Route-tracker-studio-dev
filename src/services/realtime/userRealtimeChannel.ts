@@ -69,6 +69,22 @@ export interface GroupRideLocationUpdatedEvent {
   server_now: string;
 }
 
+export type GroupRideAlertInvalidationKind =
+  | 'alert_created'
+  | 'alert_acknowledged'
+  | 'sos_resolved';
+
+export interface GroupRideAlertUpdatedEvent {
+  kind: GroupRideAlertInvalidationKind;
+  rideId: string;
+  alertId: string;
+  alertKind: 'fuel' | 'break' | 'help' | 'sos';
+  status: 'active' | 'resolved' | 'cancelled';
+  senderUserId: string;
+  actorUserId: string;
+  updatedAt: string;
+}
+
 export interface UserRealtimeCallbacks {
   onChatInvalidation: (event: ChatInvalidationEvent) => void;
   onFriendInvalidation?: (event: FriendInvalidationEvent) => void;
@@ -76,6 +92,7 @@ export interface UserRealtimeCallbacks {
   onFamilyInvalidation?: (event: FamilyInvalidationEvent) => void;
   onGroupRideInvalidation?: (event: GroupRideInvalidationEvent) => void;
   onGroupRideLocationUpdated?: (event: GroupRideLocationUpdatedEvent) => void;
+  onGroupRideAlertUpdated?: (event: GroupRideAlertUpdatedEvent) => void;
   onSubscribed?: () => void;
 }
 
@@ -283,6 +300,62 @@ export function parseGroupRideLocationUpdatedPayload(
   };
 }
 
+export function parseGroupRideAlertUpdatedPayload(
+  raw: unknown
+): GroupRideAlertUpdatedEvent | null {
+  const outer = asRecord(raw);
+  if (!outer) return null;
+
+  const payload = asRecord(outer.payload) ?? outer;
+  const kind = payload.kind;
+  if (
+    kind !== 'alert_created' &&
+    kind !== 'alert_acknowledged' &&
+    kind !== 'sos_resolved'
+  ) {
+    return null;
+  }
+
+  const alertKind = payload.alert_kind;
+  if (
+    alertKind !== 'fuel' &&
+    alertKind !== 'break' &&
+    alertKind !== 'help' &&
+    alertKind !== 'sos'
+  ) {
+    return null;
+  }
+
+  const status = payload.status;
+  if (status !== 'active' && status !== 'resolved' && status !== 'cancelled') {
+    return null;
+  }
+
+  const rideId = typeof payload.ride_id === 'string' ? payload.ride_id.trim() : '';
+  const alertId = typeof payload.alert_id === 'string' ? payload.alert_id.trim() : '';
+  const senderUserId =
+    typeof payload.sender_user_id === 'string' ? payload.sender_user_id.trim() : '';
+  const actorUserId =
+    typeof payload.actor_user_id === 'string' ? payload.actor_user_id.trim() : senderUserId;
+  const updatedAt =
+    typeof payload.updated_at === 'string' ? payload.updated_at.trim() : '';
+
+  if (!rideId || !alertId || !senderUserId || !updatedAt) {
+    return null;
+  }
+
+  return {
+    kind,
+    rideId,
+    alertId,
+    alertKind,
+    status,
+    senderUserId,
+    actorUserId,
+    updatedAt,
+  };
+}
+
 export function subscribeToUserRealtimeChannel(
   client: SupabaseClient<Database>,
   userId: string,
@@ -348,6 +421,16 @@ export function subscribeToUserRealtimeChannel(
       const parsed = parseGroupRideLocationUpdatedPayload(rawPayload);
       if (parsed) {
         callbacks.onGroupRideLocationUpdated?.(parsed);
+      }
+    });
+  }
+
+  if (callbacks.onGroupRideAlertUpdated) {
+    channel.on('broadcast', { event: 'group_ride_alert_updated' }, (rawPayload) => {
+      if (!active) return;
+      const parsed = parseGroupRideAlertUpdatedPayload(rawPayload);
+      if (parsed) {
+        callbacks.onGroupRideAlertUpdated?.(parsed);
       }
     });
   }

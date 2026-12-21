@@ -7,6 +7,7 @@ import {
   parseChatInvalidationPayload,
   parseFamilyInvalidationPayload,
   parseFriendInvalidationPayload,
+  parseGroupRideAlertUpdatedPayload,
   parseGroupRideLocationUpdatedPayload,
   parseLocationShareInvalidationPayload,
   subscribeToUserRealtimeChannel,
@@ -551,5 +552,107 @@ test('single user:<uid> channel dispatches group_ride_location_updated without o
   assert.deepEqual(received, [{ ride_id: 'ride-9', user_id: 'rider-3' }]);
   cleanup();
 });
+
+test('parseGroupRideAlertUpdatedPayload parses metadata-only alert invalidations without leaking coordinates', () => {
+  assert.deepEqual(
+    parseGroupRideAlertUpdatedPayload({
+      event: 'group_ride_alert_updated',
+      payload: {
+        kind: 'alert_created',
+        ride_id: '  ride-5 ',
+        alert_id: ' alert-9 ',
+        alert_kind: 'sos',
+        status: 'active',
+        sender_user_id: 'user-1',
+        actor_user_id: 'user-1',
+        updated_at: '2026-12-21T12:00:00.000Z',
+        latitude: 37.77,
+        longitude: -122.41,
+      },
+    }),
+    {
+      kind: 'alert_created',
+      rideId: 'ride-5',
+      alertId: 'alert-9',
+      alertKind: 'sos',
+      status: 'active',
+      senderUserId: 'user-1',
+      actorUserId: 'user-1',
+      updatedAt: '2026-12-21T12:00:00.000Z',
+    }
+  );
+
+  assert.equal(parseGroupRideAlertUpdatedPayload(null), null);
+  assert.equal(
+    parseGroupRideAlertUpdatedPayload({
+      kind: 'alert_created',
+      ride_id: 'ride-5',
+      alert_id: 'alert-9',
+      alert_kind: 'unknown',
+      status: 'active',
+      sender_user_id: 'user-1',
+      updated_at: '2026-12-21T12:00:00.000Z',
+    }),
+    null
+  );
+});
+
+test('single user:<uid> channel dispatches group_ride_alert_updated without opening extra channels', async () => {
+  let channelCalls = 0;
+  const eventHandlers = new Map<string, (payload: unknown) => void>();
+
+  const fakeChannel = {
+    on(_type: string, filter: { event?: string }, cb: (payload: unknown) => void) {
+      if (filter?.event) eventHandlers.set(filter.event, cb);
+      return fakeChannel;
+    },
+    subscribe(cb: (status: string) => void) {
+      cb('SUBSCRIBED');
+      return fakeChannel;
+    },
+  };
+
+  const fakeClient = {
+    channel() {
+      channelCalls += 1;
+      return fakeChannel;
+    },
+    removeChannel: () => Promise.resolve('ok'),
+    auth: {
+      getSession: async () => ({ data: { session: { access_token: 'jwt-alert' } } }),
+    },
+    realtime: {
+      setAuth: () => undefined,
+    },
+  } as unknown as SupabaseClient<Database>;
+
+  const received: Array<{ alertId: string; alertKind: string }> = [];
+  const cleanup = subscribeToUserRealtimeChannel(fakeClient, 'user-alert', {
+    onChatInvalidation: () => undefined,
+    onGroupRideAlertUpdated: (evt) =>
+      received.push({ alertId: evt.alertId, alertKind: evt.alertKind }),
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(channelCalls, 1);
+
+  eventHandlers.get('group_ride_alert_updated')?.({
+    event: 'group_ride_alert_updated',
+    payload: {
+      kind: 'sos_resolved',
+      ride_id: 'ride-5',
+      alert_id: 'alert-9',
+      alert_kind: 'sos',
+      status: 'resolved',
+      sender_user_id: 'user-1',
+      actor_user_id: 'user-2',
+      updated_at: '2026-12-21T12:02:00.000Z',
+    },
+  });
+
+  assert.deepEqual(received, [{ alertId: 'alert-9', alertKind: 'sos' }]);
+  cleanup();
+});
+
 
 

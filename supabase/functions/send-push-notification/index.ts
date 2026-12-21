@@ -5,7 +5,8 @@ type PushRequest =
   | { kind: "chat_message"; message_id: string }
   | { kind: "friend_request"; request_id: string }
   | { kind: "location_request"; session_id: string }
-  | { kind: "group_ride_event"; event_id: string };
+  | { kind: "group_ride_event"; event_id: string }
+  | { kind: "group_ride_alert"; alert_id: string };
 
 const SUPPORTED_GROUP_RIDE_PUSH_EVENTS = new Set([
   "participant_joined",
@@ -111,6 +112,7 @@ Deno.serve(async (req) => {
   let title = senderName;
   let body = "You have a new notification.";
   let data: Record<string, string> = { type: payload?.kind ?? "unknown" };
+  let androidChannelId = "wayline_messages";
 
   if (payload?.kind === "chat_message" && typeof payload.message_id === "string") {
     const { data: message } = await admin.from("messages")
@@ -267,6 +269,78 @@ Deno.serve(async (req) => {
       groupRideId: ride.id,
       groupRideEventType: eventRow.event_type,
     };
+  } else if (payload?.kind === "group_ride_alert" && typeof payload.alert_id === "string") {
+    const { data: alertRow } = await admin.from("group_ride_alerts")
+      .select("id, ride_id, sender_user_id, alert_kind, status")
+      .eq("id", payload.alert_id).maybeSingle();
+    if (!alertRow || alertRow.sender_user_id !== user.id) {
+      return json({ error: "Group Ride alert not found or not owned by caller" }, 403);
+    }
+    if (alertRow.status !== "active") {
+      return json({ sent: 0, reason: "alert_not_active" });
+    }
+    const { data: ride } = await admin.from("group_rides")
+      .select("id, name, status")
+      .eq("id", alertRow.ride_id).maybeSingle();
+    if (!ride) return json({ error: "Group Ride not found" }, 404);
+    if (ride.status !== "active") {
+      return json({ sent: 0, reason: "ride_not_active" });
+    }
+
+    // Resolve recipients strictly from active participants of this exact ride, excluding sender.
+    // Coordinates are intentionally omitted from push payloads; recipients open the ride map.
+    const { data: participants, error: participantsError } = await admin.from("group_ride_participants")
+      .select("user_id")
+      .eq("ride_id", ride.id)
+      .eq("status", "active");
+    if (participantsError) {
+      return json({ error: "Could not resolve Group Ride participants" }, 500);
+    }
+
+    const uniqueRecipients = new Set<string>();
+    for (const row of participants ?? []) {
+      if (row.user_id && row.user_id !== user.id) uniqueRecipients.add(row.user_id);
+    }
+    if (uniqueRecipients.size === 0) {
+      return json({ sent: 0, reason: "no_other_participants" });
+    }
+
+    recipientIds = Array.from(uniqueRecipients);
+    eventId = alertRow.id;
+    eventType = "group_ride_alert";
+
+    switch (alertRow.alert_kind) {
+      case "fuel":
+        title = `Fuel Stop Needed · ${ride.name}`;
+        body = `${senderName} needs a fuel stop.`;
+        androidChannelId = "wayline_group_ride_alerts";
+        break;
+      case "break":
+        title = `Break Requested · ${ride.name}`;
+        body = `${senderName} requested a rest break.`;
+        androidChannelId = "wayline_group_ride_alerts";
+        break;
+      case "help":
+        title = `Help Requested · ${ride.name}`;
+        body = `${senderName} needs assistance in ${ride.name}.`;
+        androidChannelId = "wayline_group_ride_alerts";
+        break;
+      case "sos":
+        title = `SOS EMERGENCY · ${ride.name}`;
+        body = `${senderName} triggered an SOS alert in ${ride.name}. Tap to open the ride map.`;
+        androidChannelId = "wayline_group_ride_sos";
+        break;
+      default:
+        return json({ error: "Unsupported Group Ride alert type" }, 400);
+    }
+
+    data = {
+      type: "group_ride_alert",
+      groupRideId: ride.id,
+      groupRideAlertId: alertRow.id,
+      groupRideAlertKind: alertRow.alert_kind,
+      channelId: androidChannelId,
+    };
   } else {
     return json({ error: "Unsupported notification event" }, 400);
   }
@@ -377,20 +451,24 @@ Deno.serve(async (req) => {
         body: JSON.stringify({
           message: {
             token: device.token,
-            // Chat messages are data-only so the native service can suppress the
-            // currently open conversation and aggregate messages by conversation.
-            // Other event types retain standard FCM notification delivery.
-            ...(eventType === "chat_message" ? {} : { notification: { title, body } }),
+            // Chat messages and Group Ride alerts are data-only on Android so the
+            // native service can enforce suppression, deduplication, and priority
+            // channels consistently. Other event types keep standard FCM notifications.
+            ...(eventType === "chat_message" || eventType === "group_ride_alert"
+              ? {}
+              : { notification: { title, body } }),
             data: { ...data, senderName, title, body },
             android: {
               priority: "HIGH",
-              ...(eventType === "chat_message" ? {} : {
-                notification: {
-                  channel_id: "wayline_messages",
-                  sound: "default",
-                  default_sound: true,
-                },
-              }),
+              ...(eventType === "chat_message" || eventType === "group_ride_alert"
+                ? {}
+                : {
+                    notification: {
+                      channel_id: androidChannelId,
+                      sound: "default",
+                      default_sound: true,
+                    },
+                  }),
             },
           },
         }),

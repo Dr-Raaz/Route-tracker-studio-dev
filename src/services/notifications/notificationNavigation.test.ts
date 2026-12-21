@@ -25,6 +25,22 @@ test('foreground tracking and live-sharing notification taps route to live, chat
   assert.equal(getAndroidPushNotificationDestination({ type: 'live_share_family' }), 'family');
 });
 
+test('group ride update and alert notifications open Group Ride', () => {
+  assert.equal(
+    getAndroidPushNotificationDestination({ type: 'group_ride_update', groupRideId: 'ride-1' }),
+    'group-ride'
+  );
+  assert.equal(
+    getAndroidPushNotificationDestination({
+      type: 'group_ride_alert',
+      groupRideId: 'ride-1',
+      groupRideAlertId: 'alert-1',
+      groupRideAlertKind: 'sos',
+    }),
+    'group-ride'
+  );
+});
+
 test('unknown or empty notification payloads are ignored', () => {
   assert.equal(getAndroidPushNotificationDestination({ type: 'unknown' }), null);
   assert.equal(getAndroidPushNotificationDestination({}), null);

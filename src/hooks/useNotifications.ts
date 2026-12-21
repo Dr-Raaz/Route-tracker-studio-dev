@@ -20,6 +20,7 @@ import {
   subscribeToUserRealtimeChannel,
   type ChatInvalidationEvent,
   type FriendInvalidationEvent,
+  type GroupRideAlertUpdatedEvent,
   type GroupRideLocationUpdatedEvent,
   type LocationShareInvalidationEvent,
 } from '../services/realtime/userRealtimeChannel';
@@ -73,6 +74,7 @@ export interface UseNotificationsParams {
   groupRide?: {
     reconcile: () => void;
     onLocationUpdated?: (event: GroupRideLocationUpdatedEvent) => void;
+    onAlertUpdated?: (event: GroupRideAlertUpdatedEvent) => void;
     onRealtimeSubscribed?: () => void;
   };
 }
@@ -146,6 +148,7 @@ export function useNotifications({
   const reconcileFamily = family?.reconcile;
   const reconcileGroupRide = groupRide?.reconcile;
   const onGroupRideLocationUpdated = groupRide?.onLocationUpdated;
+  const onGroupRideAlertUpdated = groupRide?.onAlertUpdated;
   const onGroupRideRealtimeSubscribed = groupRide?.onRealtimeSubscribed;
 
   useEffect(() => {
@@ -186,6 +189,9 @@ export function useNotifications({
       onGroupRideLocationUpdated: (event) => {
         onGroupRideLocationUpdated?.(event);
       },
+      onGroupRideAlertUpdated: (event) => {
+        onGroupRideAlertUpdated?.(event);
+      },
     });
 
     const handleVisibilityChange = () => {
@@ -222,6 +228,7 @@ export function useNotifications({
     reconcileFamily,
     reconcileGroupRide,
     onGroupRideLocationUpdated,
+    onGroupRideAlertUpdated,
     onGroupRideRealtimeSubscribed,
     reconcileLists,
   ]);

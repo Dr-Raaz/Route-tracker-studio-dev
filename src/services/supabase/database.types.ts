@@ -723,6 +723,78 @@ export interface Database {
         };
         Relationships: [];
       };
+      group_ride_alerts: {
+        Row: {
+          id: string;
+          ride_id: string;
+          sender_user_id: string;
+          alert_kind: 'fuel' | 'break' | 'help' | 'sos';
+          status: 'active' | 'resolved' | 'cancelled';
+          client_request_id: string | null;
+          latitude: number | null;
+          longitude: number | null;
+          accuracy_m: number | null;
+          location_captured_at: string | null;
+          resolved_by_user_id: string | null;
+          resolved_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          ride_id: string;
+          sender_user_id: string;
+          alert_kind: 'fuel' | 'break' | 'help' | 'sos';
+          status?: 'active' | 'resolved' | 'cancelled';
+          client_request_id?: string | null;
+          latitude?: number | null;
+          longitude?: number | null;
+          accuracy_m?: number | null;
+          location_captured_at?: string | null;
+          resolved_by_user_id?: string | null;
+          resolved_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          ride_id?: string;
+          sender_user_id?: string;
+          alert_kind?: 'fuel' | 'break' | 'help' | 'sos';
+          status?: 'active' | 'resolved' | 'cancelled';
+          client_request_id?: string | null;
+          latitude?: number | null;
+          longitude?: number | null;
+          accuracy_m?: number | null;
+          location_captured_at?: string | null;
+          resolved_by_user_id?: string | null;
+          resolved_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      group_ride_alert_acknowledgements: {
+        Row: {
+          alert_id: string;
+          ride_id: string;
+          user_id: string;
+          acknowledged_at: string;
+        };
+        Insert: {
+          alert_id: string;
+          ride_id: string;
+          user_id: string;
+          acknowledged_at?: string;
+        };
+        Update: {
+          alert_id?: string;
+          ride_id?: string;
+          user_id?: string;
+          acknowledged_at?: string;
+        };
+        Relationships: [];
+      };
       group_ride_join_requests: {
         Row: {
           id: string;
@@ -1695,6 +1767,37 @@ export interface Database {
           updated_at: string;
           server_now: string;
         }>;
+      };
+      send_group_ride_alert: {
+        Args: {
+          p_ride_id: string;
+          p_alert_kind: 'fuel' | 'break' | 'help' | 'sos';
+          p_client_request_id?: string | null;
+          p_latitude?: number | null;
+          p_longitude?: number | null;
+          p_accuracy_m?: number | null;
+          p_location_captured_at?: string | null;
+        };
+        Returns: unknown;
+      };
+      list_group_ride_alerts: {
+        Args: {
+          p_ride_id: string;
+          p_limit?: number;
+        };
+        Returns: unknown;
+      };
+      acknowledge_group_ride_alert: {
+        Args: {
+          p_alert_id: string;
+        };
+        Returns: unknown;
+      };
+      resolve_group_ride_sos: {
+        Args: {
+          p_alert_id: string;
+        };
+        Returns: unknown;
       };
       send_group_ride_signal: {
         Args: {

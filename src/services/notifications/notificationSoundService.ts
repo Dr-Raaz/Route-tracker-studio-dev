@@ -1,4 +1,9 @@
-export type NotificationSoundKind = 'chat_message' | 'friend_request';
+export type NotificationSoundKind =
+  | 'chat_message'
+  | 'friend_request'
+  | 'group_ride_alert'
+  | 'group_ride_help'
+  | 'group_ride_sos';
 
 export interface MinimalGainParam {
   setValueAtTime(value: number, startTime: number): void;
@@ -59,6 +64,24 @@ export const FRIEND_REQUEST_TONES: readonly ToneStep[] = [
   { frequencyHz: 523.25, delaySec: 0, durationSec: 0.09, peakGain: 0.055 },
   { frequencyHz: 659.25, delaySec: 0.09, durationSec: 0.09, peakGain: 0.055 },
   { frequencyHz: 783.99, delaySec: 0.18, durationSec: 0.16, peakGain: 0.06 },
+];
+
+export const GROUP_RIDE_ALERT_TONES: readonly ToneStep[] = [
+  { frequencyHz: 659.25, delaySec: 0, durationSec: 0.1, peakGain: 0.065 },
+  { frequencyHz: 783.99, delaySec: 0.12, durationSec: 0.14, peakGain: 0.065 },
+];
+
+export const GROUP_RIDE_HELP_TONES: readonly ToneStep[] = [
+  { frequencyHz: 740, delaySec: 0, durationSec: 0.12, peakGain: 0.08 },
+  { frequencyHz: 987.77, delaySec: 0.14, durationSec: 0.12, peakGain: 0.085 },
+  { frequencyHz: 740, delaySec: 0.28, durationSec: 0.18, peakGain: 0.08 },
+];
+
+export const GROUP_RIDE_SOS_TONES: readonly ToneStep[] = [
+  { frequencyHz: 987.77, delaySec: 0, durationSec: 0.14, peakGain: 0.11 },
+  { frequencyHz: 659.25, delaySec: 0.16, durationSec: 0.14, peakGain: 0.11 },
+  { frequencyHz: 987.77, delaySec: 0.34, durationSec: 0.14, peakGain: 0.11 },
+  { frequencyHz: 659.25, delaySec: 0.5, durationSec: 0.2, peakGain: 0.11 },
 ];
 
 let sharedAudioContext: MinimalAudioContext | null = null;
@@ -127,7 +150,16 @@ export function playNotificationSound(
     return 'blocked';
   }
 
-  const steps = kind === 'chat_message' ? CHAT_MESSAGE_TONES : FRIEND_REQUEST_TONES;
+  const steps =
+    kind === 'chat_message'
+      ? CHAT_MESSAGE_TONES
+      : kind === 'friend_request'
+        ? FRIEND_REQUEST_TONES
+        : kind === 'group_ride_alert'
+          ? GROUP_RIDE_ALERT_TONES
+          : kind === 'group_ride_help'
+            ? GROUP_RIDE_HELP_TONES
+            : GROUP_RIDE_SOS_TONES;
 
   try {
     const baseTime = ctx.currentTime;

@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../supabase/database.types';
 import type {
   CreateGroupRideInput,
+  GroupRideAlertItem,
   GroupRideEventItem,
   GroupRideFriendInvitationItem,
   GroupRideJoinRequestItem,
@@ -14,8 +15,10 @@ import type {
   GroupRideTransportCategory,
   MyGroupRideInvitationItem,
   MyGroupRideRequestItem,
+  SendGroupRideAlertInput,
 } from '../../features/groupRide/groupRideTypes';
 import { normalizeGroupUsername } from '../../features/groupRide/groupRideLogic';
+import { normalizeGroupRideAlertRow } from '../../features/groupRide/groupRideAlertLogic';
 
 export class UserFacingGroupRideError extends Error {
   constructor(message: string) {
@@ -834,4 +837,75 @@ export async function getGroupRideLocations(
   if (error) throw error;
   return Array.isArray(data) ? data : [];
 }
+
+export async function sendGroupRideAlert(
+  client: SupabaseClient<Database>,
+  input: SendGroupRideAlertInput
+): Promise<GroupRideAlertItem> {
+  const { data, error } = await client.rpc('send_group_ride_alert', {
+    p_ride_id: input.rideId,
+    p_alert_kind: input.kind,
+    p_client_request_id: input.clientRequestId ?? null,
+    p_latitude: input.location?.latitude ?? null,
+    p_longitude: input.location?.longitude ?? null,
+    p_accuracy_m: input.location?.accuracyMeters ?? null,
+    p_location_captured_at: input.location?.capturedAtIso ?? null,
+  });
+  if (error) throw error;
+  const normalized = normalizeGroupRideAlertRow(data, input.rideId);
+  if (!normalized) {
+    throw new UserFacingGroupRideError('Server returned an unexpected alert response. Please try again.');
+  }
+  return normalized;
+}
+
+export async function listGroupRideAlerts(
+  client: SupabaseClient<Database>,
+  rideId: string,
+  limit = 50
+): Promise<GroupRideAlertItem[]> {
+  const { data, error } = await client.rpc('list_group_ride_alerts', {
+    p_ride_id: rideId,
+    p_limit: limit,
+  });
+  if (error) throw error;
+  if (!Array.isArray(data)) return [];
+  const localNow = Date.now();
+  return data
+    .map((row) => normalizeGroupRideAlertRow(row, rideId, localNow))
+    .filter((item): item is GroupRideAlertItem => item !== null);
+}
+
+export async function acknowledgeGroupRideAlert(
+  client: SupabaseClient<Database>,
+  alertId: string,
+  expectedRideId?: string
+): Promise<GroupRideAlertItem> {
+  const { data, error } = await client.rpc('acknowledge_group_ride_alert', {
+    p_alert_id: alertId,
+  });
+  if (error) throw error;
+  const normalized = normalizeGroupRideAlertRow(data, expectedRideId);
+  if (!normalized) {
+    throw new UserFacingGroupRideError('Server returned an unexpected acknowledgement response.');
+  }
+  return normalized;
+}
+
+export async function resolveGroupRideSos(
+  client: SupabaseClient<Database>,
+  alertId: string,
+  expectedRideId?: string
+): Promise<GroupRideAlertItem> {
+  const { data, error } = await client.rpc('resolve_group_ride_sos', {
+    p_alert_id: alertId,
+  });
+  if (error) throw error;
+  const normalized = normalizeGroupRideAlertRow(data, expectedRideId);
+  if (!normalized) {
+    throw new UserFacingGroupRideError('Server returned an unexpected SOS resolution response.');
+  }
+  return normalized;
+}
+
 

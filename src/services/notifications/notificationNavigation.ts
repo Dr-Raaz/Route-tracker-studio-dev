@@ -3,6 +3,8 @@ export type AndroidPushNotificationPayload = {
   conversationId?: string;
   sessionId?: string;
   groupRideId?: string;
+  groupRideAlertId?: string;
+  groupRideAlertKind?: string;
 };
 
 export type AndroidPushNotificationDestination =
@@ -21,7 +23,7 @@ export function getAndroidPushNotificationDestination(
   if (type === 'friend_request') return 'friends';
   if (type === 'tracking_route') return 'live';
   if (type === 'live_share_family') return 'family';
-  if (type === 'group_ride_update') return 'group-ride';
+  if (type === 'group_ride_update' || type === 'group_ride_alert') return 'group-ride';
   if (type === 'live_share_chat' || type === 'chat_message' || type.startsWith('location_')) {
     return 'chat';
   }
