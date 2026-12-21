@@ -265,31 +265,33 @@ select is(
   '23: Ride 1 location broadcasts are never sent to other-ride members or outsiders'
 );
 
-select ok(
-  not exists (
-    select 1
-    from realtime.messages as rm
-    where rm.event = 'group_ride_location_updated'
-      and rm.payload->>'ride_id' = '90000000-0000-4000-8000-000000000001'
-      and (
-        (select count(*) from pg_catalog.jsonb_object_keys(rm.payload)) <> 10
-        or not (
-          rm.payload ?& array[
-            'ride_id',
-            'user_id',
-            'latitude',
-            'longitude',
-            'accuracy_m',
-            'heading',
-            'speed',
-            'captured_at',
-            'updated_at',
-            'server_now'
-          ]
-        )
-      )
+select is(
+  (
+    select coalesce(
+      pg_catalog.string_agg(distinct key_sig, ' | ' order by key_sig),
+      '<no_rows>'
+    )
+    from (
+      select
+        case
+          when rm.payload ? 'id'
+           and coalesce(rm.payload->>'id', '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          then 'non_uuid_id:'
+          else ''
+        end ||
+        (
+          select count(*)::text || ':' || pg_catalog.string_agg(k, ',' order by k)
+          from pg_catalog.jsonb_object_keys(rm.payload) as k
+        ) as key_sig
+      from realtime.messages as rm
+      where rm.event = 'group_ride_location_updated'
+        and rm.extension = 'broadcast'
+        and rm.private = true
+        and rm.payload->>'ride_id' = '90000000-0000-4000-8000-000000000001'
+    ) as t
   ),
-  '24: location broadcast payloads contain strictly the 10 expected GPS fields without tokens, passwords, or profile PII'
+  '11:accuracy_m,captured_at,heading,id,latitude,longitude,ride_id,server_now,speed,updated_at,user_id',
+  '24: location broadcast payloads contain strictly the 10 expected GPS fields plus Realtime UUID id (no tokens, passwords, or profile PII)'
 );
 
 -- Trigger cleanup: Rider B leaves Ride 1 -> Rider B row purged automatically.
