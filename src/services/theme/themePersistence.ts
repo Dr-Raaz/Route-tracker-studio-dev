@@ -44,6 +44,18 @@ export function normalizeAppSettings(raw: Partial<AppSettings> | undefined | nul
     unit,
     devTestMode: Boolean(raw?.devTestMode),
     muteNotificationSounds: Boolean(raw?.muteNotificationSounds),
+    groupRideVoiceAnnouncementsEnabled:
+      typeof raw?.groupRideVoiceAnnouncementsEnabled === 'boolean'
+        ? raw.groupRideVoiceAnnouncementsEnabled
+        : DEFAULT_SETTINGS.groupRideVoiceAnnouncementsEnabled,
+    groupRideVoiceAlertAnnouncementsEnabled:
+      typeof raw?.groupRideVoiceAlertAnnouncementsEnabled === 'boolean'
+        ? raw.groupRideVoiceAlertAnnouncementsEnabled
+        : DEFAULT_SETTINGS.groupRideVoiceAlertAnnouncementsEnabled,
+    groupRideVoiceStatusAnnouncementsEnabled:
+      typeof raw?.groupRideVoiceStatusAnnouncementsEnabled === 'boolean'
+        ? raw.groupRideVoiceStatusAnnouncementsEnabled
+        : DEFAULT_SETTINGS.groupRideVoiceStatusAnnouncementsEnabled,
   };
 }
 

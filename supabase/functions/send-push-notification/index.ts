@@ -179,6 +179,7 @@ Deno.serve(async (req) => {
     if (!ride) return json({ error: "Group Ride not found" }, 404);
 
     const uniqueRecipients = new Set<string>();
+    let activeParticipantCount: number | null = null;
     const eventTypeStr = eventRow.event_type;
     if (eventTypeStr === "join_requested" || eventTypeStr === "friend_invite_accepted") {
       const leaderTarget = eventRow.target_user_id || ride.leader_user_id;
@@ -203,6 +204,7 @@ Deno.serve(async (req) => {
       if (participantsError) {
         return json({ error: "Could not resolve Group Ride participants" }, 500);
       }
+      activeParticipantCount = (participants ?? []).filter((row) => Boolean(row.user_id)).length;
       for (const row of participants ?? []) {
         if (row.user_id && row.user_id !== user.id) uniqueRecipients.add(row.user_id);
       }
@@ -268,6 +270,9 @@ Deno.serve(async (req) => {
       type: "group_ride_update",
       groupRideId: ride.id,
       groupRideEventType: eventRow.event_type,
+      ...(eventRow.event_type === "ride_started" && activeParticipantCount !== null && activeParticipantCount >= 1
+        ? { participantCount: String(activeParticipantCount) }
+        : {}),
     };
   } else if (payload?.kind === "group_ride_alert" && typeof payload.alert_id === "string") {
     const { data: alertRow } = await admin.from("group_ride_alerts")

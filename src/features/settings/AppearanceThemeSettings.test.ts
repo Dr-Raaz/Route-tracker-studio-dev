@@ -154,10 +154,36 @@ test('IndexedDbService migrates legacy settings cleanly to Liquid Glass without 
   assert.equal(loadedSettings.visualTheme, 'liquid-glass');
   assert.equal(loadedSettings.design3Background, 'porcelain');
   assert.equal(loadedSettings.design3Surface, 'ivory');
+  assert.equal(loadedSettings.groupRideVoiceAnnouncementsEnabled, false);
+  assert.equal(loadedSettings.groupRideVoiceAlertAnnouncementsEnabled, true);
+  assert.equal(loadedSettings.groupRideVoiceStatusAnnouncementsEnabled, true);
 
   assert.equal(loadedJourneys.length, 1);
   assert.equal(loadedJourneys[0]?.id, 'journey-legacy-1');
   assert.equal(loadedJourneys[0]?.name, 'Morning Run');
+});
+
+test('Group Ride voice announcement settings default safely and persist across IndexedDB reload', async () => {
+  const dbName = nextDb();
+  const writer = new IndexedDbService(dbName);
+
+  const defaults = await writer.loadSettings();
+  assert.equal(defaults.groupRideVoiceAnnouncementsEnabled, false);
+  assert.equal(defaults.groupRideVoiceAlertAnnouncementsEnabled, true);
+  assert.equal(defaults.groupRideVoiceStatusAnnouncementsEnabled, true);
+
+  await writer.saveSettings({
+    ...defaults,
+    groupRideVoiceAnnouncementsEnabled: true,
+    groupRideVoiceAlertAnnouncementsEnabled: true,
+    groupRideVoiceStatusAnnouncementsEnabled: false,
+  });
+
+  const reader = new IndexedDbService(dbName);
+  const reloaded = await reader.loadSettings();
+  assert.equal(reloaded.groupRideVoiceAnnouncementsEnabled, true);
+  assert.equal(reloaded.groupRideVoiceAlertAnnouncementsEnabled, true);
+  assert.equal(reloaded.groupRideVoiceStatusAnnouncementsEnabled, false);
 });
 
 test('3D Theme settings persist across IndexedDB reload and preserve Light/Dark map mode when switching systems', async () => {

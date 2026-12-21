@@ -12,6 +12,9 @@ export interface AppSettings {
   unit: DistanceUnit;
   devTestMode: boolean;
   muteNotificationSounds: boolean;
+  groupRideVoiceAnnouncementsEnabled: boolean;
+  groupRideVoiceAlertAnnouncementsEnabled: boolean;
+  groupRideVoiceStatusAnnouncementsEnabled: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -22,5 +25,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   unit: 'km',
   devTestMode: false,
   muteNotificationSounds: false,
+  groupRideVoiceAnnouncementsEnabled: false,
+  groupRideVoiceAlertAnnouncementsEnabled: true,
+  groupRideVoiceStatusAnnouncementsEnabled: true,
 };
 

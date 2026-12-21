@@ -20,6 +20,11 @@ import {
   sendGroupRideAlert,
   toUserFacingGroupRideError,
 } from '../services/groupRide/groupRideService';
+import {
+  buildGroupRideAlertVoiceEventId,
+  buildRideStartedVoiceEventId,
+} from '../features/groupRide/groupRideVoiceLogic';
+import { getSharedGroupRideVoiceCoordinator } from '../services/groupRide/groupRideVoiceService';
 import { requestPushNotification } from '../services/notifications/pushNotificationService';
 import { playNotificationSound } from '../services/notifications/notificationSoundService';
 import type { GroupRideAlertUpdatedEvent } from '../services/realtime/userRealtimeChannel';
@@ -114,6 +119,57 @@ export function useGroupRideAlerts({
   const pendingRetryRef = useRef<{ rideId: string; kind: GroupRideAlertKind; clientRequestId: string } | null>(null);
   const seenAlertIdsRef = useRef<Set<string>>(new Set());
   const hasHydratedRideRef = useRef<string | null>(null);
+  const previousRideStateRef = useRef<{ id: string; status: GroupRideSession['status'] } | null>(null);
+
+  const activeParticipantIds = useMemo(
+    () => new Set((ride?.participants ?? []).map((participant) => participant.userId)),
+    [ride?.participants]
+  );
+
+  // Keep centralized voice announcement context synchronized with ride lifecycle and membership.
+  useEffect(() => {
+    const coordinator = getSharedGroupRideVoiceCoordinator();
+    const mappedStatus =
+      ride?.status === 'completed'
+        ? 'ended'
+        : ride?.status === 'cancelled'
+          ? 'cancelled'
+          : ride?.status === 'active'
+            ? 'active'
+            : ride?.status === 'lobby'
+              ? 'lobby'
+              : null;
+
+    coordinator.setActiveRideContext({
+      rideId: isAuthenticated && ride?.isServerBacked ? ride.id : null,
+      status: isAuthenticated && ride?.isServerBacked ? mappedStatus : null,
+      currentUserId,
+      activeParticipantIds,
+    });
+
+    const prev = previousRideStateRef.current;
+    if (
+      isAuthenticated &&
+      ride?.isServerBacked &&
+      prev &&
+      prev.id === ride.id &&
+      prev.status === 'lobby' &&
+      ride.status === 'active' &&
+      ride.participants.length >= 1
+    ) {
+      void coordinator.announce({
+        eventId: buildRideStartedVoiceEventId(ride.id),
+        rideId: ride.id,
+        kind: 'ride_started',
+        riderCount: ride.participants.length,
+        createdAtMs: Date.now(),
+        allowSelf: true,
+      });
+    }
+
+    previousRideStateRef.current =
+      isAuthenticated && ride?.isServerBacked ? { id: ride.id, status: ride.status } : null;
+  }, [activeParticipantIds, currentUserId, isAuthenticated, ride]);
 
   // Reset ride-scoped alert state strictly when switching rides or signing out.
   useEffect(() => {
@@ -166,13 +222,24 @@ export function useGroupRideAlerts({
         const isFirstHydration = hasHydratedRideRef.current !== targetRideId;
         hasHydratedRideRef.current = targetRideId;
 
+        const voiceCoordinator = getSharedGroupRideVoiceCoordinator();
         let highestNewPriorityKind: GroupRideAlertKind | null = null;
         for (const alert of fetched) {
           const wasSeen = seenAlertIdsRef.current.has(alert.id);
           seenAlertIdsRef.current.add(alert.id);
+          const voiceEventId = buildGroupRideAlertVoiceEventId(targetRideId, alert.id);
+          // Adjust server timestamp into the local clock so clock skew cannot drop fresh alerts.
+          const localCreatedAtMs = alert.createdAtMs - (alert.serverClockOffsetMs || 0);
+
+          if (isFirstHydration || alert.status !== 'active') {
+            // Seed dedup cache during initial hydration or for inactive/resolved alerts
+            // so reconnects never replay old alert announcements.
+            voiceCoordinator.markEventAnnounced(voiceEventId, targetRideId, localCreatedAtMs);
+            continue;
+          }
+
           if (
             !wasSeen &&
-            !isFirstHydration &&
             options?.playSoundForNew !== false &&
             alert.status === 'active' &&
             alert.senderUserId !== currentUserIdRef.current
@@ -184,6 +251,16 @@ export function useGroupRideAlerts({
             ) {
               highestNewPriorityKind = alert.kind;
             }
+
+            void voiceCoordinator.announce({
+              eventId: voiceEventId,
+              rideId: targetRideId,
+              kind: alert.kind,
+              subjectUserId: alert.senderUserId,
+              riderName: alert.senderDisplayName,
+              status: alert.status,
+              createdAtMs: localCreatedAtMs,
+            });
           }
         }
 
@@ -324,6 +401,11 @@ export function useGroupRideAlerts({
 
         pendingRetryRef.current = null;
         seenAlertIdsRef.current.add(saved.id);
+        getSharedGroupRideVoiceCoordinator().markEventAnnounced(
+          buildGroupRideAlertVoiceEventId(targetRideId, saved.id),
+          targetRideId,
+          saved.createdAtMs - (saved.serverClockOffsetMs || 0)
+        );
         setAlerts((prev) => mergeGroupRideAlerts(prev, [saved], targetRideId));
         setLastFeedback(GROUP_RIDE_ALERT_META[kind].sentConfirmation);
 

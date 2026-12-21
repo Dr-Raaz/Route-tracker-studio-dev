@@ -203,6 +203,117 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </div>
         </section>
 
+        {/* Group Ride Voice Announcements */}
+        <section
+          className="w3d-card rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg divide-y divide-white/60 dark:divide-white/10"
+          aria-labelledby="group-ride-voice-heading"
+        >
+          <div className="px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2
+                id="group-ride-voice-heading"
+                className="text-sm font-semibold text-slate-900 dark:text-white"
+              >
+                Group Ride Voice Announcements
+              </h2>
+              <p className="w3d-muted mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Off by default. Enabling allows spoken Group Ride alerts through your device&apos;s active audio output (speaker, wired headset, or Bluetooth). Coordinates are never spoken aloud.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.groupRideVoiceAnnouncementsEnabled}
+              aria-label="Group Ride voice announcements"
+              data-testid="toggle-group-ride-voice-master"
+              onClick={() =>
+                onUpdateSettings({
+                  groupRideVoiceAnnouncementsEnabled: !settings.groupRideVoiceAnnouncementsEnabled,
+                })
+              }
+              className={`min-h-[40px] px-3.5 py-1.5 rounded-2xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 self-start sm:self-center ${
+                settings.groupRideVoiceAnnouncementsEnabled
+                  ? 'w3d-btn-primary bg-blue-600 hover:bg-blue-700 text-white'
+                  : 'w3d-btn-secondary bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
+              }`}
+            >
+              {settings.groupRideVoiceAnnouncementsEnabled ? 'Voice: ON' : 'Voice: OFF'}
+            </button>
+          </div>
+
+          <div
+            className={`px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              !settings.groupRideVoiceAnnouncementsEnabled ? 'opacity-55' : ''
+            }`}
+          >
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Alert Announcements
+              </h3>
+              <p className="w3d-muted mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Speak Fuel, Break, Help, and SOS alerts. SOS interrupts lower-priority speech.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.groupRideVoiceAlertAnnouncementsEnabled}
+              aria-label="Alert voice announcements"
+              disabled={!settings.groupRideVoiceAnnouncementsEnabled}
+              data-testid="toggle-group-ride-voice-alerts"
+              onClick={() =>
+                onUpdateSettings({
+                  groupRideVoiceAlertAnnouncementsEnabled:
+                    !settings.groupRideVoiceAlertAnnouncementsEnabled,
+                })
+              }
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-2xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 self-start sm:self-center disabled:cursor-not-allowed ${
+                settings.groupRideVoiceAlertAnnouncementsEnabled
+                  ? 'w3d-btn-primary bg-blue-600 hover:bg-blue-700 text-white'
+                  : 'w3d-btn-secondary bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
+              }`}
+            >
+              {settings.groupRideVoiceAlertAnnouncementsEnabled ? 'Alerts: ON' : 'Alerts: OFF'}
+            </button>
+          </div>
+
+          <div
+            className={`px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              !settings.groupRideVoiceAnnouncementsEnabled ? 'opacity-55' : ''
+            }`}
+          >
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Rider-Status Announcements
+              </h3>
+              <p className="w3d-muted mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Speak ride start announcements, and falling-behind or stopped-rider updates when status detection is enabled. Background speech depends on Android allowing execution.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.groupRideVoiceStatusAnnouncementsEnabled}
+              aria-label="Rider-status voice announcements"
+              disabled={!settings.groupRideVoiceAnnouncementsEnabled}
+              data-testid="toggle-group-ride-voice-status"
+              onClick={() =>
+                onUpdateSettings({
+                  groupRideVoiceStatusAnnouncementsEnabled:
+                    !settings.groupRideVoiceStatusAnnouncementsEnabled,
+                })
+              }
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-2xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 self-start sm:self-center disabled:cursor-not-allowed ${
+                settings.groupRideVoiceStatusAnnouncementsEnabled
+                  ? 'w3d-btn-primary bg-blue-600 hover:bg-blue-700 text-white'
+                  : 'w3d-btn-secondary bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
+              }`}
+            >
+              {settings.groupRideVoiceStatusAnnouncementsEnabled ? 'Status: ON' : 'Status: OFF'}
+            </button>
+          </div>
+        </section>
+
         {/* Local Storage & GPX Management */}
         <section className="w3d-card rounded-3xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-2xl border border-white/70 dark:border-white/10 shadow-lg p-3.5 space-y-4">
           <div className="flex items-center gap-2">

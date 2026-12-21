@@ -7,6 +7,7 @@ import {
   readSyncThemeSnapshot,
   writeSyncThemeSnapshot,
 } from '../services/theme/themePersistence';
+import { syncGroupRideVoiceSettings } from '../services/groupRide/groupRideVoiceService';
 
 function getInitialSettings(): AppSettings {
   const initial = normalizeAppSettings(readSyncThemeSnapshot());
@@ -28,6 +29,11 @@ export function useSettings() {
         setSettings(normalized);
         applyThemeSettingsToDocument(normalized);
         writeSyncThemeSnapshot(normalized);
+        void syncGroupRideVoiceSettings({
+          enabled: normalized.groupRideVoiceAnnouncementsEnabled,
+          alertsEnabled: normalized.groupRideVoiceAlertAnnouncementsEnabled,
+          statusEnabled: normalized.groupRideVoiceStatusAnnouncementsEnabled,
+        });
         setLoaded(true);
       },
       (error) => {
@@ -48,6 +54,11 @@ export function useSettings() {
       const next = normalizeAppSettings({ ...prev, ...patch });
       applyThemeSettingsToDocument(next);
       writeSyncThemeSnapshot(next);
+      void syncGroupRideVoiceSettings({
+        enabled: next.groupRideVoiceAnnouncementsEnabled,
+        alertsEnabled: next.groupRideVoiceAlertAnnouncementsEnabled,
+        statusEnabled: next.groupRideVoiceStatusAnnouncementsEnabled,
+      });
       void indexedDbService.saveSettings(next).then(
         () => setPersistenceError(null),
         (error) => setPersistenceError(error instanceof Error ? error.message : 'Could not save settings locally.')

@@ -8,6 +8,7 @@ import android.os.Build;
 import com.getcapacitor.BridgeActivity;
 import com.wayline.gps.tracking.bridge.WaylineTrackingPlugin;
 import com.wayline.gps.notifications.WaylinePushPlugin;
+import com.wayline.gps.notifications.WaylineVoiceAnnouncementsPlugin;
 import com.wayline.gps.voice.WaylineVoicePlugin;
 import com.wayline.gps.video.WaylineVideoPlugin;
 import com.wayline.gps.attachment.WaylineAttachmentPlugin;
@@ -23,6 +24,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(WaylineTrackingPlugin.class);
         registerPlugin(WaylinePushPlugin.class);
+        registerPlugin(WaylineVoiceAnnouncementsPlugin.class);
         registerPlugin(WaylineVoicePlugin.class);
         registerPlugin(WaylineVideoPlugin.class);
         registerPlugin(WaylineAttachmentPlugin.class);

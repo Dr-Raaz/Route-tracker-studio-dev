@@ -129,6 +129,43 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
         ) {
             NotificationManagerCompat.from(this).notify(notificationId(notificationKey), builder.build())
         }
+
+        // Best-effort native TTS announcement for Group Ride alerts and ride starts.
+        // Strictly isolated so TTS failures never affect notification delivery or app behavior.
+        try {
+            val groupRideId = data["groupRideId"]?.takeIf { it.isNotBlank() }
+            val sentAtMs = if (message.sentTime > 0L) message.sentTime else System.currentTimeMillis()
+            val announcer = GroupRideVoiceAnnouncer.getInstance(applicationContext)
+            if (type == "group_ride_alert" && groupRideId != null && groupRideAlertId != null && groupRideAlertKind != null) {
+                announcer.announceFromPush(
+                    rideId = groupRideId,
+                    eventId = "alert:$groupRideId:$groupRideAlertId",
+                    kind = groupRideAlertKind,
+                    riderName = data["senderName"],
+                    riderCount = null,
+                    createdAtMs = sentAtMs,
+                )
+            } else if (type == "group_ride_update" && groupRideId != null) {
+                val rideEventType = data["groupRideEventType"]?.trim()
+                if (rideEventType == "ride_started") {
+                    val participantCount = data["participantCount"]?.toIntOrNull()
+                    if (participantCount != null && participantCount >= 1) {
+                        announcer.announceFromPush(
+                            rideId = groupRideId,
+                            eventId = "ride_started:$groupRideId",
+                            kind = "ride_started",
+                            riderName = null,
+                            riderCount = participantCount,
+                            createdAtMs = sentAtMs,
+                        )
+                    }
+                } else if (rideEventType == "ride_ended" || rideEventType == "ride_cancelled") {
+                    announcer.clearRide(groupRideId)
+                }
+            }
+        } catch (_: Exception) {
+            // Never let voice announcement errors interrupt FCM handling.
+        }
     }
 
     private fun appendConversationMessage(
