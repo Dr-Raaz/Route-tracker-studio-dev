@@ -65,13 +65,13 @@ values
     now()
   );
 
-insert into public.group_ride_participants (ride_id, user_id, role, status, transport_category)
+insert into public.group_ride_participants (ride_id, user_id, role, status, transport_category, left_at)
 values
-  ('95000000-0000-4000-8000-000000000001', '85000000-0000-4000-8000-000000000001', 'leader', 'active', 'motorcycle'),
-  ('95000000-0000-4000-8000-000000000001', '85000000-0000-4000-8000-000000000002', 'rider', 'active', 'motorcycle'),
-  ('95000000-0000-4000-8000-000000000001', '85000000-0000-4000-8000-000000000003', 'sweep', 'active', 'motorcycle'),
-  ('95000000-0000-4000-8000-000000000001', '85000000-0000-4000-8000-000000000005', 'rider', 'left', 'motorcycle'),
-  ('95000000-0000-4000-8000-000000000002', '85000000-0000-4000-8000-000000000004', 'leader', 'active', 'car');
+  ('95000000-0000-4000-8000-000000000001', '85000000-0000-4000-8000-000000000001', 'leader', 'active', 'motorcycle', null),
+  ('95000000-0000-4000-8000-000000000001', '85000000-0000-4000-8000-000000000002', 'rider', 'active', 'motorcycle', null),
+  ('95000000-0000-4000-8000-000000000001', '85000000-0000-4000-8000-000000000003', 'sweep', 'active', 'motorcycle', null),
+  ('95000000-0000-4000-8000-000000000001', '85000000-0000-4000-8000-000000000005', 'rider', 'left', 'motorcycle', now()),
+  ('95000000-0000-4000-8000-000000000002', '85000000-0000-4000-8000-000000000004', 'leader', 'active', 'car', null);
 
 create temporary table gr_alert_ctx (
   fuel_id uuid,
@@ -406,9 +406,10 @@ select is(
 
 -- 29: Unauthorized non-sender/non-leader/non-sweep active rider cannot resolve SOS.
 set local role postgres;
-insert into public.group_ride_participants (ride_id, user_id, role, status, transport_category)
-values ('95000000-0000-4000-8000-000000000001', '85000000-0000-4000-8000-000000000005', 'rider', 'active', 'motorcycle')
-on conflict (ride_id, user_id) do update set status = 'active', role = 'rider';
+update public.group_ride_participants
+set status = 'active', role = 'rider', left_at = null
+where ride_id = '95000000-0000-4000-8000-000000000001'
+  and user_id = '85000000-0000-4000-8000-000000000005';
 select set_config('request.jwt.claims', '{"sub":"85000000-0000-4000-8000-000000000005","role":"authenticated","email_verified":true}', true);
 set local role authenticated;
 
