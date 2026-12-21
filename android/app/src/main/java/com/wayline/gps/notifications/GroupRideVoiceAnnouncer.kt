@@ -989,7 +989,8 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
             return
         }
 
-        when (val focusOutcome = requestAudioFocus()) {
+        val focusOutcome = requestAudioFocus()
+        when (focusOutcome) {
             AudioFocusState.GRANTED, AudioFocusState.DUCKED -> {
                 // Safe to proceed with playback.
             }
