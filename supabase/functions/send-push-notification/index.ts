@@ -449,6 +449,14 @@ Deno.serve(async (req) => {
       continue;
     }
 
+    const isDataOnlyAndroid =
+      eventType === "chat_message" ||
+      eventType === "group_ride_alert" ||
+      (eventType === "group_ride_update" &&
+        (data.groupRideEventType === "ride_started" ||
+          data.groupRideEventType === "ride_ended" ||
+          data.groupRideEventType === "ride_cancelled"));
+
     const results = await Promise.all(devices.map(async (device) => {
       const response = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
         method: "POST",
@@ -456,16 +464,18 @@ Deno.serve(async (req) => {
         body: JSON.stringify({
           message: {
             token: device.token,
-            // Chat messages and Group Ride alerts are data-only on Android so the
-            // native service can enforce suppression, deduplication, and priority
-            // channels consistently. Other event types keep standard FCM notifications.
-            ...(eventType === "chat_message" || eventType === "group_ride_alert"
+            // Chat messages, Group Ride alerts, and ride lifecycle updates (ride_started,
+            // ride_ended, ride_cancelled) are data-only on Android so the native service
+            // handles suppression, deduplication, priority channels, background voice
+            // announcements, and ended-ride cleanup consistently. Other event types keep
+            // standard FCM notification payloads.
+            ...(isDataOnlyAndroid
               ? {}
               : { notification: { title, body } }),
             data: { ...data, senderName, title, body },
             android: {
               priority: "HIGH",
-              ...(eventType === "chat_message" || eventType === "group_ride_alert"
+              ...(isDataOnlyAndroid
                 ? {}
                 : {
                     notification: {

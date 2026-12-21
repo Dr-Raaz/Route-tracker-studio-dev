@@ -15,6 +15,7 @@ import {
 import { createAuthSessionController, type AuthSessionController } from '../services/auth/authSession';
 import { authReducer, createInitialAuthState } from '../services/auth/authState';
 import { registerAndroidPushDevice } from '../services/notifications/androidPushRegistration';
+import { handleGroupRideVoiceSignOut } from '../services/groupRide/groupRideVoiceService';
 import { createWaylineListenerRegistry, WaylineTracking } from '../services/gps/WaylineTrackingPlugin';
 import { subscribeAppForegroundResume } from '../utils/platform';
 import {
@@ -57,6 +58,9 @@ export function useAuth() {
       // Defer Supabase data calls until after the Auth callback releases its internal lock.
       queueMicrotask(() => {
         void controller.handleAuthEvent(event, session);
+        if (event === 'SIGNED_OUT') {
+          void handleGroupRideVoiceSignOut();
+        }
         if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
           const isSigningOut = signingOutRef.current || event === 'SIGNED_OUT' || !session;
           if (!isSigningOut && capturedEpoch !== authSyncEpochRef.current) {
@@ -218,6 +222,7 @@ export function useAuth() {
           WaylineTracking.clearLiveSharingAuth().catch(() => undefined)
         );
       }
+      await handleGroupRideVoiceSignOut();
       await signOutLocally(client);
       sessionGeneration.current++;
       controllerRef.current?.resetResolvedUser();

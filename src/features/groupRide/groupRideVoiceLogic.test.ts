@@ -2,16 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_GROUP_RIDE_VOICE_SETTINGS,
+  VOICE_MAX_FUTURE_SKEW_MS,
+  VOICE_MAX_PLAYBACK_ATTEMPTS,
   VOICE_PRIORITY,
+  VOICE_RETRY_COOLDOWN_MS,
   VOICE_STALE_TTL_MS,
   buildGroupRideAlertVoiceEventId,
   buildRideStartedVoiceEventId,
   createGroupRideVoiceCoordinator,
   formatGroupRideAnnouncementText,
   getVoiceEventPriority,
+  isValidVoiceEventTimestamp,
   isVoiceEventAllowedBySettings,
   sanitizeSpokenRiderName,
   type GroupRideVoiceSpeakRequest,
+  type GroupRideVoiceSpeakerOutcome,
   type GroupRideVoiceSpeakerPort,
 } from './groupRideVoiceLogic';
 
@@ -34,21 +39,30 @@ function createDeferred<T = void>(): Deferred<T> {
 function createMockSpeaker(opts?: {
   manual?: boolean;
   failWith?: Error | null;
+  outcomeHandler?: (request: GroupRideVoiceSpeakRequest) => void | GroupRideVoiceSpeakerOutcome | Promise<void | GroupRideVoiceSpeakerOutcome>;
+  trackSeparatedRideLifecycle?: boolean;
 }) {
   const spoken: GroupRideVoiceSpeakRequest[] = [];
-  const pending = new Map<string, Deferred<void>>();
+  const pending = new Map<string, Deferred<void | GroupRideVoiceSpeakerOutcome>>();
   const clearedRides: string[] = [];
+  const cancelledRideSpeeches: string[] = [];
+  const endedRides: string[] = [];
+  const cancelledEvents: string[] = [];
   const externalMarks: Array<{ eventId: string; rideId: string; createdAtMs: number }> = [];
   let stopCalls = 0;
+  let signOutCalls = 0;
 
   const speaker: GroupRideVoiceSpeakerPort = {
     async speak(request) {
       spoken.push(request);
+      if (opts?.outcomeHandler) {
+        return opts.outcomeHandler(request);
+      }
       if (opts?.failWith) {
         throw opts.failWith;
       }
       if (opts?.manual) {
-        const d = createDeferred<void>();
+        const d = createDeferred<void | GroupRideVoiceSpeakerOutcome>();
         pending.set(request.utteranceId, d);
         return d.promise;
       }
@@ -65,9 +79,26 @@ function createMockSpeaker(opts?: {
     onExternalAnnounced(eventId, rideId, createdAtMs) {
       externalMarks.push({ eventId, rideId, createdAtMs });
     },
-    onClearRide(rideId) {
-      clearedRides.push(rideId);
-    },
+    ...(opts?.trackSeparatedRideLifecycle
+      ? {
+          onCancelRideSpeech(rideId: string) {
+            cancelledRideSpeeches.push(rideId);
+          },
+          onMarkRideEnded(rideId: string) {
+            endedRides.push(rideId);
+          },
+          onCancelEvent(eventId: string) {
+            cancelledEvents.push(eventId);
+          },
+          onSignOut() {
+            signOutCalls += 1;
+          },
+        }
+      : {
+          onClearRide(rideId: string) {
+            clearedRides.push(rideId);
+          },
+        }),
   };
 
   return {
@@ -75,13 +106,24 @@ function createMockSpeaker(opts?: {
     spoken,
     pending,
     clearedRides,
+    cancelledRideSpeeches,
+    endedRides,
+    cancelledEvents,
     externalMarks,
     getStopCalls: () => stopCalls,
-    finishFirst() {
-      const entry = pending.entries().next().value as [string, Deferred<void>] | undefined;
+    getSignOutCalls: () => signOutCalls,
+    finishFirst(outcome?: GroupRideVoiceSpeakerOutcome) {
+      const entry = pending.entries().next().value as [string, Deferred<void | GroupRideVoiceSpeakerOutcome>] | undefined;
       if (entry) {
         pending.delete(entry[0]);
-        entry[1].resolve();
+        entry[1].resolve(outcome);
+      }
+    },
+    finishByUtteranceId(utteranceId: string, outcome?: GroupRideVoiceSpeakerOutcome) {
+      const entry = pending.get(utteranceId);
+      if (entry) {
+        pending.delete(utteranceId);
+        entry.resolve(outcome);
       }
     },
   };
@@ -344,7 +386,9 @@ test('deduplicates repeated Realtime and FCM deliveries with the same stable eve
   assert.equal(duplicate.announced, false);
   assert.equal(duplicate.reason, 'duplicate_event');
   assert.equal(mock.spoken.length, 1);
-  assert.equal(mock.externalMarks[0]?.eventId, eventId);
+  // announce() delegates authoritative dedup to native speak() instead of pre-marking
+  // external dedup before playback succeeds (which would cause self-suppression on native).
+  assert.equal(mock.externalMarks.length, 0);
 
   // Reconnect/hydration pre-marks an already seen event so it is never spoken again.
   const preSeenId = buildGroupRideAlertVoiceEventId('ride-1', 'alert-preseen');
@@ -479,12 +523,14 @@ test('SOS interrupts lower-priority speech immediately and drops lower-priority 
   await Promise.resolve();
   await Promise.resolve();
 
-  assert.equal(mock.getStopCalls(), 1);
+  // Atomic preemption: single speak({ interrupt: true }) call with NO separate stop() beforehand.
+  assert.equal(mock.getStopCalls(), 0);
   assert.equal(mock.spoken.length, 2);
   assert.equal(mock.spoken[1]?.text, 'S O S from Priya.');
   assert.equal(mock.spoken[1]?.interrupt, true);
   assert.equal(coordinator.getDebugSnapshot().queueLength, 0);
 
+  mock.finishFirst();
   mock.finishFirst();
   await Promise.all([fuelPromise, sosPromise]);
 });
@@ -616,4 +662,402 @@ test('isolates TTS initialization and playback failures without throwing', async
   assert.equal(result.announced, false);
   assert.equal(result.reason, 'tts_error');
   assert.match(result.error ?? '', /missing_language_data/);
+});
+
+test('Phase 7: treats native authoritative dedup/suppression outcomes as non-error without double-speaking', async () => {
+  const nowMs = 1_700_000_000_000;
+  // Simulate FCM having already spoken/claimed alerts on the native side.
+  const mock = createMockSpeaker({
+    outcomeHandler: (req) => {
+      if (req.eventId === 'alert:ride-1:fcm-done') {
+        return { spoken: false, reason: 'duplicate_event' };
+      }
+      if (req.eventId === 'alert:ride-1:fcm-active') {
+        return { spoken: false, reason: 'in_progress' };
+      }
+      if (req.eventId === 'alert:ride-1:recording') {
+        return { spoken: false, reason: 'chat_recording_active' };
+      }
+      if (req.eventId === 'alert:ride-1:focus') {
+        return { spoken: false, reason: 'audio_focus_lost' };
+      }
+      return { spoken: true };
+    },
+  });
+  const coordinator = createGroupRideVoiceCoordinator(mock.speaker, { now: () => nowMs });
+  coordinator.updateSettings(ALL_ON);
+  coordinator.setActiveRideContext(ACTIVE_CONTEXT);
+
+  const dup = await coordinator.announce({
+    eventId: 'alert:ride-1:fcm-done',
+    rideId: 'ride-1',
+    kind: 'sos',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+  assert.equal(dup.announced, false);
+  assert.equal(dup.reason, 'duplicate_event');
+  assert.equal(dup.error, undefined);
+
+  const inProgress = await coordinator.announce({
+    eventId: 'alert:ride-1:fcm-active',
+    rideId: 'ride-1',
+    kind: 'help',
+    subjectUserId: 'sam',
+    riderName: 'Sam',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+  assert.equal(inProgress.announced, false);
+  assert.equal(inProgress.reason, 'in_progress');
+  assert.equal(inProgress.error, undefined);
+
+  const recording = await coordinator.announce({
+    eventId: 'alert:ride-1:recording',
+    rideId: 'ride-1',
+    kind: 'fuel',
+    subjectUserId: 'priya',
+    riderName: 'Priya',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+  assert.equal(recording.announced, false);
+  assert.equal(recording.reason, 'chat_recording_active');
+  assert.equal(recording.error, undefined);
+
+  const focusLost = await coordinator.announce({
+    eventId: 'alert:ride-1:focus',
+    rideId: 'ride-1',
+    kind: 'break',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+  assert.equal(focusLost.announced, false);
+  assert.equal(focusLost.reason, 'audio_focus_lost');
+  assert.equal(focusLost.error, undefined);
+});
+
+test('Phase 7: deselecting or switching active rides cancels in-memory speech without marking ride ended', async () => {
+  const nowMs = 1_700_000_000_000;
+  const mock = createMockSpeaker({ trackSeparatedRideLifecycle: true });
+  const coordinator = createGroupRideVoiceCoordinator(mock.speaker, { now: () => nowMs });
+  coordinator.updateSettings(ALL_ON);
+  coordinator.setActiveRideContext(ACTIVE_CONTEXT);
+
+  // Switch active Ride 1 -> Ride 2: must call onCancelRideSpeech, NOT onMarkRideEnded.
+  coordinator.setActiveRideContext({
+    rideId: 'ride-2',
+    status: 'active',
+    currentUserId: 'me',
+    activeParticipantIds: new Set(['me', 'alex']),
+  });
+  assert.deepEqual(mock.cancelledRideSpeeches, ['ride-1']);
+  assert.deepEqual(mock.endedRides, []);
+
+  // Deselect Ride 2 (null): must call onCancelRideSpeech, NOT onMarkRideEnded.
+  coordinator.setActiveRideContext({
+    rideId: null,
+    status: null,
+    currentUserId: 'me',
+    activeParticipantIds: new Set(),
+  });
+  assert.deepEqual(mock.cancelledRideSpeeches, ['ride-1', 'ride-2']);
+  assert.deepEqual(mock.endedRides, []);
+
+  // Returning to still-active Ride 1 must still announce alerts normally.
+  coordinator.setActiveRideContext(ACTIVE_CONTEXT);
+  const backOnRide1 = await coordinator.announce({
+    eventId: 'alert:ride-1:back',
+    rideId: 'ride-1',
+    kind: 'sos',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+  assert.equal(backOnRide1.announced, true);
+  assert.equal(mock.spoken.length, 1);
+
+  // Genuine terminal status marks the ride ended persistently.
+  coordinator.setActiveRideContext({
+    rideId: 'ride-1',
+    status: 'ended',
+    currentUserId: 'me',
+    activeParticipantIds: new Set(),
+  });
+  assert.deepEqual(mock.endedRides, ['ride-1']);
+
+  await coordinator.markRideEnded('ride-2');
+  assert.deepEqual(mock.endedRides, ['ride-1', 'ride-2']);
+});
+
+test('Phase 7: allows bounded retry after transient TTS failure within TTL, suppresses after completion or exhaustion', async () => {
+  let nowMs = 1_700_000_000_000;
+  let attempts = 0;
+  const mock = createMockSpeaker({
+    outcomeHandler: () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return { spoken: false, reason: 'tts_error_transient' };
+      }
+      return { spoken: true };
+    },
+  });
+  const coordinator = createGroupRideVoiceCoordinator(mock.speaker, { now: () => nowMs });
+  coordinator.updateSettings(ALL_ON);
+  coordinator.setActiveRideContext(ACTIVE_CONTEXT);
+
+  const event = {
+    eventId: 'alert:ride-1:retry-1',
+    rideId: 'ride-1',
+    kind: 'help' as const,
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  };
+
+  // First attempt fails transiently.
+  const first = await coordinator.announce(event);
+  assert.equal(first.announced, false);
+  assert.equal(first.reason, 'tts_error');
+
+  // Immediate retry during cooldown is throttled (no retry storm).
+  const throttled = await coordinator.announce(event);
+  assert.equal(throttled.announced, false);
+  assert.equal(throttled.reason, 'in_progress');
+  assert.equal(attempts, 1);
+
+  // Retry after cooldown succeeds.
+  nowMs += VOICE_RETRY_COOLDOWN_MS + 100;
+  const second = await coordinator.announce(event);
+  assert.equal(second.announced, true);
+  assert.equal(attempts, 2);
+
+  // Once completed, it stays suppressed permanently within dedup TTL.
+  nowMs += 10_000;
+  const afterComplete = await coordinator.announce(event);
+  assert.equal(afterComplete.announced, false);
+  assert.equal(afterComplete.reason, 'duplicate_event');
+  assert.equal(attempts, 2);
+
+  // Exhausted failure stops retrying after VOICE_MAX_PLAYBACK_ATTEMPTS.
+  let alwaysFailCalls = 0;
+  const failMock = createMockSpeaker({
+    outcomeHandler: () => {
+      alwaysFailCalls += 1;
+      return { spoken: false, reason: 'tts_speak_failed' };
+    },
+  });
+  const failCoord = createGroupRideVoiceCoordinator(failMock.speaker, { now: () => nowMs });
+  failCoord.updateSettings(ALL_ON);
+  failCoord.setActiveRideContext(ACTIVE_CONTEXT);
+  const badEvent = { ...event, eventId: 'alert:ride-1:always-fail', createdAtMs: nowMs };
+
+  for (let i = 0; i < VOICE_MAX_PLAYBACK_ATTEMPTS; i += 1) {
+    const res = await failCoord.announce(badEvent);
+    assert.equal(res.reason, 'tts_error');
+    nowMs += VOICE_RETRY_COOLDOWN_MS + 100;
+  }
+  const exhausted = await failCoord.announce(badEvent);
+  assert.equal(exhausted.announced, false);
+  assert.equal(exhausted.reason, 'retry_exhausted');
+  assert.equal(alwaysFailCalls, VOICE_MAX_PLAYBACK_ATTEMPTS);
+});
+
+test('Phase 7: validates future clock skew, NaN, Infinity, zero, and negative timestamps', async () => {
+  const nowMs = 1_700_000_000_000;
+  const ttl = VOICE_STALE_TTL_MS.sos;
+
+  assert.equal(isValidVoiceEventTimestamp(nowMs, nowMs, ttl), true);
+  assert.equal(isValidVoiceEventTimestamp(nowMs + VOICE_MAX_FUTURE_SKEW_MS, nowMs, ttl), true);
+  assert.equal(isValidVoiceEventTimestamp(nowMs + VOICE_MAX_FUTURE_SKEW_MS + 1, nowMs, ttl), false);
+  assert.equal(isValidVoiceEventTimestamp(nowMs - ttl - 1, nowMs, ttl), false);
+  assert.equal(isValidVoiceEventTimestamp(0, nowMs, ttl), false);
+  assert.equal(isValidVoiceEventTimestamp(-1000, nowMs, ttl), false);
+  assert.equal(isValidVoiceEventTimestamp(Number.NaN, nowMs, ttl), false);
+  assert.equal(isValidVoiceEventTimestamp(Number.POSITIVE_INFINITY, nowMs, ttl), false);
+
+  const mock = createMockSpeaker();
+  const coordinator = createGroupRideVoiceCoordinator(mock.speaker, { now: () => nowMs });
+  coordinator.updateSettings(ALL_ON);
+  coordinator.setActiveRideContext(ACTIVE_CONTEXT);
+
+  const future = await coordinator.announce({
+    eventId: 'alert:ride-1:future',
+    rideId: 'ride-1',
+    kind: 'sos',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs + VOICE_MAX_FUTURE_SKEW_MS + 5_000,
+  });
+  assert.equal(future.announced, false);
+  assert.equal(future.reason, 'stale_event');
+  assert.equal(mock.spoken.length, 0);
+});
+
+test('Phase 7: cancelEvent removes resolved/cancelled alert from queue without disturbing unrelated alerts', async () => {
+  const nowMs = 1_700_000_000_000;
+  const mock = createMockSpeaker({ manual: true, trackSeparatedRideLifecycle: true });
+  const coordinator = createGroupRideVoiceCoordinator(mock.speaker, { now: () => nowMs });
+  coordinator.updateSettings(ALL_ON);
+  coordinator.setActiveRideContext(ACTIVE_CONTEXT);
+
+  // Start speaking an SOS alert.
+  const sos1 = coordinator.announce({
+    eventId: 'alert:ride-1:sos-1',
+    rideId: 'ride-1',
+    kind: 'sos',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+
+  // Queue two alerts behind it.
+  await coordinator.announce({
+    eventId: 'alert:ride-1:help-resolved',
+    rideId: 'ride-1',
+    kind: 'help',
+    subjectUserId: 'sam',
+    riderName: 'Sam',
+    status: 'active',
+    createdAtMs: nowMs + 100,
+  });
+  await coordinator.announce({
+    eventId: 'alert:ride-1:fuel-keep',
+    rideId: 'ride-1',
+    kind: 'fuel',
+    subjectUserId: 'priya',
+    riderName: 'Priya',
+    status: 'active',
+    createdAtMs: nowMs + 200,
+  });
+  assert.equal(coordinator.getDebugSnapshot().queueLength, 2);
+
+  // Resolve the queued Help alert: only Help is removed, active SOS and queued Fuel stay intact.
+  await coordinator.cancelEvent('alert:ride-1:help-resolved');
+  assert.deepEqual(mock.cancelledEvents, ['alert:ride-1:help-resolved']);
+  assert.equal(coordinator.getDebugSnapshot().queueLength, 1);
+
+  // Finish SOS -> Fuel speaks next (Help is skipped).
+  mock.finishFirst();
+  await sos1;
+  await Promise.resolve();
+  assert.equal(mock.spoken.length, 2);
+  assert.equal(mock.spoken[1]?.text, 'Priya needs fuel.');
+
+  mock.finishFirst();
+  // Late duplicate of cancelled alert stays suppressed.
+  const lateDup = await coordinator.announce({
+    eventId: 'alert:ride-1:help-resolved',
+    rideId: 'ride-1',
+    kind: 'help',
+    subjectUserId: 'sam',
+    riderName: 'Sam',
+    status: 'active',
+    createdAtMs: nowMs + 300,
+  });
+  assert.equal(lateDup.announced, false);
+  assert.equal(lateDup.reason, 'cancelled');
+});
+
+test('Phase 7: SOS preemption preserves equal-priority queued SOS alerts', async () => {
+  const nowMs = 1_700_000_000_000;
+  const mock = createMockSpeaker({ manual: true });
+  const coordinator = createGroupRideVoiceCoordinator(mock.speaker, { now: () => nowMs });
+  coordinator.updateSettings(ALL_ON);
+  coordinator.setActiveRideContext(ACTIVE_CONTEXT);
+
+  const fuel = coordinator.announce({
+    eventId: 'alert:ride-1:fuel-bg',
+    rideId: 'ride-1',
+    kind: 'fuel',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+  const sos1 = coordinator.announce({
+    eventId: 'alert:ride-1:sos-a',
+    rideId: 'ride-1',
+    kind: 'sos',
+    subjectUserId: 'sam',
+    riderName: 'Sam',
+    status: 'active',
+    createdAtMs: nowMs + 100,
+  });
+  // Second SOS arrives while first SOS is active (equal priority -> queues, never drops).
+  const sos2 = await coordinator.announce({
+    eventId: 'alert:ride-1:sos-b',
+    rideId: 'ride-1',
+    kind: 'sos',
+    subjectUserId: 'priya',
+    riderName: 'Priya',
+    status: 'active',
+    createdAtMs: nowMs + 200,
+  });
+
+  assert.equal(sos2.queued, true);
+  assert.equal(mock.getStopCalls(), 0);
+  assert.equal(coordinator.getDebugSnapshot().queueLength, 1);
+
+  mock.finishFirst();
+  mock.finishFirst();
+  await Promise.all([fuel, sos1]);
+  await Promise.resolve();
+  mock.finishFirst();
+});
+
+test('Phase 7: resetForSignOut clears queues, dedup state, disables voice, and notifies native', async () => {
+  const nowMs = 1_700_000_000_000;
+  const mock = createMockSpeaker({ manual: true, trackSeparatedRideLifecycle: true });
+  const coordinator = createGroupRideVoiceCoordinator(mock.speaker, { now: () => nowMs });
+  coordinator.updateSettings(ALL_ON);
+  coordinator.setActiveRideContext(ACTIVE_CONTEXT);
+
+  const activePromise = coordinator.announce({
+    eventId: 'alert:ride-1:before-signout',
+    rideId: 'ride-1',
+    kind: 'help',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+
+  await coordinator.resetForSignOut();
+  assert.equal(mock.getSignOutCalls(), 1);
+  assert.equal(coordinator.getDebugSnapshot().queueLength, 0);
+  assert.equal(coordinator.getDebugSnapshot().dedupSize, 0);
+  assert.equal(coordinator.getDebugSnapshot().activeRideId, null);
+
+  const blockedAfterSignOut = await coordinator.announce({
+    eventId: 'alert:ride-1:after-signout',
+    rideId: 'ride-1',
+    kind: 'sos',
+    subjectUserId: 'alex',
+    riderName: 'Alex',
+    status: 'active',
+    createdAtMs: nowMs,
+  });
+  assert.equal(blockedAfterSignOut.announced, false);
+  assert.equal(blockedAfterSignOut.reason, 'master_disabled');
+
+  mock.finishFirst();
+  await activePromise;
+});
+
+test('Phase 7: strips 2-decimal coordinate pairs while preserving ordinary rider names', () => {
+  assert.equal(sanitizeSpokenRiderName('Alex 37.77, -122.42'), 'Alex');
+  assert.equal(sanitizeSpokenRiderName('-33.86; 151.20'), 'A rider');
+  assert.equal(sanitizeSpokenRiderName('Sam 51.50 / -0.12'), 'Sam');
+  assert.equal(sanitizeSpokenRiderName('Rider 2'), 'Rider 2');
+  assert.equal(sanitizeSpokenRiderName('Sam 24.5'), 'Sam 24.5');
+  assert.equal(sanitizeSpokenRiderName('Version 99.50, 200.50'), 'Version 99.50, 200.50');
 });

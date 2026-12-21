@@ -3,6 +3,7 @@ import {
   createGroupRideVoiceCoordinator,
   type GroupRideVoiceCoordinator,
   type GroupRideVoiceSettings,
+  type GroupRideVoiceSpeakerOutcome,
   type GroupRideVoiceSpeakRequest,
   type GroupRideVoiceSpeakerPort,
 } from '../../features/groupRide/groupRideVoiceLogic';
@@ -29,6 +30,10 @@ interface WaylineVoiceAnnouncementsNativePlugin {
     rideId: string;
     timestampMs: number;
   }): Promise<void>;
+  cancelRideSpeech(options: { rideId: string }): Promise<void>;
+  markRideEnded(options: { rideId: string }): Promise<void>;
+  cancelEvent(options: { eventId: string }): Promise<void>;
+  clearForSignOut(): Promise<void>;
   clearRide(options: { rideId: string }): Promise<void>;
   getStatus(): Promise<{
     ready: boolean;
@@ -110,7 +115,7 @@ function speakWithWebFallback(request: GroupRideVoiceSpeakRequest): Promise<void
 
 function createPlatformSpeakerPort(): GroupRideVoiceSpeakerPort {
   return {
-    async speak(request: GroupRideVoiceSpeakRequest): Promise<void> {
+    async speak(request: GroupRideVoiceSpeakRequest): Promise<void | GroupRideVoiceSpeakerOutcome> {
       if (isNativeAndroid()) {
         const result = await WaylineVoiceAnnouncementsNative.speak({
           utteranceId: request.utteranceId,
@@ -120,12 +125,12 @@ function createPlatformSpeakerPort(): GroupRideVoiceSpeakerPort {
           text: request.text,
           priority: request.priority,
           interrupt: request.interrupt,
-          createdAtMs: request.createdAtMs,
+          createdAtMs: Math.round(request.createdAtMs),
         });
-        if (!result.spoken) {
-          throw new Error(result.reason || 'native_tts_declined');
-        }
-        return;
+        return {
+          spoken: Boolean(result.spoken),
+          reason: result.reason,
+        };
       }
 
       await speakWithWebFallback(request);
@@ -152,20 +157,50 @@ function createPlatformSpeakerPort(): GroupRideVoiceSpeakerPort {
 
     onExternalAnnounced(eventId: string, rideId: string, createdAtMs: number): void {
       if (!isNativeAndroid()) return;
-      // Sync dedup ID to native SharedPreferences so duplicate FCM pushes stay silent.
+      // Sync dedup ID for already-seen/hydrated/own alerts so duplicate FCM pushes stay silent.
       void WaylineVoiceAnnouncementsNative.markEventAnnounced({
         eventId,
         rideId,
-        timestampMs: createdAtMs,
+        timestampMs: Math.round(createdAtMs),
       }).catch(() => {
         // Best-effort cross-channel dedup sync.
       });
     },
 
-    onClearRide(rideId: string): void {
+    onCancelRideSpeech(rideId: string): void {
       if (!isNativeAndroid()) return;
-      void WaylineVoiceAnnouncementsNative.clearRide({ rideId }).catch(() => {
-        // Best-effort native cleanup.
+      void WaylineVoiceAnnouncementsNative.cancelRideSpeech({ rideId }).catch(() => {
+        // Best-effort in-memory cancellation (never blacklists active rides).
+      });
+    },
+
+    onMarkRideEnded(rideId: string): void {
+      if (!isNativeAndroid()) return;
+      void WaylineVoiceAnnouncementsNative.markRideEnded({ rideId }).catch(() => {
+        // Best-effort terminal ride persistence.
+      });
+    },
+
+    onCancelEvent(eventId: string): void {
+      if (!isNativeAndroid()) return;
+      void WaylineVoiceAnnouncementsNative.cancelEvent({ eventId }).catch(() => {
+        // Best-effort removal of resolved/cancelled alert from native queue.
+      });
+    },
+
+    onSignOut(): void {
+      if (!isNativeAndroid()) {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          try {
+            window.speechSynthesis.cancel();
+          } catch {
+            // Ignore browser cancel errors.
+          }
+        }
+        return;
+      }
+      void WaylineVoiceAnnouncementsNative.clearForSignOut().catch(() => {
+        // Best-effort sign-out cleanup.
       });
     },
   };
@@ -197,5 +232,20 @@ export async function syncGroupRideVoiceSettings(
     });
   } catch {
     // Settings remain safely persisted in IndexedDB even if native sync fails temporarily.
+  }
+}
+
+/**
+ * Stops active speech, clears in-memory queues/conditions/dedup state, and disables
+ * native background voice announcements on sign-out so a previous user's FCM token
+ * cannot speak on a shared device.
+ */
+export async function handleGroupRideVoiceSignOut(): Promise<void> {
+  await sharedCoordinator.resetForSignOut();
+  if (!isNativeAndroid()) return;
+  try {
+    await WaylineVoiceAnnouncementsNative.clearForSignOut();
+  } catch {
+    // Best-effort native cleanup.
   }
 }

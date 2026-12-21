@@ -62,13 +62,24 @@ export const VOICE_STALE_TTL_MS: Readonly<Record<GroupRideVoiceEventKind, number
 
 export const VOICE_DEDUP_MAX_ENTRIES = 256;
 export const VOICE_DEDUP_TTL_MS = 30 * 60 * 1000;
+export const VOICE_MAX_FUTURE_SKEW_MS = 30_000;
+export const VOICE_MAX_PLAYBACK_ATTEMPTS = 2;
+export const VOICE_RETRY_COOLDOWN_MS = 1_000;
+
+export type GroupRideVoiceEventLifecycleState =
+  | 'queued'
+  | 'speaking'
+  | 'completed'
+  | 'failed'
+  | 'expired'
+  | 'cancelled';
 
 export interface GroupRideVoiceEvent {
   /** Stable unique ID shared across Realtime and FCM (e.g. `alert:<rideId>:<alertId>`). */
   eventId: string;
   rideId: string;
   kind: GroupRideVoiceEventKind;
-  /** Event creation time (epoch ms). Used to drop stale queued/replayed events. */
+  /** Event creation time (epoch ms). Used to drop stale queued/replayed/future events. */
   createdAtMs: number;
   /** Sender/subject user ID. Validated against active ride participants and current user. */
   subjectUserId?: string | null;
@@ -96,13 +107,19 @@ export type GroupRideVoiceRejectionReason =
   | 'category_disabled'
   | 'no_active_ride'
   | 'wrong_ride'
+  | 'ride_ended'
   | 'inactive_status'
+  | 'cancelled'
   | 'self_event'
   | 'participant_not_active'
   | 'stale_event'
   | 'duplicate_event'
+  | 'in_progress'
+  | 'retry_exhausted'
   | 'ongoing_condition_active'
   | 'invalid_event_data'
+  | 'chat_recording_active'
+  | 'audio_focus_lost'
   | 'shut_down'
   | 'tts_error';
 
@@ -127,15 +144,52 @@ export interface GroupRideVoiceSpeakRequest {
   createdAtMs: number;
 }
 
+export interface GroupRideVoiceSpeakerOutcome {
+  spoken: boolean;
+  reason?: string;
+}
+
 /**
  * Port implemented by the native Android TTS plugin or Web speechSynthesis fallback.
- * Returned promise should resolve when playback finishes or has been handed off cleanly.
+ * Returning `{ spoken: false, reason }` allows non-error native suppression (e.g. dedup,
+ * ride ended, active voice recording, audio focus denial) without triggering TTS error paths.
  */
 export interface GroupRideVoiceSpeakerPort {
-  speak(request: GroupRideVoiceSpeakRequest): Promise<void>;
+  speak(request: GroupRideVoiceSpeakRequest): Promise<void | GroupRideVoiceSpeakerOutcome>;
   stop(): Promise<void>;
   onExternalAnnounced?(eventId: string, rideId: string, createdAtMs: number): void;
+  /** In-memory cancellation when deselecting/switching rides; must NOT blacklist active rides. */
+  onCancelRideSpeech?(rideId: string): void;
+  /** Persists a genuinely ended/cancelled/left/removed ride to block stale post-end events. */
+  onMarkRideEnded?(rideId: string): void;
+  /** Removes a specific resolved/cancelled event from queue/active speech without touching others. */
+  onCancelEvent?(eventId: string): void;
+  /** Clears voice queue/state on sign-out and disables native background speech. */
+  onSignOut?(): void;
+  /** @deprecated Legacy alias kept for compatibility; treated as onCancelRideSpeech/onMarkRideEnded fallback. */
   onClearRide?(rideId: string): void;
+}
+
+export const NON_ERROR_SUPPRESSION_REASONS: ReadonlySet<string> = new Set([
+  'duplicate_event',
+  'in_progress',
+  'ride_ended',
+  'cancelled',
+  'master_disabled',
+  'category_disabled',
+  'chat_recording_active',
+  'audio_focus_lost',
+  'audio_focus_delayed',
+  'stale_event',
+  'invalid_timestamp',
+  'superseded_by_sos',
+  'interrupted',
+  'stopped',
+  'shutdown',
+]);
+
+export function isNonErrorSuppressionReason(reason: string | undefined): boolean {
+  return typeof reason === 'string' && NON_ERROR_SUPPRESSION_REASONS.has(reason);
 }
 
 export function getVoiceEventPriority(kind: GroupRideVoiceEventKind): number {
@@ -167,11 +221,45 @@ export function buildRideStartedVoiceEventId(rideId: string): string {
   return `ride_started:${rideId}`;
 }
 
-const COORDINATE_PAIR_REGEX = /-?\d{1,3}\.\d{3,}\s*[,;/]\s*-?\d{1,3}\.\d{3,}/g;
+/**
+ * Validates that an epoch millisecond timestamp is finite, positive, within the
+ * event's stale TTL, and not unreasonably ahead of the local clock.
+ */
+export function isValidVoiceEventTimestamp(
+  createdAtMs: number,
+  nowMs: number,
+  ttlMs: number,
+  maxFutureSkewMs: number = VOICE_MAX_FUTURE_SKEW_MS
+): boolean {
+  if (typeof createdAtMs !== 'number' || !Number.isFinite(createdAtMs) || createdAtMs <= 0) {
+    return false;
+  }
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
+    return false;
+  }
+  if (nowMs - createdAtMs > ttlMs) {
+    return false;
+  }
+  if (createdAtMs - nowMs > maxFutureSkewMs) {
+    return false;
+  }
+  return true;
+}
+
+const COORDINATE_PAIR_REGEX = /(-?\d{1,3}\.\d{2,})\s*[,;/]\s*(-?\d{1,3}\.\d{2,})/g;
 const LONG_DECIMAL_REGEX = /-?\d{1,3}\.\d{4,}/g;
 const EMAIL_REGEX = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
 const URL_REGEX = /\bhttps?:\/\/\S+/gi;
 const CONTROL_CHARS_REGEX = /[\u0000-\u001F\u007F]/g;
+
+function isLikelyCoordinatePair(firstRaw: string, secondRaw: string): boolean {
+  const first = Number(firstRaw);
+  const second = Number(secondRaw);
+  if (!Number.isFinite(first) || !Number.isFinite(second)) return false;
+  const latLon = Math.abs(first) <= 90 && Math.abs(second) <= 180;
+  const lonLat = Math.abs(second) <= 90 && Math.abs(first) <= 180;
+  return latLon || lonLat;
+}
 
 /**
  * Sanitizes a participant display name so coordinates, emails, URLs,
@@ -183,7 +271,9 @@ export function sanitizeSpokenRiderName(raw: string | null | undefined): string 
     .replace(CONTROL_CHARS_REGEX, ' ')
     .replace(URL_REGEX, '')
     .replace(EMAIL_REGEX, '')
-    .replace(COORDINATE_PAIR_REGEX, '')
+    .replace(COORDINATE_PAIR_REGEX, (match, a: string, b: string) =>
+      isLikelyCoordinatePair(a, b) ? '' : match
+    )
     .replace(LONG_DECIMAL_REGEX, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -253,12 +343,23 @@ interface QueuedAnnouncement {
   priority: number;
   expiresAtMs: number;
   utteranceId: string;
+  conditionKey: string | null;
+}
+
+interface EventLifecycleRecord {
+  state: GroupRideVoiceEventLifecycleState;
+  recordedAtMs: number;
+  attempts: number;
+  lastAttemptAtMs: number;
 }
 
 export interface GroupRideVoiceCoordinatorOptions {
   now?: () => number;
   maxDedupEntries?: number;
   dedupTtlMs?: number;
+  maxFutureSkewMs?: number;
+  maxPlaybackAttempts?: number;
+  retryCooldownMs?: number;
 }
 
 export interface GroupRideVoiceCoordinator {
@@ -274,10 +375,16 @@ export interface GroupRideVoiceCoordinator {
   ): void;
   /** Evaluates, deduplicates, prioritizes, and speaks an announcement safely. */
   announce(event: GroupRideVoiceEvent): Promise<GroupRideVoiceAnnouncementResult>;
-  /** Stops active speech and clears queued utterances for the given ride. */
+  /** Removes a specific resolved/cancelled event from queued/active speech without touching others. */
+  cancelEvent(eventId: string): Promise<void>;
+  /** In-memory cancel when deselecting/switching rides; does NOT blacklist an active ride. */
   cancelForRide(rideId: string): Promise<void>;
+  /** Marks a ride as genuinely ended/cancelled/left/removed and cancels its speech. */
+  markRideEnded(rideId: string): Promise<void>;
   /** Stops active speech and clears all queued utterances. */
   stopAll(): Promise<void>;
+  /** Clears user-scoped state on sign-out and disables native background voice announcements. */
+  resetForSignOut(): Promise<void>;
   /** Permanently tears down the coordinator and rejects future announcements. */
   shutdown(): Promise<void>;
   /** Exposed strictly for diagnostics/testing. */
@@ -287,7 +394,35 @@ export interface GroupRideVoiceCoordinator {
     queueLength: number;
     dedupSize: number;
     activeConditionCount: number;
+    eventState?: Record<string, GroupRideVoiceEventLifecycleState>;
   };
+}
+
+function mapSuppressionReasonToRejection(reason: string): GroupRideVoiceRejectionReason {
+  switch (reason) {
+    case 'duplicate_event':
+      return 'duplicate_event';
+    case 'in_progress':
+      return 'in_progress';
+    case 'ride_ended':
+      return 'ride_ended';
+    case 'cancelled':
+      return 'cancelled';
+    case 'master_disabled':
+      return 'master_disabled';
+    case 'category_disabled':
+      return 'category_disabled';
+    case 'chat_recording_active':
+      return 'chat_recording_active';
+    case 'audio_focus_lost':
+    case 'audio_focus_delayed':
+      return 'audio_focus_lost';
+    case 'stale_event':
+    case 'invalid_timestamp':
+      return 'stale_event';
+    default:
+      return 'cancelled';
+  }
 }
 
 export function createGroupRideVoiceCoordinator(
@@ -297,6 +432,9 @@ export function createGroupRideVoiceCoordinator(
   const now = options.now ?? (() => Date.now());
   const maxDedupEntries = options.maxDedupEntries ?? VOICE_DEDUP_MAX_ENTRIES;
   const dedupTtlMs = options.dedupTtlMs ?? VOICE_DEDUP_TTL_MS;
+  const maxFutureSkewMs = options.maxFutureSkewMs ?? VOICE_MAX_FUTURE_SKEW_MS;
+  const maxPlaybackAttempts = options.maxPlaybackAttempts ?? VOICE_MAX_PLAYBACK_ATTEMPTS;
+  const retryCooldownMs = options.retryCooldownMs ?? VOICE_RETRY_COOLDOWN_MS;
 
   let settings: GroupRideVoiceSettings = { ...DEFAULT_GROUP_RIDE_VOICE_SETTINGS };
   let rideContext: ActiveRideVoiceContext = {
@@ -309,8 +447,8 @@ export function createGroupRideVoiceCoordinator(
   let isShutDown = false;
   let utteranceSeq = 0;
 
-  // Map<eventId, recordedAtMs> ordered by insertion for bounded LRU-style eviction.
-  const announcedEvents = new Map<string, number>();
+  // Map<eventId, EventLifecycleRecord> ordered by insertion for bounded eviction.
+  const eventStates = new Map<string, EventLifecycleRecord>();
   // Active ongoing rider status conditions keyed by `${rideId}:${userId}:${kind}`.
   const activeConditions = new Set<string>();
 
@@ -320,29 +458,73 @@ export function createGroupRideVoiceCoordinator(
   let draining = false;
   let generation = 0;
 
-  function pruneDedupCache(nowMs: number): void {
-    for (const [id, recordedAt] of announcedEvents) {
-      if (nowMs - recordedAt > dedupTtlMs) {
-        announcedEvents.delete(id);
+  function pruneEventStates(nowMs: number): void {
+    for (const [id, record] of eventStates) {
+      if (nowMs - record.recordedAtMs > dedupTtlMs) {
+        eventStates.delete(id);
       }
     }
-    while (announcedEvents.size > maxDedupEntries) {
-      const oldestKey = announcedEvents.keys().next().value;
+    while (eventStates.size > maxDedupEntries) {
+      const oldestKey = eventStates.keys().next().value;
       if (oldestKey === undefined) break;
-      announcedEvents.delete(oldestKey);
+      eventStates.delete(oldestKey);
     }
   }
 
-  function recordAnnouncedEvent(eventId: string, timestampMs: number): void {
-    if (!eventId) return;
-    announcedEvents.delete(eventId);
-    announcedEvents.set(eventId, timestampMs);
-    pruneDedupCache(timestampMs);
+  function setEventState(
+    eventId: string,
+    state: GroupRideVoiceEventLifecycleState,
+    timestampMs: number,
+    options?: { incrementAttempt?: boolean; keepAttempts?: boolean }
+  ): EventLifecycleRecord | null {
+    if (!eventId) return null;
+    const prev = eventStates.get(eventId);
+    const attempts = options?.incrementAttempt
+      ? (prev?.attempts ?? 0) + 1
+      : options?.keepAttempts
+        ? prev?.attempts ?? 0
+        : state === 'completed'
+          ? Math.max(prev?.attempts ?? 0, 1)
+          : prev?.attempts ?? 0;
+    const record: EventLifecycleRecord = {
+      state,
+      recordedAtMs: timestampMs,
+      attempts,
+      lastAttemptAtMs: options?.incrementAttempt ? timestampMs : prev?.lastAttemptAtMs ?? timestampMs,
+    };
+    eventStates.delete(eventId);
+    eventStates.set(eventId, record);
+    pruneEventStates(timestampMs);
+    return record;
   }
 
-  function isDuplicate(eventId: string, nowMs: number): boolean {
-    pruneDedupCache(nowMs);
-    return announcedEvents.has(eventId);
+  function checkEventEligibility(
+    eventId: string,
+    nowMs: number
+  ): { eligible: boolean; reason?: GroupRideVoiceRejectionReason } {
+    pruneEventStates(nowMs);
+    const record = eventStates.get(eventId);
+    if (!record) return { eligible: true };
+    switch (record.state) {
+      case 'completed':
+        return { eligible: false, reason: 'duplicate_event' };
+      case 'queued':
+      case 'speaking':
+        return { eligible: false, reason: 'in_progress' };
+      case 'cancelled':
+        return { eligible: false, reason: 'cancelled' };
+      case 'expired':
+        return { eligible: false, reason: 'stale_event' };
+      case 'failed': {
+        if (record.attempts >= maxPlaybackAttempts) {
+          return { eligible: false, reason: 'retry_exhausted' };
+        }
+        if (nowMs - record.lastAttemptAtMs < retryCooldownMs) {
+          return { eligible: false, reason: 'in_progress' };
+        }
+        return { eligible: true };
+      }
+    }
   }
 
   function makeConditionKey(
@@ -376,10 +558,38 @@ export function createGroupRideVoiceCoordinator(
     }
   }
 
+  function notifyCancelRideSpeech(rideId: string): void {
+    if (speaker.onCancelRideSpeech) {
+      speaker.onCancelRideSpeech(rideId);
+    } else {
+      speaker.onClearRide?.(rideId);
+    }
+  }
+
+  function notifyMarkRideEnded(rideId: string): void {
+    if (speaker.onMarkRideEnded) {
+      speaker.onMarkRideEnded(rideId);
+    } else {
+      speaker.onClearRide?.(rideId);
+    }
+  }
+
   function cancelForRideSync(rideId: string): boolean {
     clearConditionsForRide(rideId);
-    queue = queue.filter((item) => item.event.rideId !== rideId);
+    const removed: QueuedAnnouncement[] = [];
+    queue = queue.filter((item) => {
+      if (item.event.rideId === rideId) {
+        removed.push(item);
+        return false;
+      }
+      return true;
+    });
+    const nowMs = now();
+    for (const item of removed) {
+      setEventState(item.event.eventId, 'cancelled', nowMs, { keepAttempts: true });
+    }
     if (activeUtterance && activeUtterance.event.rideId === rideId) {
+      setEventState(activeUtterance.event.eventId, 'cancelled', nowMs, { keepAttempts: true });
       activeUtterance = null;
       generation += 1;
       return true;
@@ -388,7 +598,111 @@ export function createGroupRideVoiceCoordinator(
   }
 
   function dropExpiredQueued(nowMs: number): void {
-    queue = queue.filter((item) => nowMs <= item.expiresAtMs);
+    const kept: QueuedAnnouncement[] = [];
+    for (const item of queue) {
+      if (nowMs <= item.expiresAtMs) {
+        kept.push(item);
+      } else {
+        setEventState(item.event.eventId, 'expired', nowMs, { keepAttempts: true });
+        if (item.conditionKey) activeConditions.delete(item.conditionKey);
+      }
+    }
+    queue = kept;
+  }
+
+  function interpretSpeakerOutcome(
+    item: QueuedAnnouncement,
+    outcome: void | GroupRideVoiceSpeakerOutcome,
+    nowMs: number
+  ): GroupRideVoiceAnnouncementResult {
+    if (!outcome || outcome.spoken) {
+      setEventState(item.event.eventId, 'completed', nowMs, { keepAttempts: true });
+      return {
+        announced: true,
+        queued: false,
+        text: item.text,
+        priority: item.priority,
+      };
+    }
+
+    const reason = outcome.reason;
+    if (reason === 'duplicate_event' || reason === 'in_progress') {
+      // Native already owns or completed this event; suppress without treating as an error.
+      setEventState(item.event.eventId, 'completed', nowMs, { keepAttempts: true });
+      return {
+        announced: false,
+        priority: item.priority,
+        reason: mapSuppressionReasonToRejection(reason),
+      };
+    }
+
+    if (reason === 'interrupted' || reason === 'superseded_by_sos') {
+      return {
+        announced: false,
+        priority: item.priority,
+        reason: 'cancelled',
+      };
+    }
+
+    if (reason === 'cancelled' || reason === 'ride_ended') {
+      setEventState(item.event.eventId, 'cancelled', nowMs, { keepAttempts: true });
+      if (item.conditionKey) activeConditions.delete(item.conditionKey);
+      return {
+        announced: false,
+        priority: item.priority,
+        reason: mapSuppressionReasonToRejection(reason),
+      };
+    }
+
+    if (reason === 'stale_event' || reason === 'invalid_timestamp') {
+      setEventState(item.event.eventId, 'expired', nowMs, { keepAttempts: true });
+      if (item.conditionKey) activeConditions.delete(item.conditionKey);
+      return {
+        announced: false,
+        priority: item.priority,
+        reason: 'stale_event',
+      };
+    }
+
+    if (reason === 'master_disabled' || reason === 'category_disabled') {
+      eventStates.delete(item.event.eventId);
+      if (item.conditionKey) activeConditions.delete(item.conditionKey);
+      return {
+        announced: false,
+        priority: item.priority,
+        reason: mapSuppressionReasonToRejection(reason),
+      };
+    }
+
+    if (reason === 'chat_recording_active' || reason === 'audio_focus_lost' || reason === 'audio_focus_delayed') {
+      setEventState(item.event.eventId, 'failed', nowMs, { keepAttempts: true });
+      if (item.conditionKey) activeConditions.delete(item.conditionKey);
+      return {
+        announced: false,
+        priority: item.priority,
+        reason: mapSuppressionReasonToRejection(reason),
+      };
+    }
+
+    if (isNonErrorSuppressionReason(reason)) {
+      eventStates.delete(item.event.eventId);
+      if (item.conditionKey) activeConditions.delete(item.conditionKey);
+      return {
+        announced: false,
+        priority: item.priority,
+        reason: mapSuppressionReasonToRejection(reason ?? 'cancelled'),
+      };
+    }
+
+    // Real TTS initialization/playback failure: record failed so bounded retry is permitted.
+    setEventState(item.event.eventId, 'failed', nowMs, { keepAttempts: true });
+    if (item.conditionKey) activeConditions.delete(item.conditionKey);
+    return {
+      announced: false,
+      priority: item.priority,
+      reason: 'tts_error',
+      error: reason ?? 'native_tts_failed',
+    };
   }
 
   async function drainQueue(expectedGeneration: number): Promise<void> {
@@ -408,6 +722,8 @@ export function createGroupRideVoiceCoordinator(
           rideContext.status !== 'active' ||
           rideContext.rideId !== next.event.rideId
         ) {
+          eventStates.delete(next.event.eventId);
+          if (next.conditionKey) activeConditions.delete(next.conditionKey);
           continue;
         }
 
@@ -417,12 +733,15 @@ export function createGroupRideVoiceCoordinator(
           rideContext.activeParticipantIds.size > 0 &&
           !rideContext.activeParticipantIds.has(next.event.subjectUserId)
         ) {
+          setEventState(next.event.eventId, 'cancelled', nowMs, { keepAttempts: true });
+          if (next.conditionKey) activeConditions.delete(next.conditionKey);
           continue;
         }
 
         activeUtterance = next;
+        setEventState(next.event.eventId, 'speaking', nowMs, { incrementAttempt: true });
         try {
-          await speaker.speak({
+          const outcome = await speaker.speak({
             utteranceId: next.utteranceId,
             rideId: next.event.rideId,
             eventId: next.event.eventId,
@@ -432,8 +751,10 @@ export function createGroupRideVoiceCoordinator(
             interrupt: false,
             createdAtMs: next.event.createdAtMs,
           });
+          interpretSpeakerOutcome(next, outcome, now());
         } catch {
-          // Swallow speaker failures cleanly so subsequent higher-priority alerts still work.
+          setEventState(next.event.eventId, 'failed', now(), { keepAttempts: true });
+          if (next.conditionKey) activeConditions.delete(next.conditionKey);
         } finally {
           if (activeUtterance?.utteranceId === next.utteranceId) {
             activeUtterance = null;
@@ -442,7 +763,6 @@ export function createGroupRideVoiceCoordinator(
       }
     } finally {
       draining = false;
-      // If a higher-priority preemption bumped generation while exiting, drain remaining queue.
       if (!isShutDown && queue.length > 0 && !activeUtterance) {
         void drainQueue(generation);
       }
@@ -453,26 +773,28 @@ export function createGroupRideVoiceCoordinator(
     item: QueuedAnnouncement
   ): Promise<GroupRideVoiceAnnouncementResult> {
     const myGen = ++generation;
+    const nowMs = now();
     activeUtterance = item;
-    // Drop queued items strictly lower priority than an SOS emergency.
+    setEventState(item.event.eventId, 'speaking', nowMs, { incrementAttempt: true });
+
+    // Preserve equal/higher-priority queued items (including another SOS emergency).
     if (item.priority >= VOICE_PRIORITY.sos) {
-      queue = queue.filter((q) => q.priority >= item.priority);
+      const kept: QueuedAnnouncement[] = [];
+      for (const q of queue) {
+        if (q.priority >= item.priority) {
+          kept.push(q);
+        } else {
+          setEventState(q.event.eventId, 'cancelled', nowMs, { keepAttempts: true });
+          if (q.conditionKey) activeConditions.delete(q.conditionKey);
+        }
+      }
+      queue = kept;
     }
 
-    await safeStopSpeaker();
-
-    // If another higher-priority event preempted during stop, exit cleanly.
-    if (isShutDown || myGen !== generation) {
-      return {
-        announced: true,
-        interruptedLowerPriority: true,
-        text: item.text,
-        priority: item.priority,
-      };
-    }
-
+    // Atomic preemption: pass `interrupt: true` in a SINGLE speak() call so native
+    // can check priority and preserve higher/equal-priority queued FCM alerts.
     try {
-      await speaker.speak({
+      const outcome = await speaker.speak({
         utteranceId: item.utteranceId,
         rideId: item.event.rideId,
         eventId: item.event.eventId,
@@ -482,13 +804,14 @@ export function createGroupRideVoiceCoordinator(
         interrupt: true,
         createdAtMs: item.event.createdAtMs,
       });
+      const result = interpretSpeakerOutcome(item, outcome, now());
       return {
-        announced: true,
+        ...result,
         interruptedLowerPriority: true,
-        text: item.text,
-        priority: item.priority,
       };
     } catch (err) {
+      setEventState(item.event.eventId, 'failed', now(), { keepAttempts: true });
+      if (item.conditionKey) activeConditions.delete(item.conditionKey);
       return {
         announced: false,
         interruptedLowerPriority: true,
@@ -550,14 +873,27 @@ export function createGroupRideVoiceCoordinator(
         activeParticipantIds: new Set(nextContext.activeParticipantIds),
       };
 
-      const shouldCancelPrevious =
+      const rideChanged = previousRideId !== null && previousRideId !== nextContext.rideId;
+      const rideReachedTerminal =
         previousRideId !== null &&
-        (previousRideId !== nextContext.rideId ||
-          (previousStatus === 'active' && nextContext.status !== 'active'));
+        previousRideId === nextContext.rideId &&
+        previousStatus === 'active' &&
+        (nextContext.status === 'ended' || nextContext.status === 'cancelled');
+      const ridePausedToNonActive =
+        previousRideId !== null &&
+        previousRideId === nextContext.rideId &&
+        previousStatus === 'active' &&
+        (nextContext.status === 'lobby' || nextContext.status === null);
 
-      if (shouldCancelPrevious && previousRideId) {
+      if (previousRideId && (rideChanged || ridePausedToNonActive)) {
         const stoppedActive = cancelForRideSync(previousRideId);
-        speaker.onClearRide?.(previousRideId);
+        notifyCancelRideSpeech(previousRideId);
+        if (stoppedActive) {
+          void safeStopSpeaker();
+        }
+      } else if (previousRideId && rideReachedTerminal) {
+        const stoppedActive = cancelForRideSync(previousRideId);
+        notifyMarkRideEnded(previousRideId);
         if (stoppedActive) {
           void safeStopSpeaker();
         }
@@ -565,23 +901,33 @@ export function createGroupRideVoiceCoordinator(
 
       // Drop queued utterances for departed participants immediately.
       if (nextContext.activeParticipantIds.size > 0) {
-        queue = queue.filter((item) => {
-          if (!item.event.subjectUserId) return true;
-          return nextContext.activeParticipantIds.has(item.event.subjectUserId);
-        });
+        const nowMs = now();
+        const kept: QueuedAnnouncement[] = [];
+        for (const item of queue) {
+          if (!item.event.subjectUserId || nextContext.activeParticipantIds.has(item.event.subjectUserId)) {
+            kept.push(item);
+          } else {
+            setEventState(item.event.eventId, 'cancelled', nowMs, { keepAttempts: true });
+            if (item.conditionKey) activeConditions.delete(item.conditionKey);
+          }
+        }
+        queue = kept;
       }
     },
 
     markEventAnnounced(eventId: string, rideId?: string, timestampMs?: number): void {
       const ts = timestampMs ?? now();
-      recordAnnouncedEvent(eventId, ts);
+      setEventState(eventId, 'completed', ts);
       if (rideId) {
         speaker.onExternalAnnounced?.(eventId, rideId, ts);
       }
     },
 
     hasEventBeenAnnounced(eventId: string): boolean {
-      return isDuplicate(eventId, now());
+      const nowMs = now();
+      pruneEventStates(nowMs);
+      const state = eventStates.get(eventId)?.state;
+      return state === 'completed' || state === 'queued' || state === 'speaking';
     },
 
     clearRiderCondition(
@@ -637,12 +983,17 @@ export function createGroupRideVoiceCoordinator(
 
       const nowMs = now();
       const ttlMs = VOICE_STALE_TTL_MS[event.kind];
-      if (!Number.isFinite(event.createdAtMs) || nowMs - event.createdAtMs > ttlMs) {
+      if (!isValidVoiceEventTimestamp(event.createdAtMs, nowMs, ttlMs, maxFutureSkewMs)) {
         return { announced: false, reason: 'stale_event' };
       }
 
-      if (!event.eventId || isDuplicate(event.eventId, nowMs)) {
-        return { announced: false, reason: 'duplicate_event' };
+      if (!event.eventId) {
+        return { announced: false, reason: 'invalid_event_data' };
+      }
+
+      const eligibility = checkEventEligibility(event.eventId, nowMs);
+      if (!eligibility.eligible) {
+        return { announced: false, reason: eligibility.reason ?? 'duplicate_event' };
       }
 
       let conditionKey: string | null = null;
@@ -668,27 +1019,25 @@ export function createGroupRideVoiceCoordinator(
         priority,
         expiresAtMs: event.createdAtMs + ttlMs,
         utteranceId: `gr-voice-${++utteranceSeq}`,
+        conditionKey,
       };
 
-      // Mark dedup + ongoing condition immediately before speaking so concurrent
-      // Realtime/FCM deliveries cannot sneak through while TTS initializes.
-      recordAnnouncedEvent(event.eventId, nowMs);
       if (conditionKey) {
         activeConditions.add(conditionKey);
       }
-      speaker.onExternalAnnounced?.(event.eventId, event.rideId, event.createdAtMs);
 
-      // Interrupt immediately when incoming event has strictly higher priority than what's speaking.
+      // Interrupt atomically when incoming event has strictly higher priority than what's speaking.
       if (activeUtterance && priority > activeUtterance.priority) {
         return speakInterrupting(item);
       }
 
-      // If idle, speak directly so callers receive accurate TTS error results immediately.
+      // If idle, speak directly so callers receive accurate outcomes immediately.
       if (!activeUtterance && !draining && queue.length === 0) {
         const myGen = ++generation;
         activeUtterance = item;
+        setEventState(item.event.eventId, 'speaking', nowMs, { incrementAttempt: true });
         try {
-          await speaker.speak({
+          const outcome = await speaker.speak({
             utteranceId: item.utteranceId,
             rideId: item.event.rideId,
             eventId: item.event.eventId,
@@ -698,13 +1047,10 @@ export function createGroupRideVoiceCoordinator(
             interrupt: false,
             createdAtMs: item.event.createdAtMs,
           });
-          return {
-            announced: true,
-            queued: false,
-            text: item.text,
-            priority: item.priority,
-          };
+          return interpretSpeakerOutcome(item, outcome, now());
         } catch (err) {
+          setEventState(item.event.eventId, 'failed', now(), { keepAttempts: true });
+          if (conditionKey) activeConditions.delete(conditionKey);
           return {
             announced: false,
             priority: item.priority,
@@ -722,6 +1068,7 @@ export function createGroupRideVoiceCoordinator(
       }
 
       // Equal or lower priority than active utterance: enqueue by priority and drain safely.
+      setEventState(item.event.eventId, 'queued', nowMs, { keepAttempts: true });
       insertSorted(item);
       if (!draining && !activeUtterance) {
         void drainQueue(generation);
@@ -734,21 +1081,82 @@ export function createGroupRideVoiceCoordinator(
       };
     },
 
+    async cancelEvent(eventId: string): Promise<void> {
+      if (!eventId) return;
+      const nowMs = now();
+      setEventState(eventId, 'cancelled', nowMs, { keepAttempts: true });
+
+      const removedFromQueue = queue.filter((item) => item.event.eventId === eventId);
+      if (removedFromQueue.length > 0) {
+        queue = queue.filter((item) => item.event.eventId !== eventId);
+        for (const item of removedFromQueue) {
+          if (item.conditionKey) activeConditions.delete(item.conditionKey);
+        }
+      }
+
+      let stoppedActive = false;
+      if (activeUtterance && activeUtterance.event.eventId === eventId) {
+        if (activeUtterance.conditionKey) activeConditions.delete(activeUtterance.conditionKey);
+        activeUtterance = null;
+        generation += 1;
+        stoppedActive = true;
+      }
+
+      if (speaker.onCancelEvent) {
+        speaker.onCancelEvent(eventId);
+      } else if (stoppedActive) {
+        await safeStopSpeaker();
+      }
+    },
+
     async cancelForRide(rideId: string): Promise<void> {
       const stoppedActive = cancelForRideSync(rideId);
-      speaker.onClearRide?.(rideId);
+      notifyCancelRideSpeech(rideId);
+      if (stoppedActive) {
+        await safeStopSpeaker();
+      }
+    },
+
+    async markRideEnded(rideId: string): Promise<void> {
+      const stoppedActive = cancelForRideSync(rideId);
+      notifyMarkRideEnded(rideId);
       if (stoppedActive) {
         await safeStopSpeaker();
       }
     },
 
     async stopAll(): Promise<void> {
+      const nowMs = now();
+      for (const item of queue) {
+        setEventState(item.event.eventId, 'cancelled', nowMs, { keepAttempts: true });
+      }
       queue = [];
       if (activeUtterance) {
+        setEventState(activeUtterance.event.eventId, 'cancelled', nowMs, { keepAttempts: true });
         activeUtterance = null;
         generation += 1;
       }
       await safeStopSpeaker();
+    },
+
+    async resetForSignOut(): Promise<void> {
+      queue = [];
+      activeUtterance = null;
+      generation += 1;
+      activeConditions.clear();
+      eventStates.clear();
+      rideContext = {
+        rideId: null,
+        status: null,
+        currentUserId: null,
+        activeParticipantIds: new Set<string>(),
+      };
+      settings = { ...settings, enabled: false };
+      if (speaker.onSignOut) {
+        speaker.onSignOut();
+      } else {
+        await safeStopSpeaker();
+      }
     },
 
     async shutdown(): Promise<void> {
@@ -761,12 +1169,17 @@ export function createGroupRideVoiceCoordinator(
     },
 
     getDebugSnapshot() {
+      const stateSummary: Record<string, GroupRideVoiceEventLifecycleState> = {};
+      for (const [id, record] of eventStates) {
+        stateSummary[id] = record.state;
+      }
       return {
         activeRideId: rideContext.rideId,
         speakingPriority: activeUtterance?.priority ?? null,
         queueLength: queue.length,
-        dedupSize: announcedEvents.size,
+        dedupSize: eventStates.size,
         activeConditionCount: activeConditions.size,
+        eventState: stateSummary,
       };
     },
   };

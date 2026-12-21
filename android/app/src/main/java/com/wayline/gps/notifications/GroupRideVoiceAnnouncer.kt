@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.wayline.gps.voice.WaylineVoicePlugin
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -18,17 +19,18 @@ import java.util.UUID
 /**
  * Process-wide native Android TextToSpeech announcer for Group Ride events.
  *
- * Design notes:
- * - Does NOT create any extra GPS service or foreground service; runs safely inside
- *   the existing app process (foreground, background with WaylineLocationForegroundService
- *   active, or briefly woken by high-priority FCM when Android permits execution).
- * - Requests transient ducking audio focus (USAGE_ASSISTANCE_NAVIGATION_GUIDANCE) so
- *   navigation/voice output routes to active speaker, wired headset, or Bluetooth where
- *   Android allows, then abandons focus when speech completes.
- * - Shares persisted settings and bounded event-ID deduplication via SharedPreferences
- *   so Realtime and FCM deliveries never speak the same alert twice.
+ * Reliability guarantees:
+ * - Authoritative cross-channel deduplication & event lifecycle state machine shared
+ *   across both `speakFromBridge()` (Realtime/WebView) and `announceFromPush()` (FCM).
+ * - Separates in-memory `cancelRideSpeech(rideId)` (selection changes) from persistent
+ *   `markRideEnded(rideId)` (verified terminal ride lifecycle).
+ * - Explicit audio-focus state machine that checks `requestAudioFocus()` return values,
+ *   delivers focus callbacks on `mainHandler`, preserves queued `SOS`/`Help` across
+ *   transient interruptions, handles `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK` non-destructively,
+ *   and avoids interrupting active chat voice note recording.
+ * - Recoverable TTS initialization with `engineGeneration` guard and bounded retry backoff.
+ * - Never initializes TTS when voice announcements are disabled.
  * - Never speaks coordinates or unnecessary personal information.
- * - TTS failures are isolated and never affect visual alerts, chimes, or push notifications.
  */
 class GroupRideVoiceAnnouncer private constructor(context: Context) {
 
@@ -43,6 +45,30 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
         val initializing: Boolean,
         val unavailableReason: String?,
     )
+
+    private enum class EventState {
+        QUEUED,
+        SPEAKING,
+        COMPLETED,
+        FAILED,
+        CANCELLED,
+    }
+
+    private data class EventRecord(
+        val state: EventState,
+        val recordedAtMs: Long,
+        val attempts: Int,
+        val lastAttemptAtMs: Long,
+    )
+
+    private enum class AudioFocusState {
+        NONE,
+        GRANTED,
+        DUCKED,
+        LOST_TRANSIENT,
+        LOST_PERMANENT,
+        DELAYED,
+    }
 
     private data class QueuedSpeech(
         val utteranceId: String,
@@ -68,24 +94,32 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
         .build()
 
     private var tts: TextToSpeech? = null
+    private var engineGeneration: Long = 0L
     private var isReady = false
     private var isInitializing = false
     private var unavailableReason: String? = null
-    private var focusRequest: AudioFocusRequest? = null
-    private var hasAudioFocus = false
+    private var initFailureCount = 0
+    private var nextInitRetryAtMs = 0L
 
+    private var focusRequest: AudioFocusRequest? = null
+    private var audioFocusState: AudioFocusState = AudioFocusState.NONE
+
+    private val eventStates = LinkedHashMap<String, EventRecord>()
     private val queue = mutableListOf<QueuedSpeech>()
     private var activeSpeech: QueuedSpeech? = null
 
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                mainHandler.post {
-                    stopInternal(reason = "audio_focus_lost")
-                }
-            }
-            // Ducking is handled automatically by the system for navigation usage when permitted.
+        // On API 26+ this already executes on mainHandler; post safely for API 24-25.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            handleAudioFocusChange(focusChange)
+        } else {
+            mainHandler.post { handleAudioFocusChange(focusChange) }
+        }
+    }
+
+    init {
+        synchronized(lock) {
+            hydrateCompletedDedupLocked(System.currentTimeMillis())
         }
     }
 
@@ -108,13 +142,15 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
 
         if (!enabled) {
             mainHandler.post {
-                stopInternal(reason = "master_disabled")
-                shutdownTtsInternal()
+                stopInternal(reason = "master_disabled", markEventsCancelled = false)
+                shutdownTtsInternal(resetBackoff = false)
             }
             return
         }
 
         mainHandler.post {
+            var shouldStopActive = false
+            val removed = mutableListOf<QueuedSpeech>()
             synchronized(lock) {
                 val iterator = queue.iterator()
                 while (iterator.hasNext()) {
@@ -122,16 +158,21 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                     val isAlert = isAlertKind(item.kind)
                     if ((isAlert && !alertsEnabled) || (!isAlert && !statusEnabled)) {
                         iterator.remove()
-                        item.onComplete?.invoke(false, "category_disabled")
+                        removePendingEventStateLocked(item.eventId)
+                        removed.add(item)
                     }
                 }
                 val current = activeSpeech
                 if (current != null) {
                     val isAlert = isAlertKind(current.kind)
                     if ((isAlert && !alertsEnabled) || (!isAlert && !statusEnabled)) {
-                        stopActiveOnlyInternal(reason = "category_disabled")
+                        shouldStopActive = true
                     }
                 }
+            }
+            removed.forEach { it.onComplete?.invoke(false, "category_disabled") }
+            if (shouldStopActive) {
+                stopActiveOnlyInternal(reason = "category_disabled", nextEventState = null)
             }
         }
     }
@@ -144,43 +185,143 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
         )
     }
 
+    /**
+     * Marks an already-seen, hydrated, or self-sent event as completed so duplicate
+     * Realtime/FCM deliveries remain silent.
+     */
     fun markEventAnnounced(eventId: String, timestampMs: Long = System.currentTimeMillis()) {
-        if (eventId.isBlank()) return
+        if (eventId.isBlank() || timestampMs <= 0L) return
         synchronized(lock) {
-            recordDedupLocked(eventId, timestampMs)
+            setEventStateLocked(eventId, EventState.COMPLETED, timestampMs, keepAttempts = false)
+            persistCompletedDedupLocked(System.currentTimeMillis())
         }
     }
 
-    fun clearRide(rideId: String) {
+    /**
+     * In-memory cancellation when deselecting/switching rides in the UI.
+     * NEVER persists the ride to `ended_rides_json` so active rides stay eligible for alerts.
+     */
+    fun cancelRideSpeech(rideId: String) {
         if (rideId.isBlank()) return
-        synchronized(lock) {
-            recordEndedRideLocked(rideId)
-        }
         mainHandler.post {
             var shouldStopActive = false
+            val removed = mutableListOf<QueuedSpeech>()
             synchronized(lock) {
                 val iterator = queue.iterator()
                 while (iterator.hasNext()) {
                     val item = iterator.next()
                     if (item.rideId == rideId) {
                         iterator.remove()
-                        item.onComplete?.invoke(false, "ride_ended")
+                        removePendingEventStateLocked(item.eventId)
+                        removed.add(item)
                     }
                 }
                 if (activeSpeech?.rideId == rideId) {
                     shouldStopActive = true
                 }
             }
+            removed.forEach { it.onComplete?.invoke(false, "cancelled") }
             if (shouldStopActive) {
-                stopActiveOnlyInternal(reason = "ride_ended")
+                stopActiveOnlyInternal(reason = "cancelled", nextEventState = EventState.CANCELLED)
             }
         }
     }
 
     /**
-     * Speaks an announcement requested by the JS coordinator (which already performed
-     * ride scoping, formatting, and deduplication). Still guards settings, stale TTL,
-     * audio focus, and priority interruption natively.
+     * Marks a ride as genuinely ended/cancelled/left/removed and cancels its pending/active speech.
+     */
+    fun markRideEnded(rideId: String) {
+        if (rideId.isBlank()) return
+        synchronized(lock) {
+            recordEndedRideLocked(rideId)
+        }
+        mainHandler.post {
+            var shouldStopActive = false
+            val removed = mutableListOf<QueuedSpeech>()
+            synchronized(lock) {
+                val iterator = queue.iterator()
+                while (iterator.hasNext()) {
+                    val item = iterator.next()
+                    if (item.rideId == rideId) {
+                        iterator.remove()
+                        setEventStateLocked(item.eventId, EventState.CANCELLED, System.currentTimeMillis(), keepAttempts = true)
+                        removed.add(item)
+                    }
+                }
+                if (activeSpeech?.rideId == rideId) {
+                    shouldStopActive = true
+                }
+            }
+            removed.forEach { it.onComplete?.invoke(false, "ride_ended") }
+            if (shouldStopActive) {
+                stopActiveOnlyInternal(reason = "ride_ended", nextEventState = EventState.CANCELLED)
+            }
+        }
+    }
+
+    /**
+     * Backwards-compatible alias mapped to safe in-memory cancellation (never blacklists active rides).
+     */
+    fun clearRide(rideId: String) {
+        cancelRideSpeech(rideId)
+    }
+
+    /**
+     * Removes a specific resolved/cancelled event from queued/active speech without touching
+     * unrelated alerts.
+     */
+    fun cancelEvent(eventId: String) {
+        val safeEventId = eventId.trim()
+        if (safeEventId.isEmpty()) return
+        mainHandler.post {
+            var shouldStopActive = false
+            val removed = mutableListOf<QueuedSpeech>()
+            val nowMs = System.currentTimeMillis()
+            synchronized(lock) {
+                setEventStateLocked(safeEventId, EventState.CANCELLED, nowMs, keepAttempts = true)
+                val iterator = queue.iterator()
+                while (iterator.hasNext()) {
+                    val item = iterator.next()
+                    if (item.eventId == safeEventId) {
+                        iterator.remove()
+                        removed.add(item)
+                    }
+                }
+                if (activeSpeech?.eventId == safeEventId) {
+                    shouldStopActive = true
+                }
+            }
+            removed.forEach { it.onComplete?.invoke(false, "cancelled") }
+            if (shouldStopActive) {
+                stopActiveOnlyInternal(reason = "cancelled", nextEventState = EventState.CANCELLED)
+            }
+        }
+    }
+
+    /**
+     * Stops active speech, clears in-memory queues/dedup/ended-ride state, and disables
+     * background native announcements on sign-out so a previous user's FCM token cannot
+     * speak on a shared device.
+     */
+    fun clearForSignOut() {
+        synchronized(lock) {
+            prefs.edit()
+                .putBoolean(KEY_ENABLED, false)
+                .remove(KEY_DEDUP_MAP)
+                .remove(KEY_ENDED_RIDES)
+                .apply()
+            eventStates.clear()
+        }
+        mainHandler.post {
+            stopInternal(reason = "cancelled", markEventsCancelled = false)
+            shutdownTtsInternal(resetBackoff = true)
+        }
+    }
+
+    /**
+     * Speaks an announcement requested by the JS coordinator. Authoritatively enforces
+     * settings, timestamp validity, ended-ride check, cross-channel dedup, chat voice
+     * recording coexistence, audio focus, and atomic priority preemption.
      */
     fun speakFromBridge(
         utteranceId: String,
@@ -199,39 +340,51 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
             return
         }
 
+        val safeKind = kind.trim().lowercase(Locale.US)
         val settings = getSettings()
-        if (!isAllowedBySettings(kind, settings)) {
+        if (!isAllowedBySettings(safeKind, settings)) {
             onComplete(false, if (!settings.enabled) "master_disabled" else "category_disabled")
             return
         }
 
         val nowMs = System.currentTimeMillis()
-        val ttlMs = staleTtlMs(kind)
-        if (createdAtMs > 0L && nowMs - createdAtMs > ttlMs) {
-            onComplete(false, "stale_event")
+        val ttlMs = staleTtlMs(safeKind)
+        if (!isValidEventTimestamp(createdAtMs, nowMs, ttlMs)) {
+            onComplete(false, if (createdAtMs <= 0L || createdAtMs - nowMs > MAX_FUTURE_SKEW_MS) "invalid_timestamp" else "stale_event")
+            return
+        }
+
+        val safeEventId = eventId.trim()
+        val safeRideId = rideId.trim()
+        if (WaylineVoicePlugin.isRecordingActive) {
+            onComplete(false, "chat_recording_active")
             return
         }
 
         synchronized(lock) {
-            if (rideId.isNotBlank() && isRideEndedLocked(rideId)) {
+            if (safeRideId.isNotEmpty() && isRideEndedLocked(safeRideId)) {
                 onComplete(false, "ride_ended")
                 return
             }
-            if (eventId.isNotBlank()) {
-                recordDedupLocked(eventId, nowMs)
+            if (safeEventId.isNotEmpty()) {
+                val rejection = claimEventForSpeechLocked(safeEventId, nowMs)
+                if (rejection != null) {
+                    onComplete(false, rejection)
+                    return
+                }
             }
         }
 
         val resolvedId = utteranceId.ifBlank { "gr-native-${UUID.randomUUID()}" }
         val request = QueuedSpeech(
             utteranceId = resolvedId,
-            rideId = rideId,
-            eventId = eventId,
-            kind = kind,
+            rideId = safeRideId,
+            eventId = safeEventId,
+            kind = safeKind,
             text = cleanText,
             priority = priority.coerceIn(1, 4),
-            createdAtMs = if (createdAtMs > 0L) createdAtMs else nowMs,
-            expiresAtMs = (if (createdAtMs > 0L) createdAtMs else nowMs) + ttlMs,
+            createdAtMs = createdAtMs,
+            expiresAtMs = createdAtMs + ttlMs,
             onComplete = onComplete,
         )
 
@@ -264,16 +417,17 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
             if (!isAllowedBySettings(safeKind, settings)) return false
 
             val nowMs = System.currentTimeMillis()
-            val effectiveCreatedAt = if (createdAtMs > 0L) createdAtMs else nowMs
             val ttlMs = staleTtlMs(safeKind)
-            if (nowMs - effectiveCreatedAt > ttlMs) return false
+            if (!isValidEventTimestamp(createdAtMs, nowMs, ttlMs)) return false
+
+            if (WaylineVoicePlugin.isRecordingActive) return false
 
             val spokenText = formatSpokenText(safeKind, riderName, riderCount) ?: return false
 
             synchronized(lock) {
                 if (isRideEndedLocked(safeRideId)) return false
-                if (isDedupHitLocked(safeEventId, nowMs)) return false
-                recordDedupLocked(safeEventId, nowMs)
+                val rejection = claimEventForSpeechLocked(safeEventId, nowMs)
+                if (rejection != null) return false
             }
 
             val priority = priorityForKind(safeKind)
@@ -284,8 +438,8 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                 kind = safeKind,
                 text = spokenText,
                 priority = priority,
-                createdAtMs = effectiveCreatedAt,
-                expiresAtMs = effectiveCreatedAt + ttlMs,
+                createdAtMs = createdAtMs,
+                expiresAtMs = createdAtMs + ttlMs,
                 onComplete = null,
             )
 
@@ -300,60 +454,101 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
 
     fun stop() {
         mainHandler.post {
-            stopInternal(reason = "stopped")
+            stopInternal(reason = "stopped", markEventsCancelled = true)
         }
     }
 
     fun shutdown() {
         mainHandler.post {
-            stopInternal(reason = "shutdown")
-            shutdownTtsInternal()
+            stopInternal(reason = "shutdown", markEventsCancelled = false)
+            shutdownTtsInternal(resetBackoff = true)
         }
     }
 
     private fun enqueueAndProcess(request: QueuedSpeech, forceInterrupt: Boolean) {
-        val current = synchronized(lock) { activeSpeech }
-        val shouldInterrupt = current != null && (forceInterrupt || request.priority > current.priority)
+        val settings = getSettings()
+        if (!isAllowedBySettings(request.kind, settings)) {
+            synchronized(lock) {
+                removePendingEventStateLocked(request.eventId)
+            }
+            request.onComplete?.invoke(false, if (!settings.enabled) "master_disabled" else "category_disabled")
+            return
+        }
+
+        if (request.rideId.isNotEmpty() && synchronized(lock) { isRideEndedLocked(request.rideId) }) {
+            synchronized(lock) {
+                setEventStateLocked(request.eventId, EventState.CANCELLED, System.currentTimeMillis(), keepAttempts = true)
+            }
+            request.onComplete?.invoke(false, "ride_ended")
+            return
+        }
+
+        if (WaylineVoicePlugin.isRecordingActive) {
+            synchronized(lock) {
+                setEventStateLocked(request.eventId, EventState.FAILED, System.currentTimeMillis(), keepAttempts = true)
+            }
+            request.onComplete?.invoke(false, "chat_recording_active")
+            return
+        }
+
+        val superseded = mutableListOf<QueuedSpeech>()
+        val interruptedActive: QueuedSpeech?
 
         synchronized(lock) {
+            // If an SOS arrives, drop strictly lower-priority queued items while keeping equal-priority SOS.
             if (request.priority >= PRIORITY_SOS) {
                 val iterator = queue.iterator()
                 while (iterator.hasNext()) {
                     val item = iterator.next()
                     if (item.priority < request.priority) {
                         iterator.remove()
-                        item.onComplete?.invoke(false, "superseded_by_sos")
+                        setEventStateLocked(item.eventId, EventState.CANCELLED, System.currentTimeMillis(), keepAttempts = true)
+                        superseded.add(item)
                     }
                 }
             }
 
+            val current = activeSpeech
+            val highestQueuedPriority = queue.firstOrNull()?.priority ?: 0
+            val shouldInterrupt = current != null &&
+                request.priority >= highestQueuedPriority &&
+                (request.priority > current.priority || (forceInterrupt && request.priority >= current.priority))
+
             if (shouldInterrupt) {
                 queue.add(0, request)
+                interruptedActive = current
+                activeSpeech = null
+                if (current != null && current.eventId.isNotEmpty()) {
+                    setEventStateLocked(current.eventId, EventState.CANCELLED, System.currentTimeMillis(), keepAttempts = true)
+                }
             } else {
                 insertSortedLocked(request)
+                interruptedActive = null
             }
         }
 
-        if (shouldInterrupt) {
-            val interrupted = synchronized(lock) {
-                val old = activeSpeech
-                activeSpeech = null
-                old
-            }
+        superseded.forEach { it.onComplete?.invoke(false, "superseded_by_sos") }
+
+        if (interruptedActive != null) {
             try {
                 tts?.stop()
             } catch (_: Exception) {
                 // Ignore transient TTS stop errors.
             }
-            // Do not mark interrupted speech as a failure to JS callers.
-            interrupted?.onComplete?.invoke(true, "interrupted")
+            interruptedActive.onComplete?.invoke(false, "interrupted")
         }
 
         if (!ensureTtsInitialized()) {
+            val nowMs = System.currentTimeMillis()
             val reason = synchronized(lock) { unavailableReason ?: "tts_unavailable" }
             val failed = synchronized(lock) {
                 val snapshot = queue.toList()
                 queue.clear()
+                snapshot.forEach { item ->
+                    if (item.eventId.isNotEmpty()) {
+                        setEventStateLocked(item.eventId, EventState.FAILED, nowMs, keepAttempts = true)
+                    }
+                }
                 snapshot
             }
             failed.forEach { it.onComplete?.invoke(false, reason) }
@@ -364,10 +559,19 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
     }
 
     private fun ensureTtsInitialized(): Boolean {
+        val myGeneration: Long
         synchronized(lock) {
-            if (tts != null) {
-                return isReady || isInitializing
+            if (tts != null && (isReady || isInitializing)) {
+                return true
             }
+            val nowMs = System.currentTimeMillis()
+            if (nextInitRetryAtMs > 0L && nowMs < nextInitRetryAtMs) {
+                if (unavailableReason == null) {
+                    unavailableReason = "tts_init_backoff"
+                }
+                return false
+            }
+            myGeneration = ++engineGeneration
             isInitializing = true
             isReady = false
             unavailableReason = null
@@ -376,7 +580,7 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
         return try {
             val instance = TextToSpeech(appContext) { status ->
                 mainHandler.post {
-                    handleTtsInit(status)
+                    handleTtsInit(myGeneration, status)
                 }
             }
             instance.setAudioAttributes(audioAttributes)
@@ -387,6 +591,7 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
 
                 override fun onDone(utteranceId: String?) {
                     mainHandler.post {
+                        if (!isCurrentGeneration(myGeneration)) return@post
                         completeActiveUtterance(utteranceId, spoken = true, reason = null)
                     }
                 }
@@ -394,12 +599,14 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     mainHandler.post {
+                        if (!isCurrentGeneration(myGeneration)) return@post
                         completeActiveUtterance(utteranceId, spoken = false, reason = "tts_error")
                     }
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
                     mainHandler.post {
+                        if (!isCurrentGeneration(myGeneration)) return@post
                         completeActiveUtterance(
                             utteranceId,
                             spoken = false,
@@ -409,79 +616,120 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                 }
             })
             synchronized(lock) {
-                tts = instance
+                if (myGeneration == engineGeneration) {
+                    tts = instance
+                } else {
+                    shutdownEngineQuietly(instance)
+                    return false
+                }
             }
             true
         } catch (_: Exception) {
-            synchronized(lock) {
-                tts = null
-                isReady = false
-                isInitializing = false
-                unavailableReason = "tts_init_failed"
-            }
+            handleInitFailure(myGeneration, "tts_init_failed", engineToRelease = null)
             false
         }
     }
 
-    private fun handleTtsInit(status: Int) {
+    private fun isCurrentGeneration(gen: Long): Boolean = synchronized(lock) {
+        gen == engineGeneration
+    }
+
+    private fun handleTtsInit(gen: Long, status: Int) {
         val engine = synchronized(lock) {
+            if (gen != engineGeneration) return
             isInitializing = false
             tts
         }
 
         if (status != TextToSpeech.SUCCESS || engine == null) {
-            val failed = synchronized(lock) {
-                isReady = false
-                unavailableReason = "tts_init_failed"
+            handleInitFailure(gen, "tts_init_failed", engineToRelease = engine)
+            return
+        }
+
+        // Do not finish initializing/draining if user disabled voice while TTS was binding.
+        if (!getSettings().enabled) {
+            val dropped = synchronized(lock) {
                 val snapshot = queue.toList()
                 queue.clear()
+                snapshot.forEach { removePendingEventStateLocked(it.eventId) }
                 snapshot
             }
-            failed.forEach { it.onComplete?.invoke(false, "tts_init_failed") }
+            shutdownTtsInternal(resetBackoff = false)
+            dropped.forEach { it.onComplete?.invoke(false, "master_disabled") }
             return
         }
 
         val languageResult = try {
             val preferred = engine.setLanguage(Locale.getDefault())
-            if (preferred == TextToSpeech.LANG_MISSING_DATA || preferred == TextToSpeech.LANG_NOT_SUPPORTED) {
-                engine.setLanguage(Locale.US)
-            } else {
+            if (isLanguageUsable(preferred)) {
                 preferred
+            } else {
+                engine.setLanguage(Locale.US)
             }
         } catch (_: Exception) {
             TextToSpeech.LANG_NOT_SUPPORTED
         }
 
-        if (languageResult == TextToSpeech.LANG_MISSING_DATA ||
-            languageResult == TextToSpeech.LANG_NOT_SUPPORTED
-        ) {
-            val failed = synchronized(lock) {
-                isReady = false
-                unavailableReason = "missing_language_data"
-                val snapshot = queue.toList()
-                queue.clear()
-                snapshot
-            }
-            failed.forEach { it.onComplete?.invoke(false, "missing_language_data") }
+        if (!isLanguageUsable(languageResult)) {
+            handleInitFailure(gen, "missing_language_data", engineToRelease = engine)
             return
         }
 
         synchronized(lock) {
+            if (gen != engineGeneration) {
+                shutdownEngineQuietly(engine)
+                return
+            }
             isReady = true
             unavailableReason = null
+            initFailureCount = 0
+            nextInitRetryAtMs = 0L
         }
         drainQueueInternal()
+    }
+
+    private fun handleInitFailure(gen: Long, reason: String, engineToRelease: TextToSpeech?) {
+        val nowMs = System.currentTimeMillis()
+        val failed: List<QueuedSpeech>
+        synchronized(lock) {
+            if (gen != engineGeneration) {
+                shutdownEngineQuietly(engineToRelease)
+                return
+            }
+            tts = null
+            isReady = false
+            isInitializing = false
+            unavailableReason = reason
+            initFailureCount += 1
+            val backoffIndex = (initFailureCount - 1).coerceIn(0, INIT_RETRY_BACKOFF_MS.lastIndex)
+            nextInitRetryAtMs = nowMs + INIT_RETRY_BACKOFF_MS[backoffIndex]
+            failed = queue.toList()
+            queue.clear()
+            failed.forEach { item ->
+                if (item.eventId.isNotEmpty()) {
+                    setEventStateLocked(item.eventId, EventState.FAILED, nowMs, keepAttempts = true)
+                }
+            }
+        }
+        shutdownEngineQuietly(engineToRelease)
+        abandonAudioFocus()
+        failed.forEach { it.onComplete?.invoke(false, reason) }
     }
 
     private fun drainQueueInternal() {
         val engine = synchronized(lock) {
             if (!isReady || tts == null || activeSpeech != null) return
+            if (audioFocusState == AudioFocusState.LOST_TRANSIENT ||
+                audioFocusState == AudioFocusState.DELAYED
+            ) {
+                return
+            }
             tts
         } ?: return
 
         val settings = getSettings()
         val nowMs = System.currentTimeMillis()
-        val expiredOrRejected = mutableListOf<Pair<QueuedSpeech, String>>()
+        val rejected = mutableListOf<Pair<QueuedSpeech, String>>()
 
         val next = synchronized(lock) {
             var candidate: QueuedSpeech? = null
@@ -490,12 +738,22 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                 val item = iterator.next()
                 iterator.remove()
                 when {
-                    !isAllowedBySettings(item.kind, settings) ->
-                        expiredOrRejected.add(item to if (!settings.enabled) "master_disabled" else "category_disabled")
-                    nowMs > item.expiresAtMs ->
-                        expiredOrRejected.add(item to "stale_event")
-                    item.rideId.isNotBlank() && isRideEndedLocked(item.rideId) ->
-                        expiredOrRejected.add(item to "ride_ended")
+                    !isAllowedBySettings(item.kind, settings) -> {
+                        removePendingEventStateLocked(item.eventId)
+                        rejected.add(item to if (!settings.enabled) "master_disabled" else "category_disabled")
+                    }
+                    nowMs > item.expiresAtMs -> {
+                        setEventStateLocked(item.eventId, EventState.CANCELLED, nowMs, keepAttempts = true)
+                        rejected.add(item to "stale_event")
+                    }
+                    item.rideId.isNotEmpty() && isRideEndedLocked(item.rideId) -> {
+                        setEventStateLocked(item.eventId, EventState.CANCELLED, nowMs, keepAttempts = true)
+                        rejected.add(item to "ride_ended")
+                    }
+                    WaylineVoicePlugin.isRecordingActive -> {
+                        setEventStateLocked(item.eventId, EventState.FAILED, nowMs, keepAttempts = true)
+                        rejected.add(item to "chat_recording_active")
+                    }
                     else -> {
                         candidate = item
                         break
@@ -504,11 +762,14 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
             }
             if (candidate != null) {
                 activeSpeech = candidate
+                if (candidate.eventId.isNotEmpty()) {
+                    setEventStateLocked(candidate.eventId, EventState.SPEAKING, nowMs, keepAttempts = true)
+                }
             }
             candidate
         }
 
-        expiredOrRejected.forEach { (item, reason) ->
+        rejected.forEach { (item, reason) ->
             item.onComplete?.invoke(false, reason)
         }
 
@@ -517,7 +778,50 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
             return
         }
 
-        requestAudioFocus()
+        when (val focusOutcome = requestAudioFocus()) {
+            AudioFocusState.GRANTED, AudioFocusState.DUCKED -> {
+                // Safe to proceed with playback.
+            }
+            AudioFocusState.DELAYED -> {
+                // Put utterance back at the front and wait for AUDIOFOCUS_GAIN.
+                synchronized(lock) {
+                    if (activeSpeech?.utteranceId == next.utteranceId) {
+                        activeSpeech = null
+                    }
+                    queue.add(0, next)
+                    if (next.eventId.isNotEmpty()) {
+                        setEventStateLocked(next.eventId, EventState.QUEUED, System.currentTimeMillis(), keepAttempts = true)
+                    }
+                }
+                return
+            }
+            else -> {
+                // Focus denied: never speak as though granted.
+                synchronized(lock) {
+                    if (activeSpeech?.utteranceId == next.utteranceId) {
+                        activeSpeech = null
+                    }
+                    if (next.eventId.isNotEmpty()) {
+                        setEventStateLocked(next.eventId, EventState.FAILED, System.currentTimeMillis(), keepAttempts = true)
+                    }
+                }
+                next.onComplete?.invoke(false, "audio_focus_lost")
+                // Still check remaining queue? No, focus is denied right now.
+                val remaining = synchronized(lock) {
+                    val snapshot = queue.toList()
+                    queue.clear()
+                    snapshot.forEach { item ->
+                        if (item.eventId.isNotEmpty()) {
+                            setEventStateLocked(item.eventId, EventState.FAILED, System.currentTimeMillis(), keepAttempts = true)
+                        }
+                    }
+                    snapshot
+                }
+                remaining.forEach { it.onComplete?.invoke(false, "audio_focus_lost") }
+                return
+            }
+        }
+
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, next.utteranceId)
         }
@@ -533,11 +837,82 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
         }
     }
 
+    private fun handleAudioFocusChange(focusChange: Int) {
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                synchronized(lock) {
+                    audioFocusState = AudioFocusState.GRANTED
+                }
+                drainQueueInternal()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                // Intentional non-destructive policy: keep active speech and queued alerts intact.
+                synchronized(lock) {
+                    if (audioFocusState == AudioFocusState.GRANTED || audioFocusState == AudioFocusState.NONE) {
+                        audioFocusState = AudioFocusState.DUCKED
+                    }
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                val interrupted: QueuedSpeech?
+                val nowMs = System.currentTimeMillis()
+                synchronized(lock) {
+                    audioFocusState = AudioFocusState.LOST_TRANSIENT
+                    interrupted = activeSpeech
+                    activeSpeech = null
+                    // Retain eligible non-expired high-priority alerts (SOS/Help) across transient loss.
+                    if (interrupted != null && interrupted.priority >= PRIORITY_HELP && nowMs <= interrupted.expiresAtMs) {
+                        queue.add(0, interrupted)
+                        if (interrupted.eventId.isNotEmpty()) {
+                            setEventStateLocked(interrupted.eventId, EventState.QUEUED, nowMs, keepAttempts = true)
+                        }
+                    } else if (interrupted != null && interrupted.eventId.isNotEmpty()) {
+                        setEventStateLocked(interrupted.eventId, EventState.FAILED, nowMs, keepAttempts = true)
+                    }
+                    // Prune expired items from queue while waiting to regain focus.
+                    val iterator = queue.iterator()
+                    while (iterator.hasNext()) {
+                        val item = iterator.next()
+                        if (nowMs > item.expiresAtMs) {
+                            iterator.remove()
+                            setEventStateLocked(item.eventId, EventState.CANCELLED, nowMs, keepAttempts = true)
+                        }
+                    }
+                }
+                try {
+                    tts?.stop()
+                } catch (_: Exception) {
+                    // Ignore transient TTS stop errors.
+                }
+                if (interrupted != null && interrupted.priority < PRIORITY_HELP) {
+                    interrupted.onComplete?.invoke(false, "audio_focus_lost")
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                synchronized(lock) {
+                    audioFocusState = AudioFocusState.LOST_PERMANENT
+                }
+                // Permanent focus loss stops active speech and clears pending items so unrelated
+                // permanent interruptions never unexpectedly resume later.
+                stopInternal(reason = "audio_focus_lost", markEventsCancelled = false)
+            }
+        }
+    }
+
     private fun completeActiveUtterance(utteranceId: String?, spoken: Boolean, reason: String?) {
+        val nowMs = System.currentTimeMillis()
         val finished = synchronized(lock) {
             val current = activeSpeech ?: return
             if (utteranceId != null && current.utteranceId != utteranceId) return
             activeSpeech = null
+            if (current.eventId.isNotEmpty()) {
+                if (spoken) {
+                    setEventStateLocked(current.eventId, EventState.COMPLETED, nowMs, keepAttempts = true)
+                    persistCompletedDedupLocked(nowMs)
+                } else {
+                    setEventStateLocked(current.eventId, EventState.FAILED, nowMs, keepAttempts = true)
+                }
+            }
             current
         }
 
@@ -551,10 +926,18 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
         }
     }
 
-    private fun stopActiveOnlyInternal(reason: String) {
+    private fun stopActiveOnlyInternal(reason: String, nextEventState: EventState?) {
+        val nowMs = System.currentTimeMillis()
         val interrupted = synchronized(lock) {
             val old = activeSpeech
             activeSpeech = null
+            if (old != null && old.eventId.isNotEmpty()) {
+                if (nextEventState != null) {
+                    setEventStateLocked(old.eventId, nextEventState, nowMs, keepAttempts = true)
+                } else {
+                    removePendingEventStateLocked(old.eventId)
+                }
+            }
             old
         }
         try {
@@ -572,12 +955,30 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
         }
     }
 
-    private fun stopInternal(reason: String) {
+    private fun stopInternal(reason: String, markEventsCancelled: Boolean) {
+        val nowMs = System.currentTimeMillis()
         val cleared = synchronized(lock) {
             val oldActive = activeSpeech
             activeSpeech = null
             val pending = queue.toList()
             queue.clear()
+            val targetState = if (markEventsCancelled) EventState.CANCELLED else EventState.FAILED
+            if (oldActive != null && oldActive.eventId.isNotEmpty()) {
+                if (reason == "master_disabled" || reason == "shutdown") {
+                    removePendingEventStateLocked(oldActive.eventId)
+                } else {
+                    setEventStateLocked(oldActive.eventId, targetState, nowMs, keepAttempts = true)
+                }
+            }
+            pending.forEach { item ->
+                if (item.eventId.isNotEmpty()) {
+                    if (reason == "master_disabled" || reason == "shutdown") {
+                        removePendingEventStateLocked(item.eventId)
+                    } else {
+                        setEventStateLocked(item.eventId, targetState, nowMs, keepAttempts = true)
+                    }
+                }
+            }
             oldActive to pending
         }
         try {
@@ -590,34 +991,53 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
         cleared.second.forEach { it.onComplete?.invoke(false, reason) }
     }
 
-    private fun shutdownTtsInternal() {
+    private fun shutdownTtsInternal(resetBackoff: Boolean) {
         val engine = synchronized(lock) {
+            engineGeneration += 1
             val old = tts
             tts = null
             isReady = false
             isInitializing = false
+            if (resetBackoff) {
+                initFailureCount = 0
+                nextInitRetryAtMs = 0L
+                unavailableReason = null
+            }
             old
         }
-        try {
-            engine?.stop()
-            engine?.shutdown()
-        } catch (_: Exception) {
-            // Ignore TTS shutdown errors.
-        }
+        shutdownEngineQuietly(engine)
         abandonAudioFocus()
     }
 
-    private fun requestAudioFocus() {
-        val manager = audioManager ?: return
-        if (hasAudioFocus) return
+    private fun shutdownEngineQuietly(engine: TextToSpeech?) {
+        if (engine == null) return
         try {
+            engine.stop()
+        } catch (_: Exception) {
+            // Ignore TTS stop errors.
+        }
+        try {
+            engine.shutdown()
+        } catch (_: Exception) {
+            // Ignore TTS shutdown errors.
+        }
+    }
+
+    private fun requestAudioFocus(): AudioFocusState {
+        val manager = audioManager ?: return AudioFocusState.GRANTED
+        synchronized(lock) {
+            if (audioFocusState == AudioFocusState.GRANTED || audioFocusState == AudioFocusState.DUCKED) {
+                return audioFocusState
+            }
+        }
+        return try {
             val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val request = focusRequest ?: AudioFocusRequest.Builder(
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
                 )
                     .setAudioAttributes(audioAttributes)
-                    .setAcceptsDelayedFocusGain(false)
-                    .setOnAudioFocusChangeListener(focusChangeListener)
+                    .setAcceptsDelayedFocusGain(true)
+                    .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
                     .build()
                     .also { focusRequest = it }
                 manager.requestAudioFocus(request)
@@ -629,26 +1049,42 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
                 )
             }
-            hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            val newState = when (result) {
+                AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> AudioFocusState.GRANTED
+                AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> AudioFocusState.DELAYED
+                else -> AudioFocusState.NONE
+            }
+            synchronized(lock) {
+                audioFocusState = newState
+            }
+            newState
         } catch (_: Exception) {
-            hasAudioFocus = false
+            synchronized(lock) {
+                audioFocusState = AudioFocusState.NONE
+            }
+            AudioFocusState.NONE
         }
     }
 
     private fun abandonAudioFocus() {
-        val manager = audioManager ?: return
-        if (!hasAudioFocus) return
+        val manager = audioManager
+        val currentRequest: AudioFocusRequest?
+        val hadFocus: Boolean
+        synchronized(lock) {
+            hadFocus = audioFocusState != AudioFocusState.NONE
+            audioFocusState = AudioFocusState.NONE
+            currentRequest = focusRequest
+        }
+        if (manager == null || !hadFocus) return
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                focusRequest?.let { manager.abandonAudioFocusRequest(it) }
+                currentRequest?.let { manager.abandonAudioFocusRequest(it) }
             } else {
                 @Suppress("DEPRECATION")
                 manager.abandonAudioFocus(focusChangeListener)
             }
         } catch (_: Exception) {
             // Ignore audio focus abandonment failures.
-        } finally {
-            hasAudioFocus = false
         }
     }
 
@@ -657,50 +1093,113 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
         queue.sortWith(compareByDescending<QueuedSpeech> { it.priority }.thenBy { it.createdAtMs })
     }
 
-    private fun isDedupHitLocked(eventId: String, nowMs: Long): Boolean {
-        val obj = readDedupMapLocked(nowMs)
-        return obj.has(eventId)
+    private fun claimEventForSpeechLocked(eventId: String, nowMs: Long): String? {
+        pruneEventStatesLocked(nowMs)
+        val existing = eventStates[eventId]
+        if (existing != null) {
+            when (existing.state) {
+                EventState.COMPLETED -> return "duplicate_event"
+                EventState.QUEUED, EventState.SPEAKING -> return "in_progress"
+                EventState.CANCELLED -> return "cancelled"
+                EventState.FAILED -> {
+                    if (existing.attempts >= MAX_PLAYBACK_ATTEMPTS) return "retry_exhausted"
+                    if (nowMs - existing.lastAttemptAtMs < RETRY_COOLDOWN_MS) return "in_progress"
+                }
+            }
+        }
+        val attempts = (existing?.attempts ?: 0) + 1
+        eventStates.remove(eventId)
+        eventStates[eventId] = EventRecord(
+            state = EventState.QUEUED,
+            recordedAtMs = nowMs,
+            attempts = attempts,
+            lastAttemptAtMs = nowMs,
+        )
+        pruneEventStatesLocked(nowMs)
+        return null
     }
 
-    private fun recordDedupLocked(eventId: String, timestampMs: Long) {
-        val nowMs = System.currentTimeMillis()
-        val obj = readDedupMapLocked(nowMs)
-        obj.put(eventId, timestampMs)
-
-        // Enforce bounded size by keeping the most recent entries.
-        val entries = mutableListOf<Pair<String, Long>>()
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            entries.add(k to obj.optLong(k, 0L))
-        }
-        val trimmed = if (entries.size > MAX_DEDUP_ENTRIES) {
-            entries.sortedByDescending { it.second }.take(MAX_DEDUP_ENTRIES)
+    private fun setEventStateLocked(
+        eventId: String,
+        state: EventState,
+        timestampMs: Long,
+        keepAttempts: Boolean,
+    ) {
+        if (eventId.isEmpty()) return
+        val existing = eventStates[eventId]
+        val attempts = if (keepAttempts) {
+            existing?.attempts ?: 0
+        } else if (state == EventState.COMPLETED) {
+            maxOf(existing?.attempts ?: 0, 1)
         } else {
-            entries
+            existing?.attempts ?: 0
         }
-        val out = JSONObject()
-        trimmed.forEach { (k, ts) -> out.put(k, ts) }
-        prefs.edit().putString(KEY_DEDUP_MAP, out.toString()).apply()
+        eventStates.remove(eventId)
+        eventStates[eventId] = EventRecord(
+            state = state,
+            recordedAtMs = timestampMs,
+            attempts = attempts,
+            lastAttemptAtMs = existing?.lastAttemptAtMs ?: timestampMs,
+        )
+        pruneEventStatesLocked(timestampMs)
     }
 
-    private fun readDedupMapLocked(nowMs: Long): JSONObject {
-        val cleaned = JSONObject()
-        val raw = prefs.getString(KEY_DEDUP_MAP, null) ?: return cleaned
+    private fun removePendingEventStateLocked(eventId: String) {
+        val existing = eventStates[eventId] ?: return
+        if (existing.state == EventState.QUEUED || existing.state == EventState.SPEAKING) {
+            eventStates.remove(eventId)
+        }
+    }
+
+    private fun pruneEventStatesLocked(nowMs: Long) {
+        val iterator = eventStates.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (nowMs - entry.value.recordedAtMs > DEDUP_TTL_MS) {
+                iterator.remove()
+            }
+        }
+        while (eventStates.size > MAX_DEDUP_ENTRIES) {
+            val firstKey = eventStates.keys.firstOrNull() ?: break
+            eventStates.remove(firstKey)
+        }
+    }
+
+    private fun hydrateCompletedDedupLocked(nowMs: Long) {
+        val raw = prefs.getString(KEY_DEDUP_MAP, null) ?: return
         try {
             val parsed = JSONObject(raw)
+            val entries = mutableListOf<Pair<String, Long>>()
             val keys = parsed.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
                 val ts = parsed.optLong(k, 0L)
                 if (ts > 0L && nowMs - ts <= DEDUP_TTL_MS) {
-                    cleaned.put(k, ts)
+                    entries.add(k to ts)
                 }
             }
+            entries.sortedBy { it.second }.takeLast(MAX_DEDUP_ENTRIES).forEach { (k, ts) ->
+                eventStates[k] = EventRecord(
+                    state = EventState.COMPLETED,
+                    recordedAtMs = ts,
+                    attempts = 1,
+                    lastAttemptAtMs = ts,
+                )
+            }
         } catch (_: Exception) {
-            return JSONObject()
+            // Recover cleanly from malformed preferences JSON.
         }
-        return cleaned
+    }
+
+    private fun persistCompletedDedupLocked(nowMs: Long) {
+        pruneEventStatesLocked(nowMs)
+        val completed = eventStates.entries
+            .filter { it.value.state == EventState.COMPLETED }
+            .sortedByDescending { it.value.recordedAtMs }
+            .take(MAX_DEDUP_ENTRIES)
+        val out = JSONObject()
+        completed.forEach { (id, record) -> out.put(id, record.recordedAtMs) }
+        prefs.edit().putString(KEY_DEDUP_MAP, out.toString()).apply()
     }
 
     private fun isRideEndedLocked(rideId: String): Boolean {
@@ -747,13 +1246,18 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
         private const val MAX_DEDUP_ENTRIES = 256
         private const val DEDUP_TTL_MS = 30 * 60 * 1000L
         private const val MAX_ENDED_RIDES = 20
+        private const val MAX_FUTURE_SKEW_MS = 30_000L
+        private const val MAX_PLAYBACK_ATTEMPTS = 2
+        private const val RETRY_COOLDOWN_MS = 1_000L
+
+        private val INIT_RETRY_BACKOFF_MS = longArrayOf(5_000L, 15_000L, 30_000L)
 
         private const val PRIORITY_SOS = 4
         private const val PRIORITY_HELP = 3
         private const val PRIORITY_ALERT = 2
         private const val PRIORITY_STATUS = 1
 
-        private val COORDINATE_PAIR_REGEX = Regex("-?\\d{1,3}\\.\\d{3,}\\s*[,;/]\\s*-?\\d{1,3}\\.\\d{3,}")
+        private val COORDINATE_PAIR_REGEX = Regex("(-?\\d{1,3}\\.\\d{2,})\\s*[,;/]\\s*(-?\\d{1,3}\\.\\d{2,})")
         private val LONG_DECIMAL_REGEX = Regex("-?\\d{1,3}\\.\\d{4,}")
         private val EMAIL_REGEX = Regex("\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b", RegexOption.IGNORE_CASE)
         private val URL_REGEX = Regex("\\bhttps?://\\S+", RegexOption.IGNORE_CASE)
@@ -768,6 +1272,19 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
                     instance = it
                 }
             }
+        }
+
+        private fun isLanguageUsable(result: Int): Boolean {
+            return result == TextToSpeech.LANG_AVAILABLE ||
+                result == TextToSpeech.LANG_COUNTRY_AVAILABLE ||
+                result == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
+        }
+
+        private fun isValidEventTimestamp(createdAtMs: Long, nowMs: Long, ttlMs: Long): Boolean {
+            if (createdAtMs <= 0L) return false
+            if (nowMs - createdAtMs > ttlMs) return false
+            if (createdAtMs - nowMs > MAX_FUTURE_SKEW_MS) return false
+            return true
         }
 
         private fun isAlertKind(kind: String): Boolean {
@@ -793,13 +1310,26 @@ class GroupRideVoiceAnnouncer private constructor(context: Context) {
             else -> 60_000L
         }
 
+        private fun isLikelyCoordinatePair(firstRaw: String, secondRaw: String): Boolean {
+            val first = firstRaw.toDoubleOrNull() ?: return false
+            val second = secondRaw.toDoubleOrNull() ?: return false
+            if (!first.isFinite() || !second.isFinite()) return false
+            val latLon = kotlin.math.abs(first) <= 90.0 && kotlin.math.abs(second) <= 180.0
+            val lonLat = kotlin.math.abs(second) <= 90.0 && kotlin.math.abs(first) <= 180.0
+            return latLon || lonLat
+        }
+
         private fun sanitizeRiderName(raw: String?): String {
             if (raw.isNullOrBlank()) return "A rider"
             var cleaned = raw
                 .replace(CONTROL_CHARS_REGEX, " ")
                 .replace(URL_REGEX, "")
                 .replace(EMAIL_REGEX, "")
-                .replace(COORDINATE_PAIR_REGEX, "")
+                .replace(COORDINATE_PAIR_REGEX) { match ->
+                    val a = match.groupValues.getOrNull(1).orEmpty()
+                    val b = match.groupValues.getOrNull(2).orEmpty()
+                    if (isLikelyCoordinatePair(a, b)) "" else match.value
+                }
                 .replace(LONG_DECIMAL_REGEX, "")
                 .replace(Regex("\\s+"), " ")
                 .trim()

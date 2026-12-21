@@ -26,6 +26,7 @@ import {
   type GroupRidePublishState,
 } from '../features/groupRide/groupRideLiveLocationLogic';
 import { isTerminalRideError } from '../features/groupRide/groupRideHistoryLogic';
+import { getSharedGroupRideVoiceCoordinator } from '../services/groupRide/groupRideVoiceService';
 import { WaylineTracking } from '../services/gps/WaylineTrackingPlugin';
 import {
   checkGroupUsernameAvailability as checkGroupUsernameAvailabilityRpc,
@@ -955,9 +956,11 @@ export function useGroupRide(
           });
         }
         await finalizeLocalRideClosure(rideId, uid, result.endedAtIso);
+        void getSharedGroupRideVoiceCoordinator().markRideEnded(rideId);
       } catch (err) {
         if (isTerminalRideError(err)) {
           await finalizeLocalRideClosure(rideId, uid);
+          void getSharedGroupRideVoiceCoordinator().markRideEnded(rideId);
           return;
         }
         const msg = toUserFacingGroupRideError(err);
@@ -990,9 +993,11 @@ export function useGroupRide(
           });
         }
         await finalizeLocalRideClosure(rideId, uid, result.leftAtIso);
+        void getSharedGroupRideVoiceCoordinator().markRideEnded(rideId);
       } catch (err) {
         if (isTerminalRideError(err)) {
           await finalizeLocalRideClosure(rideId, uid);
+          void getSharedGroupRideVoiceCoordinator().markRideEnded(rideId);
           return;
         }
         const msg = toUserFacingGroupRideError(err);

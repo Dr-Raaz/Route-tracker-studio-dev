@@ -43,7 +43,7 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
         val senderName = data["senderName"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: data["title"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: "Wayline GPS"
-        val title = if (type == "group_ride_alert") {
+        val title = if (type == "group_ride_alert" || type == "group_ride_update") {
             data["title"]?.trim()?.takeIf { it.isNotEmpty() } ?: senderName
         } else {
             senderName
@@ -160,7 +160,7 @@ class WaylineFirebaseMessagingService : FirebaseMessagingService() {
                         )
                     }
                 } else if (rideEventType == "ride_ended" || rideEventType == "ride_cancelled") {
-                    announcer.clearRide(groupRideId)
+                    announcer.markRideEnded(groupRideId)
                 }
             }
         } catch (_: Exception) {

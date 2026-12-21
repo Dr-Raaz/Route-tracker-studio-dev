@@ -46,6 +46,10 @@ class WaylineVoicePlugin : Plugin() {
         private const val MAX_FILE_SIZE_BYTES = 10_485_760L
         private const val METER_INTERVAL_MS = 80L
         private const val MIN_KEEP_DURATION_MS = 400L
+
+        @Volatile
+        var isRecordingActive: Boolean = false
+            private set
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -208,6 +212,7 @@ class WaylineVoicePlugin : Plugin() {
             startedAtElapsedMs = SystemClock.elapsedRealtime()
             waveformSamples.clear()
             isRecording = true
+            isRecordingActive = true
 
             mainHandler.postDelayed(meterRunnable, METER_INTERVAL_MS)
             call.resolve(
@@ -227,6 +232,7 @@ class WaylineVoicePlugin : Plugin() {
             activeFile = null
             activeRecordingId = null
             isRecording = false
+            isRecordingActive = false
             call.reject("Unable to start voice recording.", "RECORDER_START_FAILED", error)
         }
     }
@@ -277,6 +283,7 @@ class WaylineVoicePlugin : Plugin() {
         activeRecordingId = null
         waveformSamples.clear()
         isRecording = false
+        isRecordingActive = false
 
         var stoppedCleanly = false
         if (recorder != null) {
@@ -338,6 +345,7 @@ class WaylineVoicePlugin : Plugin() {
         activeRecordingId = null
         waveformSamples.clear()
         isRecording = false
+        isRecordingActive = false
 
         if (recorder != null) {
             try {

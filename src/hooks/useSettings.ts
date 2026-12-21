@@ -41,6 +41,12 @@ export function useSettings() {
         setPersistenceError(
           error instanceof Error ? error.message : 'Could not load settings locally.'
         );
+        // Do not leave native SharedPreferences enabled if JS could not confirm persisted prefs.
+        void syncGroupRideVoiceSettings({
+          enabled: false,
+          alertsEnabled: true,
+          statusEnabled: true,
+        });
         setLoaded(true);
       }
     );

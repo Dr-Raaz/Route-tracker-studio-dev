@@ -228,12 +228,17 @@ export function useGroupRideAlerts({
           const wasSeen = seenAlertIdsRef.current.has(alert.id);
           seenAlertIdsRef.current.add(alert.id);
           const voiceEventId = buildGroupRideAlertVoiceEventId(targetRideId, alert.id);
-          // Adjust server timestamp into the local clock so clock skew cannot drop fresh alerts.
-          const localCreatedAtMs = alert.createdAtMs - (alert.serverClockOffsetMs || 0);
+          // Adjust server timestamp into the local clock and round to exact integer ms.
+          const localCreatedAtMs = Math.round(alert.createdAtMs - (alert.serverClockOffsetMs || 0));
 
-          if (isFirstHydration || alert.status !== 'active') {
-            // Seed dedup cache during initial hydration or for inactive/resolved alerts
-            // so reconnects never replay old alert announcements.
+          if (alert.status !== 'active') {
+            // Remove resolved/cancelled alerts from pending/active speech without touching others.
+            void voiceCoordinator.cancelEvent(voiceEventId);
+            continue;
+          }
+
+          if (isFirstHydration) {
+            // Seed dedup cache during initial hydration so reconnects never replay old alerts.
             voiceCoordinator.markEventAnnounced(voiceEventId, targetRideId, localCreatedAtMs);
             continue;
           }
@@ -345,6 +350,11 @@ export function useGroupRideAlerts({
   const handleAlertBroadcast = useCallback(
     (event: GroupRideAlertUpdatedEvent) => {
       if (!activeRideIdRef.current || event.rideId !== activeRideIdRef.current) return;
+      if (event.status === 'resolved' || event.status === 'cancelled') {
+        void getSharedGroupRideVoiceCoordinator().cancelEvent(
+          buildGroupRideAlertVoiceEventId(event.rideId, event.alertId)
+        );
+      }
       // Metadata-only invalidation: hydrate authoritative alert details via RPC.
       void fetchAlerts({ playSoundForNew: true });
     },
@@ -404,7 +414,7 @@ export function useGroupRideAlerts({
         getSharedGroupRideVoiceCoordinator().markEventAnnounced(
           buildGroupRideAlertVoiceEventId(targetRideId, saved.id),
           targetRideId,
-          saved.createdAtMs - (saved.serverClockOffsetMs || 0)
+          Math.round(saved.createdAtMs - (saved.serverClockOffsetMs || 0))
         );
         setAlerts((prev) => mergeGroupRideAlerts(prev, [saved], targetRideId));
         setLastFeedback(GROUP_RIDE_ALERT_META[kind].sentConfirmation);
@@ -494,6 +504,9 @@ export function useGroupRideAlerts({
 
     try {
       const updated = await resolveGroupRideSos(client, alertId, targetRideId);
+      void getSharedGroupRideVoiceCoordinator().cancelEvent(
+        buildGroupRideAlertVoiceEventId(targetRideId, alertId)
+      );
       if (activeRideIdRef.current === targetRideId) {
         seenAlertIdsRef.current.add(updated.id);
         setAlerts((prev) => mergeGroupRideAlerts(prev, [updated], targetRideId));

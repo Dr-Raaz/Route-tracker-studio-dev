@@ -34,6 +34,7 @@ import { useSharedLocation } from './hooks/useSharedLocation';
 import { useGroupRide, type GroupRideLocalFixPayload } from './hooks/useGroupRide';
 import { useGroupRideLiveLocations } from './hooks/useGroupRideLiveLocations';
 import { useGroupRideAlerts } from './hooks/useGroupRideAlerts';
+import { syncGroupRideVoiceSettings } from './services/groupRide/groupRideVoiceService';
 import type {
   GroupRideAlertUpdatedEvent,
   GroupRideLocationUpdatedEvent,
@@ -61,7 +62,28 @@ const GroupRideMapScreen = lazy(() =>
 export default function App() {
   const auth = useAuth();
   const friends = useFriends(auth.state);
-  const { settings, updateSettings, persistenceError: settingsPersistenceError } = useSettings();
+  const {
+    settings,
+    loaded: settingsLoaded,
+    updateSettings,
+    persistenceError: settingsPersistenceError,
+  } = useSettings();
+
+  const authenticatedUserId = auth.state.phase === 'authenticated' ? auth.state.userId : null;
+  useEffect(() => {
+    if (!authenticatedUserId || !settingsLoaded) return;
+    void syncGroupRideVoiceSettings({
+      enabled: settings.groupRideVoiceAnnouncementsEnabled,
+      alertsEnabled: settings.groupRideVoiceAlertAnnouncementsEnabled,
+      statusEnabled: settings.groupRideVoiceStatusAnnouncementsEnabled,
+    });
+  }, [
+    authenticatedUserId,
+    settingsLoaded,
+    settings.groupRideVoiceAnnouncementsEnabled,
+    settings.groupRideVoiceAlertAnnouncementsEnabled,
+    settings.groupRideVoiceStatusAnnouncementsEnabled,
+  ]);
   const {
     journeys,
     recoveredJourneys,

@@ -22,7 +22,16 @@ class WaylineVoiceAnnouncementsPlugin : Plugin() {
         val text = call.getString("text") ?: ""
         val priority = call.getInt("priority") ?: 1
         val interrupt = call.getBoolean("interrupt") ?: false
-        val createdAtMs = call.getLong("createdAtMs") ?: System.currentTimeMillis()
+        val createdAtMs = extractEpochMs(call, "createdAtMs")
+
+        if (createdAtMs == null) {
+            call.resolve(
+                JSObject()
+                    .put("spoken", false)
+                    .put("reason", "invalid_timestamp")
+            )
+            return
+        }
 
         val resolved = AtomicBoolean(false)
         announcer.speakFromBridge(
@@ -63,10 +72,43 @@ class WaylineVoiceAnnouncementsPlugin : Plugin() {
     @PluginMethod
     fun markEventAnnounced(call: PluginCall) {
         val eventId = call.getString("eventId") ?: ""
-        val timestampMs = call.getLong("timestampMs") ?: System.currentTimeMillis()
-        if (eventId.isNotBlank()) {
+        val timestampMs = extractEpochMs(call, "timestampMs")
+        if (eventId.isNotBlank() && timestampMs != null) {
             announcer.markEventAnnounced(eventId, timestampMs)
         }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun cancelRideSpeech(call: PluginCall) {
+        val rideId = call.getString("rideId") ?: ""
+        if (rideId.isNotBlank()) {
+            announcer.cancelRideSpeech(rideId)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun markRideEnded(call: PluginCall) {
+        val rideId = call.getString("rideId") ?: ""
+        if (rideId.isNotBlank()) {
+            announcer.markRideEnded(rideId)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun cancelEvent(call: PluginCall) {
+        val eventId = call.getString("eventId") ?: ""
+        if (eventId.isNotBlank()) {
+            announcer.cancelEvent(eventId)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun clearForSignOut(call: PluginCall) {
+        announcer.clearForSignOut()
         call.resolve()
     }
 
@@ -74,7 +116,7 @@ class WaylineVoiceAnnouncementsPlugin : Plugin() {
     fun clearRide(call: PluginCall) {
         val rideId = call.getString("rideId") ?: ""
         if (rideId.isNotBlank()) {
-            announcer.clearRide(rideId)
+            announcer.cancelRideSpeech(rideId)
         }
         call.resolve()
     }
@@ -88,5 +130,34 @@ class WaylineVoiceAnnouncementsPlugin : Plugin() {
                 .put("initializing", status.initializing)
                 .put("unavailableReason", status.unavailableReason)
         )
+    }
+
+    /**
+     * Safely parses a JS epoch-millisecond timestamp across Long, Int, and integral Double
+     * values delivered by Capacitor JSON bridging. Rejects NaN, Infinity, negative, zero,
+     * fractional, and overflowing values instead of silently substituting current time.
+     */
+    private fun extractEpochMs(call: PluginCall, key: String): Long? {
+        val raw = call.data.opt(key) ?: return null
+        return when (raw) {
+            is Long -> if (raw > 0L) raw else null
+            is Int -> if (raw > 0) raw.toLong() else null
+            is Double -> {
+                if (!raw.isFinite() || raw <= 0.0 || raw % 1.0 != 0.0 || raw > Long.MAX_VALUE.toDouble()) {
+                    null
+                } else {
+                    raw.toLong()
+                }
+            }
+            is Number -> {
+                val asDouble = raw.toDouble()
+                if (!asDouble.isFinite() || asDouble <= 0.0 || asDouble % 1.0 != 0.0 || asDouble > Long.MAX_VALUE.toDouble()) {
+                    null
+                } else {
+                    asDouble.toLong()
+                }
+            }
+            else -> null
+        }
     }
 }
